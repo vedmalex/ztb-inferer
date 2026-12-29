@@ -120,6 +120,10 @@ pub fn quantize_q8_0(x: [f32], mut out_blocks: [u8]) {
 @overflow(wrap)
 @inline
 pub fn dot_q8_0(w_blocks: [u8], x_blocks: [u8], n_blocks: u64) -> f32 {
+    let need: u64 = n_blocks * Q8_0_BLOCK_BYTES
+    if w_blocks.len() < need || x_blocks.len() < need {
+        return 0.0f32
+    }
     let sum: f32 = 0.0f32
     let zero_acc: simd<i32, 8> = std.simd.i32x8.splat(0i32)
     let b: u64 = 0u64
@@ -144,6 +148,9 @@ pub fn matvec_q8_0(w_blocks: [u8], x_blocks: [u8], mut out: [f32], rows: u64, co
     }
     let blocks_per_row: u64 = cols / Q8_0_BLOCK_ELEMS
     let row_bytes: u64 = blocks_per_row * Q8_0_BLOCK_BYTES
+    if out.len() < rows || x_blocks.len() < row_bytes || w_blocks.len() < rows * row_bytes {
+        return
+    }
     let r: u64 = 0u64
     while r < rows {
         let off: u64 = r * row_bytes
@@ -155,7 +162,7 @@ pub fn matvec_q8_0(w_blocks: [u8], x_blocks: [u8], mut out: [f32], rows: u64, co
 @overflow(wrap)
 pub fn rms_norm(x: [f32], weight: [f32], mut out: [f32], eps: f32) {
     let n: u64 = x.len()
-    if n == 0u64 {
+    if n == 0u64 || weight.len() < n || out.len() < n {
         return
     }
     let acc0: simd<f32, 4> = std.simd.f32x4.splat(0.0f32)
