@@ -13,6 +13,9 @@
   - Референс `z-infer` (`--threads 1`): total **`0.137 s`** (`user = 0.06 s`).
   - Parity: **`cos = 0.999795`**, `max_abs_err = 0.003561`.
 - **DA_VERIFY (`Gemini Helium (High)`):** исправлены `HIGH` замечания — `max_seq = min(context_length, 2048)` вместо хардкода `512`, защита от `seq_len == 0` / `tid >= n_vocab`, валидация границ тензоров и bool/array KV в `gguf.blood`, удалён мёртвый `read_u8` и устаревший бинарник `./ztb_inferer`, добавлены негативные и не-константные тесты (`cos_diff < 0.85`). Оставшиеся follow-up (CLI-парсер аргументов, многопоточный `matvec_q8_0`) зафиксированы в `RISK_REGISTER.md` (`R-004`).
+- **A/B-эксперимент (lazy RoPE + 4-row unroll):**
+  - `lazy RoPE` (только `inv_freqs` в `load_model`, `sin_cos` на `seq_len` в `embed_tokens`): ускорил загрузку (`load_ms: 62 → 59 ms`) и убрал 2 MB таблиц — **оставлен**.
+  - `4-row unroll` в `matvec_q8_0`: ухудшил `user` CPU с `0.09 s` до `0.12 s` из-за register pressure и лишних bounds checks в Blood — **откачен** (1-row `dot_q8_0` быстрее).
 - **Quality Gates:** `blood check` PASS (`3.05 s`), `blood test --release` **10/10 PASS** (`6.45 s`).
 
 ---

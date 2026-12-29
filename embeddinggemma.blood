@@ -34,10 +34,8 @@ pub struct EmbeddingGemma {
     pub dense_3_off: u64
     pub dense_3_len: u64
     pub layers: Vec<LayerOffsets>
-    pub cos_swa: Vec<f32>
-    pub sin_swa: Vec<f32>
-    pub cos_full: Vec<f32>
-    pub sin_full: Vec<f32>
+    pub inv_freqs_swa: Vec<f64>
+    pub inv_freqs_full: Vec<f64>
 }
 
 @inline
@@ -62,10 +60,8 @@ fn load_f32_tensor(data: [u8], idx: ztb_inferer.gguf.GgufIndex, name: str) -> Ve
     v
 }
 
-fn precompute_rope(max_seq: u64, head_dim: u64, freq_base: f32) -> (Vec<f32>, Vec<f32>) {
+fn precompute_inv_freqs(head_dim: u64, freq_base: f32) -> Vec<f64> {
     let half: u64 = head_dim / 2u64
-    let cos_tbl: Vec<f32> = Vec.with_capacity<f32>(max_seq * half)
-    let sin_tbl: Vec<f32> = Vec.with_capacity<f32>(max_seq * half)
     let inv_freqs: Vec<f64> = Vec.with_capacity<f64>(half)
     let i: u64 = 0u64
     while i < half {
@@ -73,10 +69,17 @@ fn precompute_rope(max_seq: u64, head_dim: u64, freq_base: f32) -> (Vec<f32>, Ve
         inv_freqs.push(1.0f64 / freq_base.to_f64().pow(exp_v))
         i = i + 1u64
     }
+    inv_freqs
+}
+
+fn build_rope_tables(seq_len: u64, inv_freqs: [f64]) -> (Vec<f32>, Vec<f32>) {
+    let half: u64 = inv_freqs.len()
+    let cos_tbl: Vec<f32> = Vec.with_capacity<f32>(seq_len * half)
+    let sin_tbl: Vec<f32> = Vec.with_capacity<f32>(seq_len * half)
     let pos: u64 = 0u64
-    while pos < max_seq {
+    while pos < seq_len {
         let p: f64 = pos.to_f64()
-        i = 0u64
+        let i: u64 = 0u64
         while i < half {
             let theta: f64 = p * inv_freqs[i]
             let (s, c) = theta.sin_cos()
@@ -135,9 +138,8 @@ pub fn load_model(data: [u8], idx: ztb_inferer.gguf.GgufIndex) -> EmbeddingGemma
         l = l + 1u64
     }
 
-    let max_seq: u64 = if cfg.context_length > 2048u64 { 2048u64 } else { cfg.context_length }
-    let (cos_swa, sin_swa) = precompute_rope(max_seq, cfg.head_dim, cfg.rope_freq_base_swa)
-    let (cos_full, sin_full) = precompute_rope(max_seq, cfg.head_dim, cfg.rope_freq_base)
+    let inv_freqs_swa = precompute_inv_freqs(cfg.head_dim, cfg.rope_freq_base_swa)
+    let inv_freqs_full = precompute_inv_freqs(cfg.head_dim, cfg.rope_freq_base)
 
     EmbeddingGemma {
         config: cfg,
@@ -150,10 +152,8 @@ pub fn load_model(data: [u8], idx: ztb_inferer.gguf.GgufIndex) -> EmbeddingGemma
         dense_3_off: idx.data_start + d3.offset,
         dense_3_len: d3.byte_len,
         layers: layers,
-        cos_swa: cos_swa,
-        sin_swa: sin_swa,
-        cos_full: cos_full,
-        sin_full: sin_full,
+        inv_freqs_swa: inv_freqs_swa,
+        inv_freqs_full: inv_freqs_full,
     }
 }
 
@@ -245,6 +245,9 @@ pub fn embed_tokens(model: EmbeddingGemma, data: [u8], tokens: [u32]) -> Vec<f32
     let embd_scale: f32 = d.to_f32().sqrt()
     let attn_scale: f32 = 1.0f32 / head_dim.to_f32().sqrt()
 
+    let (cos_swa, sin_swa) = build_rope_tables(seq_len, model.inv_freqs_swa.view_of())
+    let (cos_full, sin_full) = build_rope_tables(seq_len, model.inv_freqs_full.view_of())
+
     let x = zeros_f32(seq_len * d)
     let te_slice = data[model.token_embd_off..model.token_embd_off + model.token_embd_len]
     let row_bytes_embd: u64 = (d / 32u64) * 34u64
@@ -293,8 +296,8 @@ pub fn embed_tokens(model: EmbeddingGemma, data: [u8], tokens: [u32]) -> Vec<f32
             ztb_inferer.kernels.matvec_q8_0(wv, x_q8.view_of(), mut v_all.slice_mut(t * kv_dim, (t + 1u64) * kv_dim), kv_dim, d)
 
             let rope_off: u64 = t * half_hd
-            let c_row = if is_swa { model.cos_swa.view_of()[rope_off..rope_off + half_hd] } else { model.cos_full.view_of()[rope_off..rope_off + half_hd] }
-            let s_row = if is_swa { model.sin_swa.view_of()[rope_off..rope_off + half_hd] } else { model.sin_full.view_of()[rope_off..rope_off + half_hd] }
+            let c_row = if is_swa { cos_swa.view_of()[rope_off..rope_off + half_hd] } else { cos_full.view_of()[rope_off..rope_off + half_hd] }
+            let s_row = if is_swa { sin_swa.view_of()[rope_off..rope_off + half_hd] } else { sin_full.view_of()[rope_off..rope_off + half_hd] }
 
             let h: u64 = 0u64
             while h < n_heads {
