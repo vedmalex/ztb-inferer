@@ -1,0 +1,225 @@
+namespace ztb_inferer.audio
+
+pub enum AudioError {
+    BadWav
+    UnsupportedFormat
+}
+
+pub struct WavAudio {
+    pub samples: Vec<f32>
+    pub sample_rate: u32
+    pub channels: u16
+}
+
+@inline
+fn read_u16_le(b: [u8], pos: u64) -> u16 {
+    b[pos].to_u16() | (b[pos + 1u64].to_u16() << 8u16)
+}
+
+@inline
+fn read_u32_le(b: [u8], pos: u64) -> u32 {
+    b[pos].to_u32()
+        | (b[pos + 1u64].to_u32() << 8u32)
+        | (b[pos + 2u64].to_u32() << 16u32)
+        | (b[pos + 3u64].to_u32() << 24u32)
+}
+
+pub fn decode_wav(bytes: [u8]) -> WavAudio fails { AudioError } {
+    if bytes.len() < 44u64 { fail AudioError.BadWav }
+    if bytes[0u64] != 0x52u8 || bytes[1u64] != 0x49u8 || bytes[2u64] != 0x46u8 || bytes[3u64] != 0x46u8 {
+        fail AudioError.BadWav
+    }
+    if bytes[8u64] != 0x57u8 || bytes[9u64] != 0x41u8 || bytes[10u64] != 0x56u8 || bytes[11u64] != 0x45u8 {
+        fail AudioError.BadWav
+    }
+
+    let audio_fmt: u16 = 0u16
+    let channels: u16 = 1u16
+    let sample_rate: u32 = 16000u32
+    let bits_per_sample: u16 = 16u16
+    let data_off: u64 = 0u64
+    let data_len: u64 = 0u64
+    let found_fmt: bool = false
+    let found_data: bool = false
+
+    let pos: u64 = 12u64
+    while pos + 8u64 <= bytes.len() {
+        let id0: u8 = bytes[pos]
+        let id1: u8 = bytes[pos + 1u64]
+        let id2: u8 = bytes[pos + 2u64]
+        let id3: u8 = bytes[pos + 3u64]
+        let sz: u64 = read_u32_le(bytes, pos + 4u64).to_u64()
+        let body: u64 = pos + 8u64
+        if sz > bytes.len() - body { break }
+
+        if id0 == 0x66u8 && id1 == 0x6Du8 && id2 == 0x74u8 && id3 == 0x20u8 && sz >= 16u64 {
+            audio_fmt = read_u16_le(bytes, body)
+            channels = read_u16_le(bytes, body + 2u64)
+            sample_rate = read_u32_le(bytes, body + 4u64)
+            bits_per_sample = read_u16_le(bytes, body + 14u64)
+            found_fmt = true
+        } else if id0 == 0x64u8 && id1 == 0x61u8 && id2 == 0x74u8 && id3 == 0x61u8 {
+            data_off = body
+            data_len = sz
+            found_data = true
+            break
+        }
+        let step: u64 = sz + (sz & 1u64)
+        pos = body + step
+    }
+
+    if !found_fmt || !found_data || channels == 0u16 { fail AudioError.BadWav }
+    let ch: u64 = channels.to_u64()
+    let inv_ch: f32 = 1.0f32 / ch.to_f32()
+
+    if audio_fmt == 1u16 && bits_per_sample == 16u16 {
+        let frame_bytes: u64 = ch * 2u64
+        let n_frames: u64 = data_len / frame_bytes
+        let out: Vec<f32> = Vec.with_capacity<f32>(n_frames)
+        let f: u64 = 0u64
+        while f < n_frames {
+            let sum: f32 = 0.0f32
+            let c: u64 = 0u64
+            while c < ch {
+                let s: i16 = read_u16_le(bytes, data_off + f * frame_bytes + c * 2u64).to_i16()
+                sum = sum + s.to_f32() / 32768.0f32
+                c = c + 1u64
+            }
+            out.push(sum * inv_ch)
+            f = f + 1u64
+        }
+        return WavAudio { samples: out, sample_rate: sample_rate, channels: channels }
+    } else if audio_fmt == 3u16 && bits_per_sample == 32u16 {
+        let frame_bytes: u64 = ch * 4u64
+        let n_frames: u64 = data_len / frame_bytes
+        let out: Vec<f32> = Vec.with_capacity<f32>(n_frames)
+        let f: u64 = 0u64
+        while f < n_frames {
+            let sum: f32 = 0.0f32
+            let c: u64 = 0u64
+            while c < ch {
+                let bits: u32 = read_u32_le(bytes, data_off + f * frame_bytes + c * 4u64)
+                sum = sum + std.f32.from_bits(bits)
+                c = c + 1u64
+            }
+            out.push(sum * inv_ch)
+            f = f + 1u64
+        }
+        return WavAudio { samples: out, sample_rate: sample_rate, channels: channels }
+    }
+    fail AudioError.UnsupportedFormat
+}
+
+@overflow(wrap)
+pub fn rfft_power(frame: [f32], mut power_out: [f32]) {
+    let n: u64 = frame.len()
+    let n_bins: u64 = n / 2u64 + 1u64
+    if power_out.len() < n_bins { return }
+    let two_pi_over_n: f64 = 6.28318530717958647692f64 / n.to_f64()
+    let k: u64 = 0u64
+    while k < n_bins {
+        let re: f64 = 0.0f64
+        let im: f64 = 0.0f64
+        let kf: f64 = k.to_f64() * two_pi_over_n
+        let t: u64 = 0u64
+        while t < n {
+            let ang: f64 = kf * t.to_f64()
+            let (s, c) = ang.sin_cos()
+            let x: f64 = frame[t].to_f64()
+            re = re + x * c
+            im = im - x * s
+            t = t + 1u64
+        }
+        power_out[k] = (re * re + im * im).to_f32()
+        k = k + 1u64
+    }
+}
+
+pub fn hann_window(n: u64) -> Vec<f32> {
+    let w: Vec<f32> = Vec.with_capacity<f32>(n)
+    let two_pi: f64 = 6.28318530717958647692f64
+    let nf: f64 = n.to_f64()
+    let i: u64 = 0u64
+    while i < n {
+        let (_, c) = (two_pi * i.to_f64() / nf).sin_cos()
+        w.push((0.5f64 * (1.0f64 - c)).to_f32())
+        i = i + 1u64
+    }
+    w
+}
+
+pub fn compute_whisper_log_mel(pcm: [f32], filters: [f32], n_mels: u64) -> (Vec<f32>, u64) {
+    let n_fft: u64 = 400u64
+    let hop: u64 = 160u64
+    let n_bins: u64 = 201u64
+    let half_fft: u64 = 200u64
+    let n_frames: u64 = if pcm.len() > 0u64 { (pcm.len() + hop - 1u64) / hop } else { 1u64 }
+    let win = hann_window(n_fft)
+
+    let mel: Vec<f32> = Vec.with_capacity<f32>(n_mels * n_frames)
+    let i: u64 = 0u64
+    while i < n_mels * n_frames { mel.push(0.0f32); i = i + 1u64 }
+
+    let frame_buf: Vec<f32> = Vec.with_capacity<f32>(n_fft)
+    i = 0u64
+    while i < n_fft { frame_buf.push(0.0f32); i = i + 1u64 }
+    let power_buf: Vec<f32> = Vec.with_capacity<f32>(n_bins)
+    i = 0u64
+    while i < n_bins { power_buf.push(0.0f32); i = i + 1u64 }
+
+    let global_max: f32 = -1.0e30f32
+    let f: u64 = 0u64
+    while f < n_frames {
+        let center: i64 = (f * hop).to_i64()
+        let j: u64 = 0u64
+        while j < n_fft {
+            let idx: i64 = center - half_fft.to_i64() + j.to_i64()
+            let sample: f32 = if idx < 0i64 {
+                let r: u64 = (-idx).to_u64()
+                if r < pcm.len() { pcm[r] } else { 0.0f32 }
+            } else if idx.to_u64() < pcm.len() {
+                pcm[idx.to_u64()]
+            } else {
+                0.0f32
+            }
+            frame_buf[j] = sample * win[j]
+            j = j + 1u64
+        }
+        rfft_power(frame_buf.view_of(), mut power_buf)
+
+        let m: u64 = 0u64
+        while m < n_mels {
+            let acc: f32 = ztb_inferer.kernels.dot_f32(
+                filters[m * n_bins..(m + 1u64) * n_bins],
+                power_buf.view_of(),
+            )
+            let clamped: f32 = if acc < 1.0e-10f32 { 1.0e-10f32 } else { acc }
+            let lv: f32 = clamped.ln() / 2.302585093f32
+            if lv > global_max { global_max = lv }
+            mel[m * n_frames + f] = lv
+            m = m + 1u64
+        }
+        f = f + 1u64
+    }
+
+    let min_v: f32 = global_max - 8.0f32
+    i = 0u64
+    while i < n_mels * n_frames {
+        let v: f32 = if mel[i] < min_v { min_v } else { mel[i] }
+        mel[i] = (v + 4.0f32) * 0.25f32
+        i = i + 1u64
+    }
+    (mel, n_frames)
+}
+
+test "audio decode_wav rejects truncated and hann_window symmetry" {
+    let bad: [u8; 8] = [0u8; 8]
+    match try decode_wav(bad) {
+        .Err(AudioError.BadWav) => {}
+        _ => assert false
+    }
+    let w = hann_window(400u64)
+    assert w.len() == 400u64
+    assert w[0u64].abs() < 1.0e-6f32
+    assert (w[200u64] - 1.0f32).abs() < 1.0e-5f32
+}

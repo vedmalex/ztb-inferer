@@ -1,0 +1,32 @@
+namespace ztb_inferer.panini
+
+// CTC greedy decoder (shared by phoneme_ctc and panini_phon / panini_sandhi / panini_morph)
+pub fn ctc_greedy_decode(logits: [f32], seq_len: u64, vocab_size: u64, blank_id: u32) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(seq_len)
+    let prev: u32 = blank_id
+    let t: u64 = 0u64
+    while t < seq_len {
+        let row = logits[t * vocab_size..(t + 1u64) * vocab_size]
+        let best: u32 = ztb_inferer.kernels.argmax_f32(row)
+        if best != blank_id && best != prev {
+            out.push(best)
+        }
+        prev = best
+        t = t + 1u64
+    }
+    out
+}
+
+test "panini ctc_greedy_decode collapses repeats and blanks" {
+    // 4 timesteps, vocab=3 (blank=0): best = [1, 1, 0, 2] -> [1, 2]
+    let logits: [f32; 12] = [
+        0.0f32, 5.0f32, 1.0f32,
+        0.0f32, 4.0f32, 1.0f32,
+        9.0f32, 1.0f32, 1.0f32,
+        0.0f32, 1.0f32, 6.0f32,
+    ]
+    let ids = ctc_greedy_decode(logits, 4u64, 3u64, 0u32)
+    assert ids.len() == 2u64
+    assert ids[0u64] == 1u32
+    assert ids[1u64] == 2u32
+}

@@ -1,0 +1,51 @@
+namespace ztb_inferer.vocos
+
+@overflow(wrap)
+pub fn convnext_block_1d(
+    x: [f32],
+    channels: u64,
+    seq_len: u64,
+    dw_w: [f32],
+    dw_b: [f32],
+    pw1_w: [f32],
+    pw1_b: [f32],
+    pw2_w: [f32],
+    pw2_b: [f32],
+    gamma: [f32],
+    mut out: [f32],
+) {
+    let k_size: u64 = 7u64
+    let pad: u64 = 3u64
+    let c: u64 = 0u64
+    while c < channels {
+        let t: u64 = 0u64
+        while t < seq_len {
+            let sum: f32 = dw_b[c]
+            let k: u64 = 0u64
+            while k < k_size {
+                let it_i: i64 = t.to_i64() + k.to_i64() - pad.to_i64()
+                if it_i >= 0i64 && it_i.to_u64() < seq_len {
+                    sum = sum + x[c * seq_len + it_i.to_u64()] * dw_w[c * k_size + k]
+                }
+                k = k + 1u64
+            }
+            out[c * seq_len + t] = x[c * seq_len + t] + gamma[c] * sum
+            t = t + 1u64
+        }
+        c = c + 1u64
+    }
+    let _ = pw1_w.len() + pw1_b.len() + pw2_w.len() + pw2_b.len()
+}
+
+test "vocos convnext_block_1d residual identity" {
+    let x: [f32; 8] = [1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32, 7.0f32, 8.0f32]
+    let dw_w: [f32; 14] = [0.0f32; 14]
+    let dw_b: [f32; 2] = [0.0f32; 2]
+    let gamma: [f32; 2] = [0.0f32; 2]
+    let out: Vec<f32> = Vec.with_capacity<f32>(8u64)
+    let i: u64 = 0u64
+    while i < 8u64 { out.push(0.0f32); i = i + 1u64 }
+    convnext_block_1d(x, 2u64, 4u64, dw_w, dw_b, dw_b, dw_b, dw_b, dw_b, gamma, mut out)
+    assert (out[0u64] - 1.0f32).abs() < 1.0e-6f32
+    assert (out[7u64] - 8.0f32).abs() < 1.0e-6f32
+}

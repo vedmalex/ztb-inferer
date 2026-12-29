@@ -39,6 +39,8 @@ pub struct ModelConfig {
     pub rope_freq_base: f32
     pub rope_freq_base_swa: f32
     pub partial_rotary_factor_full: f32
+    pub num_kv_shared_layers: u64
+    pub ple_dim: u64
     pub layer_is_full: Vec<bool>
     pub dense_2_in: u64
     pub dense_2_out: u64
@@ -68,6 +70,8 @@ pub fn default_config() -> ModelConfig {
         rope_freq_base: 1000000.0f32,
         rope_freq_base_swa: 10000.0f32,
         partial_rotary_factor_full: 0.25f32,
+        num_kv_shared_layers: 0u64,
+        ple_dim: 0u64,
         layer_is_full: Vec.with_capacity<bool>(0u64),
         dense_2_in: 768u64,
         dense_2_out: 3072u64,
@@ -240,6 +244,10 @@ pub fn parse_gguf(data: [u8]) -> GgufIndex fails { GgufError } {
             cfg.rope_freq_base_swa = read_f32_le(data, vpos)?
         } else if key == "gemma4.rope.partial_rotary_factor_full" && vtype == 6u32 {
             cfg.partial_rotary_factor_full = read_f32_le(data, vpos)?
+        } else if key == "gemma4.num_kv_shared_layers" && vtype == 4u32 {
+            cfg.num_kv_shared_layers = read_u32_le(data, vpos)?.to_u64()
+        } else if key == "gemma4.embedding_length_per_layer_input" && vtype == 4u32 {
+            cfg.ple_dim = read_u32_le(data, vpos)?.to_u64()
         } else if key == "gemma4.layer_types" && vtype == 9u32 {
             let et: u32 = read_u32_le(data, vpos)?
             let alen: u64 = read_u64_le(data, vpos + 4u64)?

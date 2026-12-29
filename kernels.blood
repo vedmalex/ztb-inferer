@@ -280,6 +280,35 @@ pub fn rms_norm_scaleless_in_place(mut x: [f32], eps: f32) {
 }
 
 @overflow(wrap)
+pub fn rms_norm_offset(x: [f32], weight: [f32], mut out: [f32], eps: f32, offset: f32) {
+    let n: u64 = x.len()
+    if n == 0u64 || weight.len() < n || out.len() < n { return }
+    let ss: f32 = dot_f32(x, x)
+    let inv_rms: f32 = 1.0f32 / (ss / n.to_f32() + eps).sqrt()
+    let i: u64 = 0u64
+    while i < n {
+        out[i] = x[i] * inv_rms * (offset + weight[i])
+        i = i + 1u64
+    }
+}
+
+@overflow(wrap)
+pub fn argmax_f32(x: [f32]) -> u32 {
+    if x.len() == 0u64 { return 0u32 }
+    let best_i: u64 = 0u64
+    let best_v: f32 = x[0u64]
+    let i: u64 = 1u64
+    while i < x.len() {
+        if x[i] > best_v {
+            best_v = x[i]
+            best_i = i
+        }
+        i = i + 1u64
+    }
+    best_i.to_u32()
+}
+
+@overflow(wrap)
 pub fn rms_norm(x: [f32], weight: [f32], mut out: [f32], eps: f32) {
     let n: u64 = x.len()
     if n == 0u64 || weight.len() < n || out.len() < n {

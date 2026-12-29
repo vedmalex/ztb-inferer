@@ -1,0 +1,535 @@
+namespace ztb_inferer.gemma4
+
+pub struct QuantTensor {
+    pub off: u64
+    pub len: u64
+    pub dtype: u32
+    pub rows: u64
+    pub cols: u64
+}
+
+pub struct Gemma4Layer {
+    pub is_full: bool
+    pub is_shared_kv: bool
+    pub kv_source: u64
+    pub head_dim: u64
+    pub rotary_dim: u64
+    pub input_ln: Vec<f32>
+    pub post_attn_ln: Vec<f32>
+    pub pre_ffn_ln: Vec<f32>
+    pub post_ffn_ln: Vec<f32>
+    pub q_norm: Vec<f32>
+    pub k_norm: Vec<f32>
+    pub layer_scalar: f32
+    pub q_proj: QuantTensor
+    pub k_proj: QuantTensor
+    pub v_proj: QuantTensor
+    pub o_proj: QuantTensor
+    pub gate_proj: QuantTensor
+    pub up_proj: QuantTensor
+    pub down_proj: QuantTensor
+    pub has_ple: bool
+    pub ple_gate: QuantTensor
+    pub ple_proj: QuantTensor
+    pub post_ple_ln: Vec<f32>
+}
+
+pub struct KvCacheLayer {
+    pub max_seq: u64
+    pub n_kv: u64
+    pub head_dim: u64
+    pub k_buf: Vec<f32>
+    pub v_buf: Vec<f32>
+}
+
+pub struct Gemma4Model {
+    pub config: ztb_inferer.gguf.ModelConfig
+    pub tok: ztb_inferer.tokenizer.Tokenizer
+    pub embed_tokens: QuantTensor
+    pub final_norm: Vec<f32>
+    pub has_ple: bool
+    pub norm_offset: f32
+    pub ple_dim: u64
+    pub embed_ple: QuantTensor
+    pub ple_model_proj: QuantTensor
+    pub ple_proj_norm: Vec<f32>
+    pub layers: Vec<Gemma4Layer>
+    pub kv_caches: Vec<KvCacheLayer>
+}
+
+@inline
+fn read_f32_le(data: [u8], pos: u64) -> f32 {
+    let b0: u32 = data[pos].to_u32()
+    let b1: u32 = data[pos + 1u64].to_u32()
+    let b2: u32 = data[pos + 2u64].to_u32()
+    let b3: u32 = data[pos + 3u64].to_u32()
+    std.f32.from_bits(b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32))
+}
+
+fn empty_qt() -> QuantTensor {
+    QuantTensor { off: 0u64, len: 0u64, dtype: 0u32, rows: 0u64, cols: 0u64 }
+}
+
+fn load_qt(idx: ztb_inferer.gguf.GgufIndex, name: str) -> QuantTensor fails { ztb_inferer.gguf.GgufError } {
+    let ti = ztb_inferer.gguf.find_tensor(idx, name)?
+    QuantTensor {
+        off: idx.data_start + ti.offset,
+        len: ti.byte_len,
+        dtype: ti.dtype,
+        rows: ti.dims[1u64],
+        cols: ti.dims[0u64],
+    }
+}
+
+fn load_f32_vec(data: [u8], idx: ztb_inferer.gguf.GgufIndex, name: str) -> Vec<f32> fails { ztb_inferer.gguf.GgufError } {
+    let ti = ztb_inferer.gguf.find_tensor(idx, name)?
+    let n: u64 = ti.byte_len / 4u64
+    let base: u64 = idx.data_start + ti.offset
+    let v: Vec<f32> = Vec.with_capacity<f32>(n)
+    let i: u64 = 0u64
+    while i < n { v.push(read_f32_le(data, base + i * 4u64)); i = i + 1u64 }
+    v
+}
+
+fn zeros_f32(n: u64) -> Vec<f32> {
+    let v: Vec<f32> = Vec.with_capacity<f32>(n)
+    let i: u64 = 0u64
+    while i < n { v.push(0.0f32); i = i + 1u64 }
+    v
+}
+
+fn zeros_u8(n: u64) -> Vec<u8> {
+    let v: Vec<u8> = Vec.with_capacity<u8>(n)
+    let i: u64 = 0u64
+    while i < n { v.push(0u8); i = i + 1u64 }
+    v
+}
+
+@overflow(wrap)
+fn dequant_row(data: [u8], qt: QuantTensor, row: u64, scale: f32, mut out: [f32]) {
+    let cols: u64 = qt.cols
+    let w = data[qt.off..qt.off + qt.len]
+    if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_F32 {
+        let base: u64 = row * cols * 4u64
+        let i: u64 = 0u64
+        while i < cols { out[i] = read_f32_le(w, base + i * 4u64) * scale; i = i + 1u64 }
+        return
+    }
+    let blocks_per_row: u64 = cols / 32u64
+    if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
+        let row_off: u64 = row * blocks_per_row * 34u64
+        let b: u64 = 0u64
+        while b < blocks_per_row {
+            let off: u64 = row_off + b * 34u64
+            let d: f32 = std.f16.from_bits(w[off].to_u16() | (w[off + 1u64].to_u16() << 8u16)).to_f32() * scale
+            let j: u64 = 0u64
+            while j < 32u64 { out[b * 32u64 + j] = w[off + 2u64 + j].to_i8().to_f32() * d; j = j + 1u64 }
+            b = b + 1u64
+        }
+    } else if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_0 {
+        let row_off: u64 = row * blocks_per_row * 18u64
+        let b: u64 = 0u64
+        while b < blocks_per_row {
+            let off: u64 = row_off + b * 18u64
+            let d: f32 = std.f16.from_bits(w[off].to_u16() | (w[off + 1u64].to_u16() << 8u16)).to_f32() * scale
+            let j: u64 = 0u64
+            while j < 16u64 {
+                let byte: u8 = w[off + 2u64 + j]
+                out[b * 32u64 + j] = ((byte & 0x0Fu8).to_i32() - 8i32).to_f32() * d
+                out[b * 32u64 + j + 16u64] = ((byte >> 4u8).to_i32() - 8i32).to_f32() * d
+                j = j + 1u64
+            }
+            b = b + 1u64
+        }
+    } else if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q5_0 {
+        let row_off: u64 = row * blocks_per_row * 22u64
+        let b: u64 = 0u64
+        while b < blocks_per_row {
+            let off: u64 = row_off + b * 22u64
+            let d: f32 = std.f16.from_bits(w[off].to_u16() | (w[off + 1u64].to_u16() << 8u16)).to_f32() * scale
+            let qh: u32 = w[off + 2u64].to_u32()
+                | (w[off + 3u64].to_u32() << 8u32)
+                | (w[off + 4u64].to_u32() << 16u32)
+                | (w[off + 5u64].to_u32() << 24u32)
+            let j: u64 = 0u64
+            while j < 16u64 {
+                let byte: u8 = w[off + 6u64 + j]
+                let ju: u32 = j.to_u32()
+                let hi0: u32 = ((qh >> ju) & 1u32) << 4u32
+                let hi1: u32 = ((qh >> (ju + 16u32)) & 1u32) << 4u32
+                out[b * 32u64 + j] = (((byte & 0x0Fu8).to_u32() | hi0).to_i32() - 16i32).to_f32() * d
+                out[b * 32u64 + j + 16u64] = (((byte >> 4u8).to_u32() | hi1).to_i32() - 16i32).to_f32() * d
+                j = j + 1u64
+            }
+            b = b + 1u64
+        }
+    }
+}
+
+@overflow(wrap)
+fn matvec_qt(data: [u8], qt: QuantTensor, x_f32: [f32], x_q8: [u8], mut out: [f32]) {
+    let w = data[qt.off..qt.off + qt.len]
+    if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
+        ztb_inferer.kernels.matvec_q8_0(w, x_q8, mut out, qt.rows, qt.cols)
+    } else if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q5_0 {
+        ztb_inferer.kernels.matvec_q5_0_q8_0(w, x_q8, mut out, qt.rows, qt.cols)
+    } else if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_0 {
+        ztb_inferer.kernels.matvec_q4_0_q8_0(w, x_q8, mut out, qt.rows, qt.cols)
+    } else if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_F32 {
+        let r: u64 = 0u64
+        while r < qt.rows {
+            let sum: f32 = 0.0f32
+            let c: u64 = 0u64
+            let base: u64 = r * qt.cols * 4u64
+            while c < qt.cols { sum = sum + read_f32_le(w, base + c * 4u64) * x_f32[c]; c = c + 1u64 }
+            out[r] = sum
+            r = r + 1u64
+        }
+    }
+}
+
+@overflow(wrap)
+fn apply_rope_partial(mut v: [f32], pos: u64, rotary_dim: u64, theta_base: f32) {
+    let half: u64 = rotary_dim / 2u64
+    let p: f64 = pos.to_f64()
+    let base: f64 = theta_base.to_f64()
+    let rd: f64 = rotary_dim.to_f64()
+    let i: u64 = 0u64
+    while i < half {
+        let inv_freq: f64 = 1.0f64 / base.pow((2u64 * i).to_f64() / rd)
+        let (s64, c64) = (p * inv_freq).sin_cos()
+        let c: f32 = c64.to_f32()
+        let s: f32 = s64.to_f32()
+        let x0: f32 = v[i]
+        let x1: f32 = v[i + half]
+        v[i] = x0 * c - x1 * s
+        v[i + half] = x1 * c + x0 * s
+        i = i + 1u64
+    }
+}
+
+@overflow(wrap)
+@inline
+fn gelu_tanh(x: f32) -> f32 {
+    let c: f32 = 0.7978845608f32
+    let inner: f32 = c * (x + 0.044715f32 * x * x * x)
+    0.5f32 * x * (1.0f32 + inner.tanh())
+}
+
+pub fn load_model(data: [u8], idx: ztb_inferer.gguf.GgufIndex, max_seq: u64) -> Gemma4Model fails { ztb_inferer.gguf.GgufError } {
+    let cfg = idx.config.clone()
+    let tok = ztb_inferer.tokenizer.load_from_gguf(data, idx)
+
+    let prefix = match try ztb_inferer.gguf.find_tensor(idx, "model.language_model.embed_tokens.weight") {
+        .Ok(_) => "model.language_model."
+        .Err(_) => "model."
+    }
+
+    let embed_tokens = load_qt(idx, "${prefix}embed_tokens.weight")?
+    let final_norm = load_f32_vec(data, idx, "${prefix}norm.weight")?
+
+    let has_ple: bool = false
+    let ple_dim: u64 = cfg.ple_dim
+    let embed_ple = empty_qt()
+    let ple_model_proj = empty_qt()
+    let ple_proj_norm = zeros_f32(0u64)
+    if ple_dim > 0u64 {
+        match try load_qt(idx, "${prefix}embed_tokens_per_layer.weight") {
+            .Ok(ep) => {
+                has_ple = true
+                embed_ple = ep
+                ple_model_proj = load_qt(idx, "${prefix}per_layer_model_projection.weight")?
+                ple_proj_norm = load_f32_vec(data, idx, "${prefix}per_layer_projection_norm.weight")?
+            }
+            .Err(_) => {}
+        }
+    }
+    let norm_offset: f32 = if has_ple { 0.0f32 } else { 1.0f32 }
+    let first_shared: u64 = if cfg.block_count > cfg.num_kv_shared_layers {
+        cfg.block_count - cfg.num_kv_shared_layers
+    } else {
+        cfg.block_count
+    }
+
+    let layers: Vec<Gemma4Layer> = Vec.with_capacity<Gemma4Layer>(cfg.block_count)
+    let kv_caches: Vec<KvCacheLayer> = Vec.with_capacity<KvCacheLayer>(first_shared)
+    let last_sliding: u64 = 0u64
+    let last_full: u64 = 0u64
+
+    let l: u64 = 0u64
+    while l < cfg.block_count {
+        let lp = "${prefix}layers.$l."
+        let is_full: bool = if l < cfg.layer_is_full.len() { cfg.layer_is_full[l] } else { ((l + 1u64) % 6u64) == 0u64 }
+        let is_shared: bool = l >= first_shared
+        let kv_src: u64 = if is_shared {
+            if is_full { last_full } else { last_sliding }
+        } else {
+            if is_full { last_full = l } else { last_sliding = l }
+            l
+        }
+        let hd: u64 = if is_full { cfg.global_head_dim } else { cfg.head_dim }
+        let rdim: u64 = if is_full && has_ple {
+            (hd.to_f32() * cfg.partial_rotary_factor_full + 0.5f32).to_u64()
+        } else {
+            hd
+        }
+        let lscalar: f32 = match try load_f32_vec(data, idx, "${lp}layer_scalar") {
+            .Ok(sv) => if sv.len() > 0u64 { sv[0u64] } else { 1.0f32 }
+            .Err(_) => 1.0f32
+        }
+        let k_proj = if is_shared { empty_qt() } else { load_qt(idx, "${lp}self_attn.k_proj.weight")? }
+        let v_proj = if is_shared { empty_qt() } else { load_qt(idx, "${lp}self_attn.v_proj.weight")? }
+        let k_norm = if is_shared { zeros_f32(0u64) } else { load_f32_vec(data, idx, "${lp}self_attn.k_norm.weight")? }
+        let ple_gate = if has_ple { load_qt(idx, "${lp}per_layer_input_gate.weight")? } else { empty_qt() }
+        let ple_proj = if has_ple { load_qt(idx, "${lp}per_layer_projection.weight")? } else { empty_qt() }
+        let post_ple_ln = if has_ple { load_f32_vec(data, idx, "${lp}post_per_layer_input_norm.weight")? } else { zeros_f32(0u64) }
+
+        if !is_shared {
+            let n_kv: u64 = k_proj.rows / hd
+            kv_caches.push(KvCacheLayer {
+                max_seq: max_seq,
+                n_kv: n_kv,
+                head_dim: hd,
+                k_buf: zeros_f32(n_kv * max_seq * hd),
+                v_buf: zeros_f32(n_kv * max_seq * hd),
+            })
+        }
+
+        layers.push(Gemma4Layer {
+            is_full: is_full,
+            is_shared_kv: is_shared,
+            kv_source: kv_src,
+            head_dim: hd,
+            rotary_dim: rdim,
+            input_ln: load_f32_vec(data, idx, "${lp}input_layernorm.weight")?,
+            post_attn_ln: load_f32_vec(data, idx, "${lp}post_attention_layernorm.weight")?,
+            pre_ffn_ln: load_f32_vec(data, idx, "${lp}pre_feedforward_layernorm.weight")?,
+            post_ffn_ln: load_f32_vec(data, idx, "${lp}post_feedforward_layernorm.weight")?,
+            q_norm: load_f32_vec(data, idx, "${lp}self_attn.q_norm.weight")?,
+            k_norm: k_norm,
+            layer_scalar: lscalar,
+            q_proj: load_qt(idx, "${lp}self_attn.q_proj.weight")?,
+            k_proj: k_proj,
+            v_proj: v_proj,
+            o_proj: load_qt(idx, "${lp}self_attn.o_proj.weight")?,
+            gate_proj: load_qt(idx, "${lp}mlp.gate_proj.weight")?,
+            up_proj: load_qt(idx, "${lp}mlp.up_proj.weight")?,
+            down_proj: load_qt(idx, "${lp}mlp.down_proj.weight")?,
+            has_ple: has_ple,
+            ple_gate: ple_gate,
+            ple_proj: ple_proj,
+            post_ple_ln: post_ple_ln,
+        })
+        l = l + 1u64
+    }
+
+    Gemma4Model {
+        config: cfg,
+        tok: tok,
+        embed_tokens: embed_tokens,
+        final_norm: final_norm,
+        has_ple: has_ple,
+        norm_offset: norm_offset,
+        ple_dim: ple_dim,
+        embed_ple: embed_ple,
+        ple_model_proj: ple_model_proj,
+        ple_proj_norm: ple_proj_norm,
+        layers: layers,
+        kv_caches: kv_caches,
+    }
+}
+
+pub fn forward_token(mut model: Gemma4Model, data: [u8], tok_id: u32, pos: u64, compute_logits: bool) -> Vec<f32> {
+    let cfg = model.config
+    let h_dim: u64 = model.embed_tokens.cols
+    let eps: f32 = cfg.rms_eps
+    let noff: f32 = model.norm_offset
+    let embd_scale: f32 = h_dim.to_f32().sqrt()
+
+    let h = zeros_f32(h_dim)
+    let safe_tid: u64 = if tok_id.to_u64() < model.embed_tokens.rows { tok_id.to_u64() } else { cfg.unk_id.to_u64() }
+    dequant_row(data, model.embed_tokens, safe_tid, embd_scale, mut h)
+
+    let x_norm = zeros_f32(h_dim)
+    let x_q8 = zeros_u8((h_dim / 32u64) * 34u64)
+    let tmp_h = zeros_f32(h_dim)
+    let tmp_norm = zeros_f32(h_dim)
+
+    let l: u64 = 0u64
+    while l < cfg.block_count {
+        let layer = model.layers[l]
+        let hd: u64 = layer.head_dim
+        let q_dim: u64 = layer.q_proj.rows
+        let n_heads: u64 = q_dim / hd
+        let kv_src: u64 = layer.kv_source
+        let n_kv: u64 = model.kv_caches[kv_src].n_kv
+        let kv_dim: u64 = n_kv * hd
+        let kv_group: u64 = n_heads / n_kv
+        let theta: f32 = if layer.is_full { cfg.rope_freq_base } else { cfg.rope_freq_base_swa }
+        let attn_scale: f32 = if model.has_ple { 1.0f32 } else { 1.0f32 / hd.to_f32().sqrt() }
+
+        ztb_inferer.kernels.rms_norm_offset(h.view_of(), layer.input_ln.view_of(), mut x_norm, eps, noff)
+        ztb_inferer.kernels.quantize_q8_0(x_norm.view_of(), mut x_q8)
+
+        let q_buf = zeros_f32(q_dim)
+        matvec_qt(data, layer.q_proj, x_norm.view_of(), x_q8.view_of(), mut q_buf)
+        let head_tmp = zeros_f32(hd)
+        let hi: u64 = 0u64
+        while hi < n_heads {
+            let qoff: u64 = hi * hd
+            ztb_inferer.kernels.rms_norm_offset(q_buf.view_of()[qoff..qoff + hd], layer.q_norm.view_of(), mut head_tmp, eps, noff)
+            apply_rope_partial(mut head_tmp, pos, layer.rotary_dim, theta)
+            let c: u64 = 0u64
+            while c < hd { q_buf[qoff + c] = head_tmp[c]; c = c + 1u64 }
+            hi = hi + 1u64
+        }
+
+        if !layer.is_shared_kv {
+            let k_buf = zeros_f32(kv_dim)
+            let v_buf = zeros_f32(kv_dim)
+            matvec_qt(data, layer.k_proj, x_norm.view_of(), x_q8.view_of(), mut k_buf)
+            matvec_qt(data, layer.v_proj, x_norm.view_of(), x_q8.view_of(), mut v_buf)
+            let max_s: u64 = model.kv_caches[kv_src].max_seq
+            let hk: u64 = 0u64
+            while hk < n_kv {
+                let koff: u64 = hk * hd
+                ztb_inferer.kernels.rms_norm_offset(k_buf.view_of()[koff..koff + hd], layer.k_norm.view_of(), mut head_tmp, eps, noff)
+                apply_rope_partial(mut head_tmp, pos, layer.rotary_dim, theta)
+                if model.has_ple {
+                    ztb_inferer.kernels.rms_norm_scaleless_in_place(mut v_buf.slice_mut(koff, koff + hd), eps)
+                }
+                let dst_off: u64 = (hk * max_s + pos) * hd
+                let c: u64 = 0u64
+                while c < hd {
+                    model.kv_caches[kv_src].k_buf[dst_off + c] = head_tmp[c]
+                    model.kv_caches[kv_src].v_buf[dst_off + c] = v_buf[koff + c]
+                    c = c + 1u64
+                }
+                hk = hk + 1u64
+            }
+        }
+
+        // Causal GQA attention over [start_pos .. pos+1]
+        let start_p: u64 = if !layer.is_full && pos >= cfg.swa_window { pos + 1u64 - cfg.swa_window } else { 0u64 }
+        let span: u64 = pos + 1u64 - start_p
+        let scores = zeros_f32(span)
+        let attn_out = zeros_f32(q_dim)
+        let max_s: u64 = model.kv_caches[kv_src].max_seq
+        hi = 0u64
+        while hi < n_heads {
+            let hk: u64 = hi / kv_group
+            let qi = q_buf.view_of()[hi * hd..(hi + 1u64) * hd]
+            let s_idx: u64 = 0u64
+            while s_idx < span {
+                let p_kv: u64 = start_p + s_idx
+                let kv_off: u64 = (hk * max_s + p_kv) * hd
+                let kj = model.kv_caches[kv_src].k_buf.view_of()[kv_off..kv_off + hd]
+                scores[s_idx] = ztb_inferer.kernels.dot_f32(qi, kj) * attn_scale
+                s_idx = s_idx + 1u64
+            }
+            ztb_inferer.kernels.softmax_in_place(mut scores)
+            let o_off: u64 = hi * hd
+            s_idx = 0u64
+            while s_idx < span {
+                let p_w: f32 = scores[s_idx]
+                let kv_off: u64 = (hk * max_s + start_p + s_idx) * hd
+                let c: u64 = 0u64
+                while c < hd {
+                    attn_out[o_off + c] = attn_out[o_off + c] + p_w * model.kv_caches[kv_src].v_buf[kv_off + c]
+                    c = c + 1u64
+                }
+                s_idx = s_idx + 1u64
+            }
+            hi = hi + 1u64
+        }
+
+        let q_q8 = zeros_u8((q_dim / 32u64) * 34u64)
+        ztb_inferer.kernels.quantize_q8_0(attn_out.view_of(), mut q_q8)
+        matvec_qt(data, layer.o_proj, attn_out.view_of(), q_q8.view_of(), mut tmp_h)
+        ztb_inferer.kernels.rms_norm_offset(tmp_h.view_of(), layer.post_attn_ln.view_of(), mut tmp_norm, eps, noff)
+        let c: u64 = 0u64
+        while c < h_dim { h[c] = h[c] + tmp_norm[c]; c = c + 1u64 }
+
+        let n_ff: u64 = layer.gate_proj.rows
+        let gate_buf = zeros_f32(n_ff)
+        let up_buf = zeros_f32(n_ff)
+        let ff_q8 = zeros_u8((n_ff / 32u64) * 34u64)
+        ztb_inferer.kernels.rms_norm_offset(h.view_of(), layer.pre_ffn_ln.view_of(), mut x_norm, eps, noff)
+        ztb_inferer.kernels.quantize_q8_0(x_norm.view_of(), mut x_q8)
+        matvec_qt(data, layer.gate_proj, x_norm.view_of(), x_q8.view_of(), mut gate_buf)
+        matvec_qt(data, layer.up_proj, x_norm.view_of(), x_q8.view_of(), mut up_buf)
+        c = 0u64
+        while c < n_ff { gate_buf[c] = gelu_tanh(gate_buf[c]) * up_buf[c]; c = c + 1u64 }
+        ztb_inferer.kernels.quantize_q8_0(gate_buf.view_of(), mut ff_q8)
+        matvec_qt(data, layer.down_proj, gate_buf.view_of(), ff_q8.view_of(), mut tmp_h)
+        ztb_inferer.kernels.rms_norm_offset(tmp_h.view_of(), layer.post_ffn_ln.view_of(), mut tmp_norm, eps, noff)
+        c = 0u64
+        while c < h_dim { h[c] = h[c] + tmp_norm[c]; c = c + 1u64 }
+
+        if layer.layer_scalar != 1.0f32 {
+            c = 0u64
+            while c < h_dim { h[c] = h[c] * layer.layer_scalar; c = c + 1u64 }
+        }
+        l = l + 1u64
+    }
+
+    if !compute_logits {
+        return zeros_f32(0u64)
+    }
+    ztb_inferer.kernels.rms_norm_offset(h.view_of(), model.final_norm.view_of(), mut tmp_norm, eps, noff)
+    ztb_inferer.kernels.quantize_q8_0(tmp_norm.view_of(), mut x_q8)
+    let logits = zeros_f32(model.embed_tokens.rows)
+    matvec_qt(data, model.embed_tokens, tmp_norm.view_of(), x_q8.view_of(), mut logits)
+    logits
+}
+
+pub fn generate_greedy(mut model: Gemma4Model, data: [u8], prompt: str, max_new_tokens: u64) -> Vec<u32> {
+    let prompt_ids = ztb_inferer.tokenizer.encode(model.tok, data, prompt)
+    let generated: Vec<u32> = Vec.with_capacity<u32>(max_new_tokens)
+    if prompt_ids.len() == 0u64 { return generated }
+
+    let pos: u64 = 0u64
+    let logits = zeros_f32(0u64)
+    while pos < prompt_ids.len() {
+        let is_last: bool = (pos + 1u64) == prompt_ids.len()
+        logits = forward_token(mut model, data, prompt_ids[pos], pos, is_last)
+        pos = pos + 1u64
+    }
+
+    let step: u64 = 0u64
+    while step < max_new_tokens {
+        let next_tok: u32 = ztb_inferer.kernels.argmax_f32(logits.view_of())
+        generated.push(next_tok)
+        if next_tok == model.tok.eos_id { break }
+        if step + 1u64 < max_new_tokens {
+            logits = forward_token(mut model, data, next_tok, pos, true)
+            pos = pos + 1u64
+        }
+        step = step + 1u64
+    }
+    generated
+}
+
+test "gemma4 greedy generation on real functiongemma_270m_it_q5mix.gguf" {
+    provide { std.sys.Host } {
+        let map = match try ztb_inferer.weights.load_mmap_ro(
+            "/Users/vedmalex/work/z-infer/models/functiongemma_270m_it_q5mix.gguf",
+            1024u64,
+        ) {
+            .Ok(m) => m
+            .Err(_) => { assert false; return }
+        }
+        let idx = match try ztb_inferer.gguf.parse_gguf(map.view_of()) {
+            .Ok(v) => v
+            .Err(_) => { let _ = try map.close(); assert false; return }
+        }
+        let model = match try load_model(map.view_of(), idx, 64u64) {
+            .Ok(mdl) => mdl
+            .Err(_) => { let _ = try map.close(); assert false; return }
+        }
+        let gen = generate_greedy(mut model, map.view_of(), "2 + 2 =", 4u64)
+        assert gen.len() >= 1u64
+        assert gen[0u64] < model.embed_tokens.rows.to_u32()
+        let _ = try map.close()
+    }
+}

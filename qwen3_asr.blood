@@ -1,0 +1,196 @@
+namespace ztb_inferer.qwen3_asr
+
+pub struct Qwen3AsrConfig {
+    pub enc_layers: u64
+    pub enc_d_model: u64
+    pub enc_heads: u64
+    pub enc_ffn_dim: u64
+    pub enc_output_dim: u64
+    pub num_mel_bins: u64
+    pub dec_layers: u64
+    pub dec_hidden: u64
+    pub dec_intermediate: u64
+    pub dec_heads: u64
+    pub dec_kv_heads: u64
+    pub dec_head_dim: u64
+    pub vocab_size: u64
+}
+
+pub fn default_06b_config() -> Qwen3AsrConfig {
+    Qwen3AsrConfig {
+        enc_layers: 18u64,
+        enc_d_model: 896u64,
+        enc_heads: 14u64,
+        enc_ffn_dim: 3584u64,
+        enc_output_dim: 1024u64,
+        num_mel_bins: 128u64,
+        dec_layers: 28u64,
+        dec_hidden: 1024u64,
+        dec_intermediate: 3072u64,
+        dec_heads: 16u64,
+        dec_kv_heads: 8u64,
+        dec_head_dim: 128u64,
+        vocab_size: 151936u64,
+    }
+}
+
+pub struct Qwen3AsrModel {
+    pub config: Qwen3AsrConfig
+    pub dec: ztb_inferer.causal_lm.CausalLm
+    pub has_mel_filters: bool
+    pub mel_filters_off: u64
+    pub mel_filters_len: u64
+    pub enc_conv0: ztb_inferer.gemma4.QuantTensor
+    pub enc_conv1: ztb_inferer.gemma4.QuantTensor
+    pub enc_conv2: ztb_inferer.gemma4.QuantTensor
+    pub enc_conv_out: ztb_inferer.gemma4.QuantTensor
+    pub enc_proj1: ztb_inferer.gemma4.QuantTensor
+    pub enc_proj2: ztb_inferer.gemma4.QuantTensor
+}
+
+@inline
+fn read_f32_le(data: [u8], pos: u64) -> f32 {
+    let b0: u32 = data[pos].to_u32()
+    let b1: u32 = data[pos + 1u64].to_u32()
+    let b2: u32 = data[pos + 2u64].to_u32()
+    let b3: u32 = data[pos + 3u64].to_u32()
+    std.f32.from_bits(b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32))
+}
+
+fn load_qt(idx: ztb_inferer.gguf.GgufIndex, name: str) -> ztb_inferer.gemma4.QuantTensor fails { ztb_inferer.gguf.GgufError } {
+    let ti = ztb_inferer.gguf.find_tensor(idx, name)?
+    ztb_inferer.gemma4.QuantTensor {
+        off: idx.data_start + ti.offset,
+        len: ti.byte_len,
+        dtype: ti.dtype,
+        rows: ti.dims[1u64],
+        cols: ti.dims[0u64],
+    }
+}
+
+fn load_f32_vec(data: [u8], idx: ztb_inferer.gguf.GgufIndex, name: str) -> Vec<f32> fails { ztb_inferer.gguf.GgufError } {
+    let ti = ztb_inferer.gguf.find_tensor(idx, name)?
+    let n: u64 = ti.byte_len / 4u64
+    let base: u64 = idx.data_start + ti.offset
+    let v: Vec<f32> = Vec.with_capacity<f32>(n)
+    let i: u64 = 0u64
+    while i < n { v.push(read_f32_le(data, base + i * 4u64)); i = i + 1u64 }
+    v
+}
+
+pub fn load_model(data: [u8], idx: ztb_inferer.gguf.GgufIndex, max_seq: u64) -> Qwen3AsrModel fails { ztb_inferer.gguf.GgufError } {
+    let cfg = default_06b_config()
+    let has_mel: bool = false
+    let mel_off: u64 = 0u64
+    let mel_len: u64 = 0u64
+    match try ztb_inferer.gguf.find_tensor(idx, "frontend.mel_filterbank") {
+        .Ok(ti) => {
+            has_mel = true
+            mel_off = idx.data_start + ti.offset
+            mel_len = ti.byte_len
+        }
+        .Err(_) => {}
+    }
+
+    let enc_conv0 = load_qt(idx, "enc.conv.0.weight")?
+    let enc_conv1 = load_qt(idx, "enc.conv.1.weight")?
+    let enc_conv2 = load_qt(idx, "enc.conv.2.weight")?
+    let enc_conv_out = load_qt(idx, "enc.conv_out.weight")?
+    let enc_proj1 = load_qt(idx, "enc.proj1.weight")?
+    let enc_proj2 = load_qt(idx, "enc.proj2.weight")?
+
+    let token_embd = load_qt(idx, "dec.token_embd.weight")?
+    let lm_head = match try load_qt(idx, "dec.lm_head.weight") {
+        .Ok(lh) => lh
+        .Err(_) => token_embd
+    }
+    let final_norm = load_f32_vec(data, idx, "dec.output_norm.weight")?
+
+    let dec_layers: Vec<ztb_inferer.causal_lm.CausalLayer> = Vec.with_capacity<ztb_inferer.causal_lm.CausalLayer>(cfg.dec_layers)
+    let l: u64 = 0u64
+    while l < cfg.dec_layers {
+        let lp = "dec.blocks.$l."
+        let q_norm = match try load_f32_vec(data, idx, "${lp}attn.q_norm.weight") {
+            .Ok(v) => v
+            .Err(_) => Vec.with_capacity<f32>(0u64)
+        }
+        let k_norm = match try load_f32_vec(data, idx, "${lp}attn.k_norm.weight") {
+            .Ok(v) => v
+            .Err(_) => Vec.with_capacity<f32>(0u64)
+        }
+        dec_layers.push(ztb_inferer.causal_lm.CausalLayer {
+            input_norm: load_f32_vec(data, idx, "${lp}norm_attn.weight")?,
+            post_attn_norm: load_f32_vec(data, idx, "${lp}norm_ffn.weight")?,
+            q_norm: q_norm,
+            k_norm: k_norm,
+            q_proj: load_qt(idx, "${lp}attn.q.weight")?,
+            k_proj: load_qt(idx, "${lp}attn.k.weight")?,
+            v_proj: load_qt(idx, "${lp}attn.v.weight")?,
+            o_proj: load_qt(idx, "${lp}attn.o.weight")?,
+            gate_proj: load_qt(idx, "${lp}ffn.gate.weight")?,
+            up_proj: load_qt(idx, "${lp}ffn.up.weight")?,
+            down_proj: load_qt(idx, "${lp}ffn.down.weight")?,
+        })
+        l = l + 1u64
+    }
+
+    let lm_cfg = ztb_inferer.causal_lm.CausalLmConfig {
+        n_layers: cfg.dec_layers,
+        hidden_dim: cfg.dec_hidden,
+        intermediate_dim: cfg.dec_intermediate,
+        n_heads: cfg.dec_heads,
+        n_kv_heads: cfg.dec_kv_heads,
+        head_dim: cfg.dec_head_dim,
+        vocab_size: cfg.vocab_size,
+        max_seq_len: max_seq,
+        rms_eps: 1.0e-6f32,
+        rope_theta: 1000000.0f32,
+        use_qk_norm: true,
+    }
+    let kv = ztb_inferer.causal_lm.init_kv_cache(cfg.dec_layers, cfg.dec_kv_heads, max_seq, cfg.dec_head_dim)
+    let dec = ztb_inferer.causal_lm.CausalLm {
+        config: lm_cfg,
+        token_embd: token_embd,
+        lm_head: lm_head,
+        final_norm: final_norm,
+        layers: dec_layers,
+        kv: kv,
+    }
+
+    Qwen3AsrModel {
+        config: cfg,
+        dec: dec,
+        has_mel_filters: has_mel,
+        mel_filters_off: mel_off,
+        mel_filters_len: mel_len,
+        enc_conv0: enc_conv0,
+        enc_conv1: enc_conv1,
+        enc_conv2: enc_conv2,
+        enc_conv_out: enc_conv_out,
+        enc_proj1: enc_proj1,
+        enc_proj2: enc_proj2,
+    }
+}
+
+test "qwen3_asr loads real 555MB qwen3_asr_06b_mahanidhi_q5.gguf" {
+    provide { std.sys.Host } {
+        let map = match try ztb_inferer.weights.load_mmap_ro(
+            "/Users/vedmalex/work/z-infer/models/qwen3_asr_06b_mahanidhi_q5.gguf",
+            1024u64,
+        ) {
+            .Ok(m) => m
+            .Err(_) => { assert false; return }
+        }
+        let idx = match try ztb_inferer.gguf.parse_gguf(map.view_of()) {
+            .Ok(v) => v
+            .Err(_) => { let _ = try map.close(); assert false; return }
+        }
+        let model = match try load_model(map.view_of(), idx, 64u64) {
+            .Ok(mdl) => mdl
+            .Err(_) => { let _ = try map.close(); assert false; return }
+        }
+        assert model.dec.layers.len() == 28u64
+        assert model.dec.token_embd.cols == 1024u64
+        let _ = try map.close()
+    }
+}

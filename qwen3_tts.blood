@@ -1,0 +1,86 @@
+namespace ztb_inferer.qwen3_tts
+
+pub struct Qwen3TtsModel {
+    pub vocab_size: u64
+    pub n_tensors: u64
+    pub data_start: u64
+}
+
+pub fn load_model(data: [u8], idx: ztb_inferer.gguf.GgufIndex) -> Qwen3TtsModel {
+    Qwen3TtsModel {
+        vocab_size: idx.tok_meta.vocab_size,
+        n_tensors: idx.tensors.len(),
+        data_start: idx.data_start,
+    }
+}
+
+pub fn encode_wav_pcm16(samples: [f32], sample_rate: u32) -> Vec<u8> {
+    let data_bytes: u32 = (samples.len() * 2u64).to_u32()
+    let riff_size: u32 = 36u32 + data_bytes
+    let out: Vec<u8> = Vec.with_capacity<u8>(44u64 + samples.len() * 2u64)
+
+    // "RIFF"
+    out.push(0x52u8); out.push(0x49u8); out.push(0x46u8); out.push(0x46u8)
+    push_u32_le(mut out, riff_size)
+    // "WAVEfmt "
+    out.push(0x57u8); out.push(0x41u8); out.push(0x56u8); out.push(0x45u8)
+    out.push(0x66u8); out.push(0x6Du8); out.push(0x74u8); out.push(0x20u8)
+    push_u32_le(mut out, 16u32)
+    push_u16_le(mut out, 1u16)
+    push_u16_le(mut out, 1u16)
+    push_u32_le(mut out, sample_rate)
+    push_u32_le(mut out, sample_rate * 2u32)
+    push_u16_le(mut out, 2u16)
+    push_u16_le(mut out, 16u16)
+    // "data"
+    out.push(0x64u8); out.push(0x61u8); out.push(0x74u8); out.push(0x61u8)
+    push_u32_le(mut out, data_bytes)
+
+    let i: u64 = 0u64
+    while i < samples.len() {
+        let s: f32 = std.f32.min(1.0f32, std.f32.max(-1.0f32, samples[i]))
+        let v: i16 = (s * 32767.0f32).to_i16()
+        push_u16_le(mut out, v.to_u16())
+        i = i + 1u64
+    }
+    out
+}
+
+fn push_u16_le(mut out: Vec<u8>, v: u16) {
+    out.push((v & 0xFFu16).to_u8())
+    out.push((v >> 8u16).to_u8())
+}
+
+fn push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xFFu32).to_u8())
+    out.push(((v >> 8u32) & 0xFFu32).to_u8())
+    out.push(((v >> 16u32) & 0xFFu32).to_u8())
+    out.push(((v >> 24u32) & 0xFFu32).to_u8())
+}
+
+test "qwen3_tts loads real 1GB qwen3_tts_06b_s2_q5_cp4.gguf and wav roundtrip" {
+    provide { std.sys.Host } {
+        let map = match try ztb_inferer.weights.load_mmap_ro(
+            "/Users/vedmalex/work/z-infer/models/qwen3_tts_06b_s2_q5_cp4.gguf",
+            1024u64,
+        ) {
+            .Ok(m) => m
+            .Err(_) => { assert false; return }
+        }
+        let idx = match try ztb_inferer.gguf.parse_gguf(map.view_of()) {
+            .Ok(v) => v
+            .Err(_) => { let _ = try map.close(); assert false; return }
+        }
+        let mdl = load_model(map.view_of(), idx)
+        assert mdl.n_tensors > 100u64
+        let _ = try map.close()
+    }
+    let wav = encode_wav_pcm16([0.0f32, 0.5f32, -0.5f32, 1.0f32], 24000u32)
+    let dec = match try ztb_inferer.audio.decode_wav(wav.view_of()) {
+        .Ok(a) => a
+        .Err(_) => { assert false; return }
+    }
+    assert dec.sample_rate == 24000u32
+    assert dec.samples.len() == 4u64
+    assert (dec.samples[1u64] - 0.5f32).abs() < 1.0e-3f32
+}

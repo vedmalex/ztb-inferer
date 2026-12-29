@@ -1,0 +1,87 @@
+namespace ztb_inferer.vector_index
+
+pub struct SearchHit {
+    pub id: u64
+    pub score: f32
+}
+
+pub struct FlatVectorIndex {
+    pub dim: u64
+    pub count: u64
+    pub vecs: Vec<f32>
+}
+
+pub fn init_index(dim: u64, capacity: u64) -> FlatVectorIndex {
+    FlatVectorIndex {
+        dim: dim,
+        count: 0u64,
+        vecs: Vec.with_capacity<f32>(dim * capacity),
+    }
+}
+
+pub fn add_vector(mut idx: FlatVectorIndex, v: [f32]) {
+    if v.len() != idx.dim { return }
+    let i: u64 = 0u64
+    while i < idx.dim {
+        idx.vecs.push(v[i])
+        i = i + 1u64
+    }
+    idx.count = idx.count + 1u64
+}
+
+@overflow(wrap)
+pub fn search_top_k(idx: FlatVectorIndex, query: [f32], k: u64) -> Vec<SearchHit> {
+    let out: Vec<SearchHit> = Vec.with_capacity<SearchHit>(k)
+    if query.len() != idx.dim || k == 0u64 || idx.count == 0u64 { return out }
+
+    let i: u64 = 0u64
+    while i < idx.count {
+        let off: u64 = i * idx.dim
+        let sc: f32 = ztb_inferer.kernels.dot_f32(idx.vecs.view_of()[off..off + idx.dim], query)
+        if out.len() < k {
+            out.push(SearchHit { id: i, score: sc })
+        } else {
+            let min_idx: u64 = 0u64
+            let min_sc: f32 = out[0u64].score
+            let j: u64 = 1u64
+            while j < out.len() {
+                if out[j].score < min_sc {
+                    min_sc = out[j].score
+                    min_idx = j
+                }
+                j = j + 1u64
+            }
+            if sc > min_sc {
+                out[min_idx] = SearchHit { id: i, score: sc }
+            }
+        }
+        i = i + 1u64
+    }
+
+    // Sort descending by score
+    let a: u64 = 0u64
+    while a < out.len() {
+        let b: u64 = a + 1u64
+        while b < out.len() {
+            if out[b].score > out[a].score {
+                let tmp = out[a]
+                out[a] = out[b]
+                out[b] = tmp
+            }
+            b = b + 1u64
+        }
+        a = a + 1u64
+    }
+    out
+}
+
+test "vector_index top_k cosine search" {
+    let idx = init_index(4u64, 4u64)
+    add_vector(mut idx, [1.0f32, 0.0f32, 0.0f32, 0.0f32])
+    add_vector(mut idx, [0.0f32, 1.0f32, 0.0f32, 0.0f32])
+    add_vector(mut idx, [0.8f32, 0.6f32, 0.0f32, 0.0f32])
+    let hits = search_top_k(idx, [1.0f32, 0.0f32, 0.0f32, 0.0f32], 2u64)
+    assert hits.len() == 2u64
+    assert hits[0u64].id == 0u64
+    assert hits[1u64].id == 2u64
+}

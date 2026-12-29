@@ -1,0 +1,119 @@
+namespace ztb_inferer.safetensors
+
+pub enum SafetensorsError {
+    Truncated
+    InvalidHeader
+    MissingTensor(str)
+}
+
+pub struct StTensor {
+    pub name: str
+    pub dtype: str
+    pub shape: Vec<u64>
+    pub data_off: u64
+    pub data_len: u64
+}
+
+pub struct SafetensorsIndex {
+    pub data_base: u64
+    pub tensors: Vec<StTensor>
+}
+
+@inline
+fn read_u64_le(data: [u8], pos: u64) -> u64 fails { SafetensorsError } {
+    if pos > data.len() || data.len() - pos < 8u64 { fail SafetensorsError.Truncated }
+    let i: u64 = 0u64
+    let v: u64 = 0u64
+    while i < 8u64 {
+        v = v | (data[pos + i].to_u64() << (i * 8u64))
+        i = i + 1u64
+    }
+    v
+}
+
+pub fn parse_safetensors(data: [u8]) -> SafetensorsIndex fails { SafetensorsError } {
+    let header_len: u64 = read_u64_le(data, 0u64)?
+    if header_len > data.len() - 8u64 { fail SafetensorsError.Truncated }
+    let header_str = match try std.bytes.to_str(data[8u64..8u64 + header_len]) {
+        .Ok(s) => s
+        .Err(_) => fail SafetensorsError.InvalidHeader
+    }
+    let root = match try std.json.Value.parse(header_str) {
+        .Ok(v) => v
+        .Err(_) => fail SafetensorsError.InvalidHeader
+    }
+    let data_base: u64 = 8u64 + header_len
+    let tensors: Vec<StTensor> = Vec.with_capacity<StTensor>(64u64)
+
+    match root {
+        .Object { keys, values } => {
+            let i: u64 = 0u64
+            while i < keys.len() {
+                let k = keys[i]
+                if k != "__metadata__" {
+                    let entry = values[i]
+                    let dtype_s = match try entry.get("dtype") {
+                        .Ok(dv) => match dv.as_str() { .Some(s) => s, .None => "" }
+                        .Err(_) => ""
+                    }
+                    let shape: Vec<u64> = Vec.with_capacity<u64>(4u64)
+                    match try entry.get("shape") {
+                        .Ok(.List { items }) => {
+                            let si: u64 = 0u64
+                            while si < items.len() {
+                                match items[si].as_u64() {
+                                    .Some(n) => shape.push(n)
+                                    .None => {}
+                                }
+                                si = si + 1u64
+                            }
+                        }
+                        _ => {}
+                    }
+                    let off0: u64 = 0u64
+                    let off1: u64 = 0u64
+                    match try entry.get("data_offsets") {
+                        .Ok(.List { items }) => {
+                            if items.len() >= 2u64 {
+                                match items[0u64].as_u64() { .Some(n) => off0 = n, .None => {} }
+                                match items[1u64].as_u64() { .Some(n) => off1 = n, .None => {} }
+                            }
+                        }
+                        _ => {}
+                    }
+                    if off1 < off0 || off1 > data.len() - data_base {
+                        fail SafetensorsError.Truncated
+                    }
+                    tensors.push(StTensor {
+                        name: k.clone(),
+                        dtype: dtype_s,
+                        shape: shape,
+                        data_off: data_base + off0,
+                        data_len: off1 - off0,
+                    })
+                }
+                i = i + 1u64
+            }
+        }
+        _ => fail SafetensorsError.InvalidHeader
+    }
+
+    SafetensorsIndex { data_base: data_base, tensors: tensors }
+}
+
+pub fn find_tensor(idx: SafetensorsIndex, name: str) -> StTensor fails { SafetensorsError } {
+    let i: u64 = 0u64
+    while i < idx.tensors.len() {
+        if idx.tensors[i].name == name { return idx.tensors[i].clone() }
+        i = i + 1u64
+    }
+    fail SafetensorsError.MissingTensor(name.clone())
+}
+
+test "safetensors rejects truncated buffer" {
+    let short: [u8; 4] = [1u8, 0u8, 0u8, 0u8]
+    match try parse_safetensors(short) {
+        .Err(SafetensorsError.Truncated) => {}
+        _ => assert false
+    }
+}

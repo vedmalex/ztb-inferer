@@ -1,0 +1,265 @@
+namespace ztb_inferer.causal_lm
+
+pub struct CausalLmConfig {
+    pub n_layers: u64
+    pub hidden_dim: u64
+    pub intermediate_dim: u64
+    pub n_heads: u64
+    pub n_kv_heads: u64
+    pub head_dim: u64
+    pub vocab_size: u64
+    pub max_seq_len: u64
+    pub rms_eps: f32
+    pub rope_theta: f32
+    pub use_qk_norm: bool
+}
+
+pub struct CausalLayer {
+    pub input_norm: Vec<f32>
+    pub post_attn_norm: Vec<f32>
+    pub q_norm: Vec<f32>
+    pub k_norm: Vec<f32>
+    pub q_proj: ztb_inferer.gemma4.QuantTensor
+    pub k_proj: ztb_inferer.gemma4.QuantTensor
+    pub v_proj: ztb_inferer.gemma4.QuantTensor
+    pub o_proj: ztb_inferer.gemma4.QuantTensor
+    pub gate_proj: ztb_inferer.gemma4.QuantTensor
+    pub up_proj: ztb_inferer.gemma4.QuantTensor
+    pub down_proj: ztb_inferer.gemma4.QuantTensor
+}
+
+pub struct KvCache {
+    pub n_layers: u64
+    pub n_kv_heads: u64
+    pub max_seq_len: u64
+    pub head_dim: u64
+    pub pos: u64
+    pub k_buf: Vec<f32>
+    pub v_buf: Vec<f32>
+}
+
+pub struct CausalLm {
+    pub config: CausalLmConfig
+    pub token_embd: ztb_inferer.gemma4.QuantTensor
+    pub lm_head: ztb_inferer.gemma4.QuantTensor
+    pub final_norm: Vec<f32>
+    pub layers: Vec<CausalLayer>
+    pub kv: KvCache
+}
+
+fn zeros_f32(n: u64) -> Vec<f32> {
+    let v: Vec<f32> = Vec.with_capacity<f32>(n)
+    let i: u64 = 0u64
+    while i < n { v.push(0.0f32); i = i + 1u64 }
+    v
+}
+
+fn zeros_u8(n: u64) -> Vec<u8> {
+    let v: Vec<u8> = Vec.with_capacity<u8>(n)
+    let i: u64 = 0u64
+    while i < n { v.push(0u8); i = i + 1u64 }
+    v
+}
+
+pub fn init_kv_cache(n_layers: u64, n_kv_heads: u64, max_seq_len: u64, head_dim: u64) -> KvCache {
+    let total: u64 = n_layers * n_kv_heads * max_seq_len * head_dim
+    KvCache {
+        n_layers: n_layers,
+        n_kv_heads: n_kv_heads,
+        max_seq_len: max_seq_len,
+        head_dim: head_dim,
+        pos: 0u64,
+        k_buf: zeros_f32(total),
+        v_buf: zeros_f32(total),
+    }
+}
+
+pub fn reset_kv_cache(mut kv: KvCache) {
+    kv.pos = 0u64
+}
+
+@overflow(wrap)
+@inline
+fn silu(x: f32) -> f32 {
+    x / (1.0f32 + (-x).exp())
+}
+
+@overflow(wrap)
+fn apply_rope_neox(mut v: [f32], pos: u64, theta_base: f32) {
+    let hd: u64 = v.len()
+    let half: u64 = hd / 2u64
+    let p: f64 = pos.to_f64()
+    let base: f64 = theta_base.to_f64()
+    let hd_f: f64 = hd.to_f64()
+    let i: u64 = 0u64
+    while i < half {
+        let inv_freq: f64 = 1.0f64 / base.pow((2u64 * i).to_f64() / hd_f)
+        let (s64, c64) = (p * inv_freq).sin_cos()
+        let c: f32 = c64.to_f32()
+        let s: f32 = s64.to_f32()
+        let x0: f32 = v[i]
+        let x1: f32 = v[i + half]
+        v[i] = x0 * c - x1 * s
+        v[i + half] = x1 * c + x0 * s
+        i = i + 1u64
+    }
+}
+
+@overflow(wrap)
+fn matvec_qt(data: [u8], qt: ztb_inferer.gemma4.QuantTensor, x_q8: [u8], mut out: [f32]) {
+    let w = data[qt.off..qt.off + qt.len]
+    if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
+        ztb_inferer.kernels.matvec_q8_0(w, x_q8, mut out, qt.rows, qt.cols)
+    } else if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q5_0 {
+        ztb_inferer.kernels.matvec_q5_0_q8_0(w, x_q8, mut out, qt.rows, qt.cols)
+    } else if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_0 {
+        ztb_inferer.kernels.matvec_q4_0_q8_0(w, x_q8, mut out, qt.rows, qt.cols)
+    }
+}
+
+pub fn decode_embedding(mut lm: CausalLm, data: [u8], emb: [f32], compute_logits: bool) -> Vec<f32> {
+    let cfg = lm.config
+    let d: u64 = cfg.hidden_dim
+    let hd: u64 = cfg.head_dim
+    let q_dim: u64 = cfg.n_heads * hd
+    let kv_dim: u64 = cfg.n_kv_heads * hd
+    let kv_group: u64 = cfg.n_heads / cfg.n_kv_heads
+    let attn_scale: f32 = 1.0f32 / hd.to_f32().sqrt()
+    let pos: u64 = lm.kv.pos
+    if pos >= cfg.max_seq_len { return zeros_f32(0u64) }
+
+    let x = zeros_f32(d)
+    let i: u64 = 0u64
+    while i < d { x[i] = emb[i]; i = i + 1u64 }
+
+    let norm_buf = zeros_f32(d)
+    let x_q8 = zeros_u8((d / 32u64) * 34u64)
+    let q_buf = zeros_f32(q_dim)
+    let k_buf = zeros_f32(kv_dim)
+    let v_buf = zeros_f32(kv_dim)
+    let head_tmp = zeros_f32(hd)
+    let attn_out = zeros_f32(q_dim)
+    let q_q8 = zeros_u8((q_dim / 32u64) * 34u64)
+    let proj_out = zeros_f32(d)
+    let gate_buf = zeros_f32(cfg.intermediate_dim)
+    let up_buf = zeros_f32(cfg.intermediate_dim)
+    let ff_q8 = zeros_u8((cfg.intermediate_dim / 32u64) * 34u64)
+    let scores = zeros_f32(pos + 1u64)
+
+    let l: u64 = 0u64
+    while l < cfg.n_layers {
+        let layer = lm.layers[l]
+        ztb_inferer.kernels.rms_norm(x.view_of(), layer.input_norm.view_of(), mut norm_buf, cfg.rms_eps)
+        ztb_inferer.kernels.quantize_q8_0(norm_buf.view_of(), mut x_q8)
+
+        matvec_qt(data, layer.q_proj, x_q8.view_of(), mut q_buf)
+        matvec_qt(data, layer.k_proj, x_q8.view_of(), mut k_buf)
+        matvec_qt(data, layer.v_proj, x_q8.view_of(), mut v_buf)
+
+        let hi: u64 = 0u64
+        while hi < cfg.n_heads {
+            let off: u64 = hi * hd
+            if cfg.use_qk_norm && layer.q_norm.len() == hd {
+                ztb_inferer.kernels.rms_norm(q_buf.view_of()[off..off + hd], layer.q_norm.view_of(), mut head_tmp, cfg.rms_eps)
+                apply_rope_neox(mut head_tmp, pos, cfg.rope_theta)
+                let c: u64 = 0u64
+                while c < hd { q_buf[off + c] = head_tmp[c]; c = c + 1u64 }
+            } else {
+                apply_rope_neox(mut q_buf.slice_mut(off, off + hd), pos, cfg.rope_theta)
+            }
+            hi = hi + 1u64
+        }
+
+        let hk: u64 = 0u64
+        while hk < cfg.n_kv_heads {
+            let off: u64 = hk * hd
+            let dst: u64 = ((l * cfg.n_kv_heads + hk) * cfg.max_seq_len + pos) * hd
+            if cfg.use_qk_norm && layer.k_norm.len() == hd {
+                ztb_inferer.kernels.rms_norm(k_buf.view_of()[off..off + hd], layer.k_norm.view_of(), mut head_tmp, cfg.rms_eps)
+                apply_rope_neox(mut head_tmp, pos, cfg.rope_theta)
+                let c: u64 = 0u64
+                while c < hd {
+                    lm.kv.k_buf[dst + c] = head_tmp[c]
+                    lm.kv.v_buf[dst + c] = v_buf[off + c]
+                    c = c + 1u64
+                }
+            } else {
+                apply_rope_neox(mut k_buf.slice_mut(off, off + hd), pos, cfg.rope_theta)
+                let c: u64 = 0u64
+                while c < hd {
+                    lm.kv.k_buf[dst + c] = k_buf[off + c]
+                    lm.kv.v_buf[dst + c] = v_buf[off + c]
+                    c = c + 1u64
+                }
+            }
+            hk = hk + 1u64
+        }
+
+        hi = 0u64
+        while hi < cfg.n_heads {
+            let kh: u64 = hi / kv_group
+            let qi = q_buf.view_of()[hi * hd..(hi + 1u64) * hd]
+            let kv_base: u64 = (l * cfg.n_kv_heads + kh) * cfg.max_seq_len * hd
+            let p: u64 = 0u64
+            while p <= pos {
+                let kj = lm.kv.k_buf.view_of()[kv_base + p * hd..kv_base + (p + 1u64) * hd]
+                scores[p] = ztb_inferer.kernels.dot_f32(qi, kj) * attn_scale
+                p = p + 1u64
+            }
+            ztb_inferer.kernels.softmax_in_place(mut scores)
+            let o_off: u64 = hi * hd
+            let c: u64 = 0u64
+            while c < hd { attn_out[o_off + c] = 0.0f32; c = c + 1u64 }
+            p = 0u64
+            while p <= pos {
+                let w_p: f32 = scores[p]
+                let v_off: u64 = kv_base + p * hd
+                c = 0u64
+                while c < hd {
+                    attn_out[o_off + c] = attn_out[o_off + c] + w_p * lm.kv.v_buf[v_off + c]
+                    c = c + 1u64
+                }
+                p = p + 1u64
+            }
+            hi = hi + 1u64
+        }
+
+        ztb_inferer.kernels.quantize_q8_0(attn_out.view_of(), mut q_q8)
+        matvec_qt(data, layer.o_proj, q_q8.view_of(), mut proj_out)
+        let c: u64 = 0u64
+        while c < d { x[c] = x[c] + proj_out[c]; c = c + 1u64 }
+
+        ztb_inferer.kernels.rms_norm(x.view_of(), layer.post_attn_norm.view_of(), mut norm_buf, cfg.rms_eps)
+        ztb_inferer.kernels.quantize_q8_0(norm_buf.view_of(), mut x_q8)
+        matvec_qt(data, layer.gate_proj, x_q8.view_of(), mut gate_buf)
+        matvec_qt(data, layer.up_proj, x_q8.view_of(), mut up_buf)
+        c = 0u64
+        while c < cfg.intermediate_dim {
+            gate_buf[c] = silu(gate_buf[c]) * up_buf[c]
+            c = c + 1u64
+        }
+        ztb_inferer.kernels.quantize_q8_0(gate_buf.view_of(), mut ff_q8)
+        matvec_qt(data, layer.down_proj, ff_q8.view_of(), mut proj_out)
+        c = 0u64
+        while c < d { x[c] = x[c] + proj_out[c]; c = c + 1u64 }
+        l = l + 1u64
+    }
+
+    lm.kv.pos = pos + 1u64
+    if !compute_logits { return zeros_f32(0u64) }
+
+    ztb_inferer.kernels.rms_norm(x.view_of(), lm.final_norm.view_of(), mut norm_buf, cfg.rms_eps)
+    ztb_inferer.kernels.quantize_q8_0(norm_buf.view_of(), mut x_q8)
+    let logits = zeros_f32(cfg.vocab_size)
+    matvec_qt(data, lm.lm_head, x_q8.view_of(), mut logits)
+    logits
+}
+
+test "causal_lm kv cache init and reset" {
+    let kv = init_kv_cache(2u64, 2u64, 16u64, 32u64)
+    assert kv.k_buf.len() == 2u64 * 2u64 * 16u64 * 32u64
+    assert kv.pos == 0u64
+    kv.pos = 5u64
+    reset_kv_cache(mut kv)
+    assert kv.pos == 0u64
+}

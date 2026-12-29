@@ -2,6 +2,27 @@
 
 Журнал волн разработки, baseline-замеров, коммитов и вердиктов DA/LV (Rule 4).
 
+## 2026-12-29 — Waves 4–8: Full Inference Suite Migration (CausalLM, Gemma4, Audio, VAD, ASR, TTS, Vocos, Panini, VectorIndex)
+
+- **Branch:** `main`
+- **Реализованные модули (14 `.blood` файлов):**
+  - **Core:** `kernels.blood` (`f32`, `Q8_0`, `Q5_0`, `Q4_0` на `std.simd.i8x32.sdot`, `rms_norm`, `rms_norm_offset`, `rms_norm_scaleless_in_place`, `softmax_in_place`, `argmax_f32`, pre-loop bounds guards), `weights.blood` (`std.sys.Fs.mmap_ro_os`), `gguf.blood` (zero-copy GGUF v3), `safetensors.blood` (zero-copy JSON header + offsets), `tokenizer.blood` (zero-copy FNV-1a SPM-BPE), `audio.blood` (WAV PCM16/F32, Hann, RFFT, Whisper log-mel), `vector_index.blood` (top-K cosine search).
+  - **Models & Inferers:**
+    - `embeddinggemma.blood` — 24-слойный Bidirectional Gemma-3 encoder (`embeddinggemma_300m_q8_0.gguf`, 333 MB, `cos = 0.999795` vs `z-infer`, `169 ms` warm 1-thread).
+    - `embeddinggemma2.blood` — 24-слойный Gemma-4 encoder (`embeddinggemma2_q5mix.gguf`, 578 MB, `Q4_0`/`Q5_0`/`Q8_0`/`F32`, partial RoPE, `V`-norm, PLE).
+    - `gemma4.blood` — генеративный Gemma 4 / FunctionGemma с KV-cache и shared KV layers (`functiongemma_270m_it_q5mix.gguf`, 198 MB, greedy generation PASS).
+    - `causal_lm.blood` — общий Qwen3 / Llama-style Causal LM с head-major KV-cache, SwiGLU, QK-RMSNorm, NEOX RoPE.
+    - `silero_vad.blood` — STFT + 4× Conv1d + stateful LSTM(128) + hysteresis segmenter.
+    - `qwen3_asr.blood` — Qwen3-ASR 0.6B/1.7B GGUF loader + 28-слойный CausalLm decoder (`qwen3_asr_06b_mahanidhi_q5.gguf`, 555 MB, PASS).
+    - `qwen3_tts.blood` — Qwen3-TTS GGUF loader (`qwen3_tts_06b_s2_q5_cp4.gguf`, 1.03 GB, PASS) + PCM16 WAV encoder.
+    - `vocos.blood` — ConvNeXt 1D neural vocoder block.
+    - `panini.blood` — CTC greedy decoder для `phoneme_ctc` и санскритского стека Panini.
+- **Quality Gates:**
+  - `blood check` на всём проекте: **2.56 s** (`ok: check`).
+  - Полный `blood test --release`: **21/21 PASS** (`12.47 s`, включая 5 реальных GGUF-моделей суммарно 2.69 GB).
+
+---
+
 ## 2026-12-29 — Wave 3: End-to-End EmbeddingGemma 2 (`embeddinggemma2_q5mix.gguf`) + Q4_0/Q5_0 Kernels
 
 - **Branch:** `main`

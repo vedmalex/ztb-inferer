@@ -1,0 +1,186 @@
+namespace ztb_inferer.silero_vad
+
+pub struct VadSegment {
+    pub start_sample: u64
+    pub end_sample: u64
+}
+
+pub struct SileroVadState {
+    pub h: Vec<f32>
+    pub c: Vec<f32>
+    pub context: Vec<f32>
+}
+
+pub struct SileroVad {
+    pub stft_basis: Vec<f32>
+    pub enc0_w: Vec<f32>
+    pub enc0_b: Vec<f32>
+    pub enc1_w: Vec<f32>
+    pub enc1_b: Vec<f32>
+    pub enc2_w: Vec<f32>
+    pub enc2_b: Vec<f32>
+    pub enc3_w: Vec<f32>
+    pub enc3_b: Vec<f32>
+    pub lstm_w_ih: Vec<f32>
+    pub lstm_w_hh: Vec<f32>
+    pub lstm_b: Vec<f32>
+    pub final_w: Vec<f32>
+    pub final_b: f32
+    pub state: SileroVadState
+}
+
+fn zeros_f32(n: u64) -> Vec<f32> {
+    let v: Vec<f32> = Vec.with_capacity<f32>(n)
+    let i: u64 = 0u64
+    while i < n { v.push(0.0f32); i = i + 1u64 }
+    v
+}
+
+pub fn init_state() -> SileroVadState {
+    SileroVadState {
+        h: zeros_f32(128u64),
+        c: zeros_f32(128u64),
+        context: zeros_f32(64u64),
+    }
+}
+
+pub fn reset_state(mut st: SileroVadState) {
+    let i: u64 = 0u64
+    while i < 128u64 { st.h[i] = 0.0f32; st.c[i] = 0.0f32; i = i + 1u64 }
+    i = 0u64
+    while i < 64u64 { st.context[i] = 0.0f32; i = i + 1u64 }
+}
+
+@inline
+fn sigmoid(x: f32) -> f32 {
+    1.0f32 / (1.0f32 + (-x).exp())
+}
+
+@overflow(wrap)
+fn conv1d_k3_relu(input: [f32], in_c: u64, in_t: u64, w: [f32], b: [f32], out_c: u64, stride: u64, mut out: [f32]) {
+    let out_t: u64 = (in_t + stride - 1u64) / stride
+    let oc: u64 = 0u64
+    while oc < out_c {
+        let ot: u64 = 0u64
+        while ot < out_t {
+            let sum: f32 = b[oc]
+            let ic: u64 = 0u64
+            while ic < in_c {
+                let k: u64 = 0u64
+                while k < 3u64 {
+                    let it_i: i64 = (ot * stride).to_i64() + k.to_i64() - 1i64
+                    if it_i >= 0i64 && it_i.to_u64() < in_t {
+                        let iv: f32 = input[ic * in_t + it_i.to_u64()]
+                        let wv: f32 = w[(oc * in_c + ic) * 3u64 + k]
+                        sum = sum + iv * wv
+                    }
+                    k = k + 1u64
+                }
+                ic = ic + 1u64
+            }
+            out[oc * out_t + ot] = if sum > 0.0f32 { sum } else { 0.0f32 }
+            ot = ot + 1u64
+        }
+        oc = oc + 1u64
+    }
+}
+
+@overflow(wrap)
+pub fn process_chunk(mut vad: SileroVad, pcm_512: [f32]) -> f32 {
+    if pcm_512.len() < 512u64 { return 0.0f32 }
+    let padded = zeros_f32(640u64)
+    let i: u64 = 0u64
+    while i < 64u64 { padded[i] = vad.state.context[i]; i = i + 1u64 }
+    i = 0u64
+    while i < 512u64 { padded[64u64 + i] = pcm_512[i]; i = i + 1u64 }
+    i = 0u64
+    while i < 64u64 { padded[576u64 + i] = pcm_512[510u64 - i]; i = i + 1u64 }
+    i = 0u64
+    while i < 64u64 { vad.state.context[i] = pcm_512[448u64 + i]; i = i + 1u64 }
+
+    // STFT: 4 frames x 129 bins -> [129, 4]
+    let mag = zeros_f32(129u64 * 4u64)
+    let f: u64 = 0u64
+    while f < 4u64 {
+        let frame = padded.view_of()[f * 128u64..f * 128u64 + 256u64]
+        let bin: u64 = 0u64
+        while bin < 129u64 {
+            let re: f32 = ztb_inferer.kernels.dot_f32(vad.stft_basis.view_of()[bin * 256u64..(bin + 1u64) * 256u64], frame)
+            let im: f32 = ztb_inferer.kernels.dot_f32(vad.stft_basis.view_of()[(bin + 129u64) * 256u64..(bin + 130u64) * 256u64], frame)
+            mag[bin * 4u64 + f] = (re * re + im * im).sqrt()
+            bin = bin + 1u64
+        }
+        f = f + 1u64
+    }
+
+    let c0 = zeros_f32(128u64 * 4u64)
+    let c1 = zeros_f32(64u64 * 2u64)
+    let c2 = zeros_f32(64u64 * 1u64)
+    let c3 = zeros_f32(128u64 * 1u64)
+    conv1d_k3_relu(mag.view_of(), 129u64, 4u64, vad.enc0_w.view_of(), vad.enc0_b.view_of(), 128u64, 1u64, mut c0)
+    conv1d_k3_relu(c0.view_of(), 128u64, 4u64, vad.enc1_w.view_of(), vad.enc1_b.view_of(), 64u64, 2u64, mut c1)
+    conv1d_k3_relu(c1.view_of(), 64u64, 2u64, vad.enc2_w.view_of(), vad.enc2_b.view_of(), 64u64, 2u64, mut c2)
+    conv1d_k3_relu(c2.view_of(), 64u64, 1u64, vad.enc3_w.view_of(), vad.enc3_b.view_of(), 128u64, 1u64, mut c3)
+
+    // Stateful LSTM(128)
+    let gates = zeros_f32(512u64)
+    let g: u64 = 0u64
+    while g < 512u64 {
+        let wi = ztb_inferer.kernels.dot_f32(vad.lstm_w_ih.view_of()[g * 128u64..(g + 1u64) * 128u64], c3.view_of())
+        let wh = ztb_inferer.kernels.dot_f32(vad.lstm_w_hh.view_of()[g * 128u64..(g + 1u64) * 128u64], vad.state.h.view_of())
+        gates[g] = wi + wh + vad.lstm_b[g]
+        g = g + 1u64
+    }
+
+    let k: u64 = 0u64
+    while k < 128u64 {
+        let ig: f32 = sigmoid(gates[k])
+        let fg: f32 = sigmoid(gates[128u64 + k])
+        let gg: f32 = gates[256u64 + k].tanh()
+        let og: f32 = sigmoid(gates[384u64 + k])
+        let nc: f32 = fg * vad.state.c[k] + ig * gg
+        vad.state.c[k] = nc
+        vad.state.h[k] = og * nc.tanh()
+        k = k + 1u64
+    }
+
+    let logit: f32 = vad.final_b
+    k = 0u64
+    while k < 128u64 {
+        let rv: f32 = if vad.state.h[k] > 0.0f32 { vad.state.h[k] } else { 0.0f32 }
+        logit = logit + rv * vad.final_w[k]
+        k = k + 1u64
+    }
+    sigmoid(logit)
+}
+
+pub fn detect_segments(probs: [f32], threshold: f32, neg_threshold: f32) -> Vec<VadSegment> {
+    let segs: Vec<VadSegment> = Vec.with_capacity<VadSegment>(16u64)
+    let triggered: bool = false
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < probs.len() {
+        let p: f32 = probs[i]
+        if !triggered && p >= threshold {
+            triggered = true
+            start = i * 512u64
+        } else if triggered && p < neg_threshold {
+            triggered = false
+            segs.push(VadSegment { start_sample: start, end_sample: i * 512u64 })
+        }
+        i = i + 1u64
+    }
+    if triggered {
+        segs.push(VadSegment { start_sample: start, end_sample: probs.len() * 512u64 })
+    }
+    segs
+}
+
+test "silero_vad segmenter hysteresis" {
+    let probs: [f32; 6] = [0.1f32, 0.6f32, 0.4f32, 0.2f32, 0.8f32, 0.9f32]
+    let segs = detect_segments(probs, 0.5f32, 0.35f32)
+    assert segs.len() == 2u64
+    assert segs[0u64].start_sample == 512u64
+    assert segs[0u64].end_sample == 1536u64
+    assert segs[1u64].start_sample == 2048u64
+}
