@@ -50,7 +50,9 @@ pub fn main() needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     let load_ms: u64 = (std.perf.now_ns() - t0) / 1000000u64
 
     let t1: u64 = std.perf.now_ns()
-    let vec768 = ztb_inferer.embeddinggemma.embed_text(model, map.view_of(), text)
+    let vec768 = provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        ztb_inferer.embeddinggemma.embed_text(model, map.view_of(), text)
+    }
     let vec256 = l2_norm_256(vec768.view_of())
     let embed_ms: u64 = (std.perf.now_ns() - t1) / 1000000u64
 

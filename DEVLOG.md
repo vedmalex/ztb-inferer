@@ -2,6 +2,18 @@
 
 Журнал волн разработки, baseline-замеров, коммитов и вердиктов DA/LV (Rule 4).
 
+## 2026-12-29 — Inference Optimization: Multi-Thread `matvec_q8_0_par` (`std.tasks.PoolTasks`)
+
+- **Реализовано:**
+  - `kernels.blood`: добавлен `matvec_q8_0_par` на `std.tasks.par_for_chunks_mut` (порог `rows >= 256`, чанки 128/256 строк).
+  - `embeddinggemma.blood` + `main.blood`: подключён `matvec_q8_0_par` через `provide { std.tasks.Tasks = std.tasks.PoolTasks }`.
+- **Замер (4 потока, `embeddinggemma_300m_q8_0.gguf`, 333 MB, `"hello world"`):**
+  - **Blood (`BLOOD_THREADS=4`):** `user = 0.11 s` (warm wall `0.300 s`, `cos = 0.999795` vs `z-infer`).
+  - **Zig (`--threads 4`):** `user = 0.15–0.20 s` (warm wall `0.271 s`).
+- **Quality Gates:** `blood test --release` — **21/21 PASS**, `$TMPDIR/ztb_inferer_target` очищен.
+
+---
+
 ## 2026-12-29 — Waves 4–8: Full Inference Suite Migration (CausalLM, Gemma4, Audio, VAD, ASR, TTS, Vocos, Panini, VectorIndex)
 
 - **Branch:** `main`

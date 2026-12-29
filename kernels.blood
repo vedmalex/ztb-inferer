@@ -162,6 +162,29 @@ pub fn matvec_q8_0(w_blocks: [u8], x_blocks: [u8], mut out: [f32], rows: u64, co
 }
 
 @overflow(wrap)
+pub fn matvec_q8_0_par(w_blocks: [u8], x_blocks: [u8], mut out: [f32], rows: u64, cols: u64) needs { std.tasks.Tasks } {
+    if rows < 256u64 {
+        matvec_q8_0(w_blocks, x_blocks, mut out, rows, cols)
+        return
+    }
+    let blocks_per_row: u64 = cols / Q8_0_BLOCK_ELEMS
+    let row_bytes: u64 = blocks_per_row * Q8_0_BLOCK_BYTES
+    if out.len() < rows || x_blocks.len() < row_bytes || w_blocks.len() < rows * row_bytes {
+        return
+    }
+    let chunk: u64 = if rows >= 1024u64 { 256u64 } else { 128u64 }
+    std.tasks.par_for_chunks_mut(mut out[0u64..rows], chunk, { chunk_idx, mut out_chunk =>
+        let base_row: u64 = chunk_idx * chunk
+        let r: u64 = 0u64
+        while r < out_chunk.len() {
+            let off: u64 = (base_row + r) * row_bytes
+            out_chunk[r] = dot_q8_0(w_blocks[off..off + row_bytes], x_blocks[0u64..row_bytes], blocks_per_row)
+            r = r + 1u64
+        }
+    })
+}
+
+@overflow(wrap)
 @inline
 pub fn dot_q4_0_q8_0(w_blocks: [u8], x_blocks: [u8], n_blocks: u64) -> f32 {
     if w_blocks.len() < n_blocks * Q4_0_BLOCK_BYTES || x_blocks.len() < n_blocks * Q8_0_BLOCK_BYTES {
