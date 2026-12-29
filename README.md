@@ -74,4 +74,4 @@ blood bench --samples 10
 BLOOD_CPU=native blood build --opt 3 --lto thin
 ```
 
-Для ИИ-агентов и разработчиков см. [AGENTS.md](AGENTS.md) и [docs/AGENT_GUIDE.md](docs/AGENT_GUIDE.md).
+Для ИИ-агентов и разработчиков см. [AGENTS.md](AGENTS.md), [docs/AGENT_GUIDE.md](docs/AGENT_GUIDE.md) и практический гайд [docs/ZIG_TO_BLOOD_GUIDE.md](docs/ZIG_TO_BLOOD_GUIDE.md).
