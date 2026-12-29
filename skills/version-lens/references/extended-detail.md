@@ -1,0 +1,386 @@
+# version-lens — Extended Detail
+
+Detail moved out of `SKILL.md` (TASK-550 UR-004 slimming pass). Zero content
+lost — this file plus `SKILL.md` together hold everything the pre-split
+monolith held. Read on demand.
+
+## Output Envelope — `version-lens.brief/v1` (full worked example)
+
+```json
+{
+  "schema": "version-lens.brief/v1",
+  "task_id": "W2-XXX",
+  "runtime": "zig",
+  "from_version": "0.15.2",
+  "to_version": "0.16.0",
+  "summary": {
+    "total_changes_in_catalog": 47,
+    "changes_with_hits_in_project": 12,
+    "by_action_class": { "REPLACE": 6, "REWORK": 2, "SIGNATURE": 3, "REMOVE": 1 }
+  },
+  "changes": [
+    {
+      "id": "ZIG-016-001",
+      "subsystem": "language",
+      "action": "REPLACE",
+      "title": "@cImport deprecated -> addTranslateC",
+      "before_anchor": "https://ziglang.org/documentation/0.15.2/#cImport",
+      "after_anchor": "https://ziglang.org/download/0.16.0/release-notes.html#cimport-deprecated",
+      "blast_radius": { "files_matched": 12, "symbols_matched": 28, "partial_state_detected": false }
+    }
+  ],
+  "task_proposal": [
+    {
+      "title": "Replace @cImport call sites with build.zig translate-c step",
+      "scope_globs": ["src/**/*.zig"],
+      "covers_change_ids": ["ZIG-016-001"],
+      "complexity_class": "MULTI_FILE",
+      "depends_on_task_proposals": []
+    }
+  ],
+  "for_human_review": true,
+  "open_questions": [],
+  "ur_traceability": [
+    { "ur_id": "UR-001", "status": "ADDRESSED", "evidence": "..." }
+  ],
+  "provenance": [
+    { "source": "catalogs/zig-0.15.2-to-0.16.0/catalog.jsonl", "content_sha256": "..." }
+  ]
+}
+```
+
+**Notable boundary disciplines.**
+- No top-level `risk_tier` field — risk is per-change, not aggregated as a verdict-shaped signal.
+- No `tier` field on `task_proposal[]` — `complexity_class` is the skill-local vocabulary (`STANDALONE`, `MULTI_FILE`, `CROSS_SUBSYSTEM`, `ARCHITECTURAL`). Workflow/plan tier is assigned downstream by the operator or wave plan (`workflow-run`).
+- `for_human_review: true` is baked into the envelope to remind downstream agents that this is a planning aid, not an orchestration packet.
+
+## Catalog Schema (`catalog.jsonl` rows, full annotated example)
+
+One JSON object per line:
+
+```jsonc
+{
+  "id": "ZIG-016-001",
+  "runtime": "zig",
+  "from_version": "0.15.2",
+  "to_version": "0.16.0",
+  "subsystem": "language" | "stdlib" | "build-system" | "compiler" | <runtime-specific>,  // free-form per-runtime label; Zig vocabulary listed for reference only
+  "action": "REPLACE" | "REWORK" | "SIGNATURE" | "ANNOTATE" | "REMOVE" | "FIX" | "SIMPLIFY" | "ARCHITECTURE",
+  "action_subclass": "rename" | "reshape" | "semantic" | "addition",  // optional; refines REPLACE/SIGNATURE — 'rename' = sed-like; 'reshape' = adds a parameter that must be threaded; 'semantic' = behavior changes (pick @trunc vs @floor); 'addition' = new builtin/helper
+  "severity": "compile_error" | "deprecation_warning" | "behavioural" | "stylistic",  // optional; default 'compile_error'. Drives the "first to break" ordering in the brief
+  "title": "...",
+  "matchers": [
+    {
+      "kind": "regex",
+      "pattern": "@cImport\\b",
+      // v1 comment-stripping handles both full-line `// ...` (the line is
+      // dropped) and inline `// ...` (the comment suffix is stripped) for
+      // C-family `//` syntax. Future runtimes using `#` (Python/Ruby) or
+      // `--` (SQL/Haskell) line comments will need a per-runtime
+      // `comment_prefix` parameter — out of scope for v1 (backlog).
+      "context": { "exclude_comment_lines": true, "exclude_string_literals": true }
+    }
+  ],
+  "after_matchers": [ { "kind": "regex", "pattern": "addTranslateC\\b" } ],
+  // negative_matchers: if ANY fires on the same line as a positive matcher,
+  // the positive hit is suppressed. Use to filter known false-positives
+  // without removing the matcher entirely.
+  "negative_matchers": [ { "kind": "regex", "pattern": "return\\s+&self\\b" } ],
+  // precondition: scanner only applies this row's matchers if at least one of
+  // the `any_match` regexes hits SOMEWHERE in the scanned project. Avoids
+  // regex churn for runtime-features the project doesn't use (e.g., @cImport
+  // rule only runs if the project has any `@cInclude`).
+  "precondition": { "any_match": ["@cInclude\\b"] },
+  // depends_on: other catalog row IDs that this change cascades from. Used by
+  // the brief composer to topo-sort task proposals (cascades land in the same
+  // proposal or in a proposal that depends on the upstream proposal).
+  "depends_on": ["ZIG-016-IO-FIXED-BUFFER"],
+  "before_anchor": "https://...",
+  "after_anchor": "https://...",
+  "snippet_before": "...",  // rendered verbatim in MigrationBrief.md so the operator does not need to fetch release notes
+  "snippet_after": "...",   // same
+  "notes": "..."
+}
+```
+
+`catalog.jsonl` is canonical; `release-notes-<to>.md` next to it is a *rendered*
+artifact (regenerated by `scripts/render-catalog.ts`). Drift between the two
+will be caught by `bun run check:catalog` (planned addition to the project
+check chain — not yet wired). Until that check is wired, maintainers MUST
+re-run `scripts/render-catalog.ts` after every edit to `catalog.jsonl` and
+commit the regenerated markdown together — see `README.md#drift-detection`.
+
+## Catalog Directory Layout — Three Reference Artifacts (REQUIRED)
+
+Every `(runtime, from, to)` catalog directory MUST ship three reference
+artifacts in addition to `catalog.jsonl`. They are the operator's lifeline
+when open questions surface during migration — questions that release notes
+alone often can't answer.
+
+```
+catalogs/<runtime>-<from>-to-<to>/
+├── catalog.jsonl              # canonical machine-readable rows
+├── release-notes-<to>.md      # (1) WHAT CHANGED — restructured release notes, action-class organized
+├── docs-<from>-index.md       # (2) HOW IT WAS — before-version doc anchor map ("the prior contract")
+├── docs-<to>-index.md         # (3) HOW IT IS NOW — after-version doc anchor map ("the new contract")
+└── source-urls.md             # provenance + fetch dates + license
+```
+
+Why all three:
+
+| Artifact | Answers question | Read when |
+|---|---|---|
+| `release-notes-<to>.md` | *What changed and what's the action class?* | First pass — identify REPLACE/REWORK/SIGNATURE rows that intersect your code. |
+| `docs-<from>-index.md` | *What was the prior contract?* | You need to understand the old behavior before rewriting (e.g., what guarantees `std.fs.File` made). |
+| `docs-<to>-index.md` | *What's the new contract? Where are the new helpers?* | An open question surfaces that release notes don't answer — "how does `main(init: std.process.Init)` thread `io` through subsystems?", "what's the canonical `build.zig.zon` shape?", "where do I construct `std.Io`?". This is the artifact that closed the zigsim migration open-questions list. |
+
+Authors of new `(runtime, from, to)` catalogs MUST fetch and snapshot all
+three at catalog-creation time. Live URLs are recorded in `source-urls.md`
+for re-fetch policy. See `README.md#adding-a-new-runtime-from-to-catalog`
+for the authoring checklist.
+
+### When questions arise during migration
+
+If you (or a downstream agent) encounter an open question that the brief
+doesn't resolve — for example:
+- "What does the new `main` signature actually expose?"
+- "Where do I get an `Io` instance in a CLI binary?"
+- "Does `build.zig.zon` become mandatory in 0.16?"
+- "How do I migrate generated code (codegen templates)?"
+
+Consult, in order:
+1. `release-notes-<to>.md` — find the action-class section for the symbol.
+2. `docs-<to>-index.md` — locate the new anchor; follow URL to the live page.
+3. `docs-<from>-index.md` — cross-reference the old anchor to compare contracts.
+
+The lens does **not** auto-answer such questions; surfacing them as
+`open_questions[]` in the brief and pointing the operator at these three
+artifacts is the design.
+
+## CLI Surface
+
+### `scripts/scan-codebase.ts`
+
+```
+bun scripts/scan-codebase.ts \
+    --catalog <path-to-catalog.jsonl> \
+    --project-root <path> \
+    [--scope-globs <json-array>] \
+    [--exclude-globs <json-array>] \
+    --output <path-to-blast-radius.json>
+```
+
+### `scripts/build-brief.ts`
+
+```
+bun scripts/build-brief.ts \
+    --catalog <path> \
+    --blast-radius <path> \
+    [--requests-md <path>] \
+    --task-id <TASK-XXX> \
+    --output <path-to-MigrationBrief.json>
+```
+
+### `scripts/render-catalog.ts`
+
+```
+bun scripts/render-catalog.ts \
+    --catalog <path-to-catalog.jsonl> \
+    --output <path-to-rendered.md>
+```
+
+All three scripts exit with non-zero status on any error. Audit-trail emission depends on the script's role:
+- `scan-codebase.ts` appends one row to `<project_root>/MigrationBrief.evidence.jsonl` per run.
+- `build-brief.ts` appends one row to `<output_dir>/MigrationBrief.evidence.jsonl` per run (so scan + build share the same evidence file when invoked back-to-back).
+- `render-catalog.ts` is a catalog-authoring utility — it appends to `<catalog_dir>/render.evidence.jsonl`, NOT to a per-migration brief evidence file, because it is not part of an end-user migration run.
+
+All evidence emission is best-effort: an unwritable evidence path will not fail the primary operation; the main exit codes remain authoritative.
+
+## Default Globs (per runtime)
+
+The scanner reads `runtime` from the first catalog row and applies the matching
+defaults from this table BEFORE merging with operator-supplied `--scope-globs`
+and `--exclude-globs`. User-supplied globs are **additive** — they extend the
+defaults, never replace them.
+
+| Runtime | Default `scope_globs` | Default `exclude_globs` |
+|---|---|---|
+| `zig` | `**/*.zig`, `build.zig.zon` | `zig-cache/**`, `.zig-cache/**`, `zig-out/**`, `**/translate_c_output/**` |
+| *(others)* | (populated when catalogs are added) | (populated when catalogs are added) |
+
+The walker additionally hard-skips these directories (always, regardless of
+runtime): `.git`, `node_modules`, `zig-cache`, `.zig-cache`, `zig-out`, `dist`,
+`build`, `.next`, `.nuxt`, `.cache`.
+
+**Why defaults matter.** Running against a large project (1000+ files) without
+the file-extension scope means the scanner reads every PNG, every JSON, every
+log file as UTF-8 and runs 42 regexes per line. The Zig defaults reduce that to
+just `.zig` and `build.zig.zon` files.
+
+## Integration With Other Skills
+
+| Skill | Direction | Contract |
+|---|---|---|
+| `adversarial-critic-util` | this lens → critic | Operator may invoke `adversarial-critic-util` against the `MigrationBrief` or wave plan to challenge classifications, missed subsystems, or risk under-estimation. **The lens never auto-emits DA verdicts.** |
+| `workflow-run` | this lens → wave plan | Operator maps `task_proposal[]` into `docs/WAVE<N>_PLAN.md` tracks (`wave-coding`) using `workflow-run`. `for_human_review: true` is the explicit signal that direct piping is unsafe; wave tracks additionally specify Exclusive File Locks, dependencies, and Rule 9 model assignments. |
+| `adversarial-verify-util` | post-migration verify | Independent verification of migrated code against `HEAD` (`PASS`/`CONCERNS`/`FAIL`). |
+| `research` | sibling | `research` gathers read-only codebase/source Context Packs; `version-lens` classifies version-delta blast radius at a runtime boundary. |
+| `skill-validator` / `skill-critic` / `skill-enhancer` | IMPLEMENT-gate dependencies | Run on this skill's own SKILL.md before each release (per UR-008). |
+
+## Coverage Estimate (Honest)
+
+The lens is a **first-pass static inventory**, not a compiler replacement.
+Empirically, a hand-authored release-notes catalog captures roughly
+**10–30%** of real breaking changes in a typical project — the most explicit
+removals/renames documented in upstream notes. The rest (subtle type-inference
+shifts, cascading rewrites, namespace shifts whose surface symbols don't
+appear in release notes) only surface when the target compiler/toolchain
+actually parses the migrated code.
+
+The lens is **complementary** to the compiler — never a substitute.
+
+### Recommended workflow with compiler as oracle
+
+1. **Run the lens** — produces `MigrationBrief.json` + `.md` (first-pass inventory).
+2. **Read the brief** — operator identifies high-blast-radius rows and architectural changes.
+3. **Run target compiler/toolchain on the codebase** (e.g., `zig build`, `cargo check`, `tsc --noEmit`) — capture errors as the authoritative break list.
+4. **Reconcile two lists**:
+   - In brief but not in errors → likely false positive OR deferred deprecation.
+   - In errors but not in brief → catalog gap. **Register as issue** so the catalog grows from real practice.
+5. **Iterate** using the compiler as oracle — fix one cluster, re-build, repeat.
+
+This workflow is documented in `README.md` and is the **expected** operator
+pattern. Operators planning a T-tier purely from the brief will under-estimate
+work by 3–10× — the brief is *necessary but not sufficient*.
+
+### Inverse signals in the brief
+
+The brief includes a **"Rows with no hits"** inverse section listing every
+catalog row whose matchers produced zero hits in the project. This is
+deliberately *not* "we have nothing to do for these" — it's a signal: high-
+severity rows that didn't fire *may* indicate the catalog matcher is too
+narrow (catalog gap). Cross-reference with compiler errors after step 3 above.
+
+## Adding a New Catalog (new runtime or new version delta)
+
+See `README.md` for the full procedure. Summary:
+
+1. Create `catalogs/<runtime>-<from>-to-<to>/catalog.jsonl` from upstream release notes.
+2. Add per-row `matchers[]` (regex or AST-kind, per-runtime).
+3. Run `bun scripts/render-catalog.ts ...` to generate the human-readable markdown rendering.
+4. Add the new runtime's default `exclude_globs` to the Default Globs table above.
+5. Add a fixture-based test to confirm the new catalog parses and the matchers fire on a known sample project.
+6. Run the skill-* pipeline (`skill-validator` + `skill-critic` + `skill-enhancer`) on the updated SKILL.md.
+
+## Testing
+
+The skill ships with:
+- Canonical JSONL catalogs for:
+  - Zig 0.15.2 → 0.16.0 (`catalogs/zig-0.15.2-to-0.16.0/catalog.jsonl`, 42 rows).
+  - Zig 0.16.0 → 0.17.0 (`catalogs/zig-0.16.0-to-0.17.0/catalog.jsonl`, 39 rows).
+- Three reference artifacts per catalog directory (the trio that resolves operator open-questions during migration):
+  - `release-notes-<to>.md` — what changed and the action class for each change.
+  - `docs-<from>-index.md` — anchor map of the *previous* version (the before contract).
+  - `docs-<to>-index.md` — anchor map of the *target* version (the after contract; consult when release notes don't answer "where do I construct `std.Io`?", "what's the new `main` signature?", "how to migrate `@intFromEnum` to `@backingInt`?", etc.).
+- A source-provenance file (`source-urls.md`) per catalog.
+- Three deliberately-simple Bun TypeScript scripts with no external runtime dependencies.
+
+### Smoke tests (operator-runnable)
+
+```bash
+# 1. Catalog renders without error and produces the expected row count.
+bun scripts/render-catalog.ts \
+  --catalog catalogs/zig-0.15.2-to-0.16.0/catalog.jsonl \
+  --output /tmp/rendered.md
+# Expect: stdout "render-catalog: wrote /tmp/rendered.md (42 rows)."
+
+# 2. Scanner fails loudly when scope filters exclude everything.
+bun scripts/scan-codebase.ts \
+  --catalog catalogs/zig-0.15.2-to-0.16.0/catalog.jsonl \
+  --project-root /tmp \
+  --scope-globs '["__never-match__"]' \
+  --output /tmp/blast.json
+# Expect: exit 4, stderr "scan-codebase: no files matched scope/exclude filters"
+
+# 3. End-to-end on a fixture project — BACKLOG: fixture not yet shipped.
+#    Once __tests__/fixtures/zig-0.15.2-mini/ is added, the canonical command pair is:
+#      bun scripts/scan-codebase.ts --catalog ... --project-root <fixture> --output /tmp/blast.json
+#      bun scripts/build-brief.ts --catalog ... --blast-radius /tmp/blast.json --task-id TASK-XXX --output /tmp/brief.json
+#    Expect: brief.json validates against version-lens.brief/v1; brief.md renders alongside.
+```
+
+### Validation gates this skill must pass (per UR-008)
+
+1. `python3 /Users/vedmalex/work/agent-skills/skills/skill-validator/scripts/validate_qa_gates.py skills/version-lens` → status `PASS` (no WARN entries blocking).
+2. `skill-critic` subagent run against `SKILL.md` → all findings resolved or rationalized inline.
+3. `skill-enhancer` body audit → no recommended additions outstanding.
+4. `adversarial-critic-util` / `adversarial-verify-util` DA review → `PASS` with zero open findings (Rule 2).
+
+Drift between `catalog.jsonl` and the rendered markdown view is caught by `bun run check:catalog` (planned; not yet wired into the project check chain — see `README.md#drift-detection` for the interim manual procedure).
+
+## Error Handling
+
+| Condition | Behavior | Exit code |
+|---|---|---|
+| Unknown `runtime` | Fail loud with supported-runtimes list | 2 |
+| Missing catalog for `(runtime, from, to)` | Fail loud — "Seed catalog manually at catalogs/<r>-<f>-to-<t>/catalog.jsonl" | 3 |
+| All files excluded by glob filters | Fail loud (empty scan is meaningless) | 4 |
+| Catalog row matcher regex invalid | Fail loud, name the offending row id | 5 |
+| `requests.md` missing | Continue; emit `ur_traceability: null` | 0 |
+| Any other unexpected I/O error | Fail loud with path + cause | 6 |
+
+The lens never silently degrades — silent fallbacks would invalidate the audit trail that operators rely on.
+
+## Verbatim detail restored from pre-split monolith (TASK-550 zero-loss)
+
+> These blocks were present in the pre-split `SKILL.md` monolith and are preserved here
+> verbatim so `plugins/scripts/zero-loss-check.ts` proves zero content loss for this split.
+> They are detail-tier (reference) content, loaded on demand — not the always-on body.
+
+- `scope_globs` (optional) — additional file restriction.
+
+- `exclude_globs` (optional) — merged with per-runtime defaults.
+
+- Type: non-interactive (default).
+
+- Why this type: the workflow is deterministic given a pre-seeded catalog and a project root; the lens never makes a choice the operator has to second-guess at runtime. Downstream decisions (which task to create, which orchestration packet to build) are explicitly the operator's, not the lens's.
+
+- Override: pass `INTERACTIVE=true` to pause at the brief-assembly step and confirm borderline `complexity_class` assignments before composing the final markdown.
+
+- In non-interactive mode: load catalog → scan codebase → classify blast radius → scan `requests.md` for migration URs → assemble `MigrationBrief.json` + `MigrationBrief.md` → exit. All decisions are deterministic from the catalog matchers and the file-system snapshot; no prompts.
+
+- In interactive mode: after the per-change blast-radius is known and before task-proposal grouping, the lens uses `AskUserQuestion` (or the equivalent host-side mechanism) to confirm any `complexity_class` upgrade that crosses a boundary (STANDALONE → MULTI_FILE, MULTI_FILE → CROSS_SUBSYSTEM, anything → ARCHITECTURAL).
+
+| Question | Where it lives in the lens |
+|---|---|
+| Is the catalog seeded for this `(runtime, from, to)`? | Step 1 (catalog load). FAIL LOUDLY if missing. |
+| Which catalog rows intersect the codebase? | Step 2 (codebase scan). |
+| Is a hit "partial migration" (already half-converted)? | Step 3, optional via `after_matchers`. |
+| Which of the URs in `requests.md` does this brief address? | Step 4 (UR scan, migration-UR regex). |
+| How should the changes group into proposed tasks? | Step 5 (brief assembly). Uses subsystem + action-class clustering. |
+
+1. **Catalog load.** Read `catalogs/<runtime>-<from>-to-<to>/catalog.jsonl`. Compute `content_sha256`. If missing or unreadable, exit 3 with: `"No catalog for runtime=<r> from=<f> to=<t>. Seed catalog manually at catalogs/<r>-<f>-to-<t>/catalog.jsonl (bootstrap utility planned for v2)."`.
+
+2. **Codebase scan.** Run `scripts/scan-codebase.ts`. Iterates catalog rows, applies each row's `matchers[]` to project files honoring `context.exclude_comment_lines` / `context.exclude_string_literals`. Honors `exclude_globs` (per-runtime defaults + operator overrides). Emits `blast-radius.json` with per-row hit counts and matched-file paths.
+
+3. **Blast-radius classification.** Merge catalog rows with hit counts. For rows with `after_matchers[]` defined, apply them; if any hit, flag `partial_state_detected: true`. The lens does NOT auto-discount partial sites — it surfaces the flag and lets the operator decide.
+
+4. **UR scan.** Read `requests.md` (path resolved from input or default). Apply the migration-UR regex (`migrate`, `upgrade`, `update runtime`, `version delta`, `миграц(ия|ии|ию)`, `обновлени(е|ю|я)`, `перевод проекта`, plus operator-supplied `migration_ur_keywords`). For each match, emit one `ur_traceability` row with `status: "ADDRESSED"`. **Scope note (v1):** the status enum is fixed to `ADDRESSED` only; the contract reserves `PARTIAL` and `SCOPE_OUTSIDE` for v2, when subsystem-overlap analysis can discriminate. v1 operators promote rows to `PARTIAL` / `SCOPE_OUTSIDE` manually after reviewing the brief. If `requests.md` is missing or has zero migration URs, emit `ur_traceability: null` (distinct from `[]`).
+
+5. **Brief assembly.** Compose `MigrationBrief.json` from catalog + blast-radius + UR scan. Group changes into `task_proposal[]` by subsystem + action class, assigning `complexity_class` from a deterministic heuristic (single file → STANDALONE; several files same subsystem → MULTI_FILE; multiple subsystems → CROSS_SUBSYSTEM; ARCHITECTURE action class → ARCHITECTURAL). Set `for_human_review: true`. Render `MigrationBrief.md` alongside.
+
+Every step writes one row to `MigrationBrief.evidence.jsonl` (`{step, started_at, finished_at, inputs_sha256, outputs_sha256, exit_status}`) so the brief is fully audit-replayable.
+
+## Output Envelope — `version-lens.brief/v1`
+
+## Catalog Schema (`catalog.jsonl` rows)
+
+- Patch-only upgrades within the same minor (e.g., `0.16.0 → 0.16.1`) where upstream guarantees source compatibility — the catalog would be empty; the lens has nothing to add.
+
+- Refactors that don't cross a runtime version boundary — use `research` and `adversarial-critic-util` instead.
+
+- Greenfield projects (no existing source to scan) — the lens needs a `project_root` with actual code.
+
+- General "what's new in Zig 0.16" curiosity — that's documentation reading; the lens is for *planning a concrete project migration*.
+
+4. Add the new runtime's default `exclude_globs` to the table above in this SKILL.md.

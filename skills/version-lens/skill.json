@@ -1,0 +1,41 @@
+{
+	"name": "version-lens",
+	"version": "1.1.0",
+	"description": "Advisory lens for runtime/language version-migration planning. Produces a structured MigrationBrief with per-symbol before→after deltas, blast radius, and action class. Seeded with Zig 0.15.2 → 0.16.0 and Zig 0.16.0 → 0.17.0.",
+	"author": "agent-skills",
+	"type": "advisory-lens",
+	"always": false,
+	"tier_subset": ["T2:quick", "T3:moderate", "T4:standard", "T5:epic"],
+	"envelope_schema": "version-lens.brief/v1",
+	"boundary": {
+		"gate_phase_exits": false,
+		"emits_da_verdict": false,
+		"computes_dqs": false,
+		"assigns_tier": false
+	},
+	"catalogs": [
+		{
+			"runtime": "zig",
+			"from_version": "0.15.2",
+			"to_version": "0.16.0",
+			"path": "catalogs/zig-0.15.2-to-0.16.0"
+		},
+		{
+			"runtime": "zig",
+			"from_version": "0.16.0",
+			"to_version": "0.17.0",
+			"path": "catalogs/zig-0.16.0-to-0.17.0"
+		}
+	],
+	"scripts": {
+		"scan_codebase": "scripts/scan-codebase.ts",
+		"build_brief": "scripts/build-brief.ts",
+		"render_catalog": "scripts/render-catalog.ts"
+	},
+	"related_skills": [
+		"research",
+		"workflow-run",
+		"adversarial-critic-util",
+		"adversarial-verify-util"
+	]
+}

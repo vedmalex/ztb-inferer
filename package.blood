@@ -1,0 +1,5 @@
+Package {
+    name: "ztb_inferer"
+    version: "0.1.0"
+    entry: "ztb_inferer.main"
+}
