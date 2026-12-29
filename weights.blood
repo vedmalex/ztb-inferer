@@ -1,0 +1,44 @@
+namespace ztb_inferer.weights
+
+pub enum WeightError {
+    Truncated { expected: u64, actual: u64 }
+    Io(std.sys.IoError)
+}
+
+pub fn validate_read_map(move map: std.ReadMap, expected_min_bytes: u64) -> std.ReadMap fails { WeightError } {
+    if map.len() < expected_min_bytes {
+        let actual = map.len()
+        let _ = try map.close()
+        fail WeightError.Truncated { expected: expected_min_bytes, actual: actual }
+    }
+    map
+}
+
+pub fn load_mmap_ro(path: str, expected_min_bytes: u64) -> std.ReadMap needs { std.sys.Fs } fails { WeightError } {
+    let os_path = std.path.OsPath.from_str(path)
+    let map = match try std.sys.Fs.mmap_ro_os(os_path) {
+        .Ok(m) => m
+        .Err(e) => fail WeightError.Io(e)
+    }
+    validate_read_map(move map, expected_min_bytes)?
+}
+
+test "weights validate_read_map rejects truncated buffer" {
+    let tiny: Vec<u8> = Vec.with_capacity<u8>(3u64)
+    tiny.push(1u8)
+    tiny.push(2u8)
+    tiny.push(3u8)
+    let m = std.ReadMap.from_vec(tiny)
+    let res = try validate_read_map(move m, 34u64)
+    match res {
+        .Ok(ok_m) => {
+            let _ = try ok_m.close()
+            assert false
+        }
+        .Err(WeightError.Truncated { expected, actual }) => {
+            assert expected == 34u64
+            assert actual == 3u64
+        }
+        .Err(_) => assert false
+    }
+}

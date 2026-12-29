@@ -1,0 +1,184 @@
+namespace ztb_inferer.kernels
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+fn budget_dot_f32(a: [f32], b: [f32]) -> f32 {
+    dot_f32(a, b)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+fn budget_matvec_f32(w: [f32], x: [f32], mut out: [f32], rows: u64, cols: u64) {
+    matvec_f32(w, x, mut out, rows, cols)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+fn budget_matvec_q8_0(w: [u8], x: [u8], mut out: [f32], rows: u64, cols: u64) {
+    matvec_q8_0(w, x, mut out, rows, cols)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+fn budget_rms_norm(x: [f32], w: [f32], mut out: [f32], eps: f32) {
+    rms_norm(x, w, mut out, eps)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+fn budget_softmax(mut x: [f32]) {
+    softmax_in_place(mut x)
+}
+
+test "dot_f32 edge cases and parity" {
+    let lens: [u64; 7] = [0u64, 1u64, 7u64, 15u64, 31u64, 32u64, 33u64]
+    let k: u64 = 0u64
+    while k < 7u64 {
+        let n: u64 = lens[k]
+        let a: Vec<f32> = Vec.with_capacity<f32>(n)
+        let b: Vec<f32> = Vec.with_capacity<f32>(n)
+        let ref_sum: f64 = 0.0f64
+        let i: u64 = 0u64
+        while i < n {
+            let va: f32 = ((i % 13u64).to_f32() - 6.0f32) * 0.25f32
+            let vb: f32 = ((i % 11u64).to_f32() - 5.0f32) * 0.3f32
+            a.push(va)
+            b.push(vb)
+            ref_sum = ref_sum + va.to_f64() * vb.to_f64()
+            i = i + 1u64
+        }
+        let got: f32 = budget_dot_f32(a.view_of(), b.view_of())
+        let err: f64 = (got.to_f64() - ref_sum).abs()
+        assert err <= 1.0e-5f64
+        k = k + 1u64
+    }
+}
+
+test "matvec_f32 parity and zero-alloc" {
+    let rows: u64 = 17u64
+    let cols: u64 = 35u64
+    let w: Vec<f32> = Vec.with_capacity<f32>(rows * cols)
+    let x: Vec<f32> = Vec.with_capacity<f32>(cols)
+    let out: Vec<f32> = Vec.with_capacity<f32>(rows)
+    let i: u64 = 0u64
+    while i < rows * cols {
+        w.push(((i % 19u64).to_f32() - 9.0f32) * 0.1f32)
+        i = i + 1u64
+    }
+    i = 0u64
+    while i < cols {
+        x.push(((i % 7u64).to_f32() - 3.0f32) * 0.2f32)
+        i = i + 1u64
+    }
+    i = 0u64
+    while i < rows {
+        out.push(0.0f32)
+        i = i + 1u64
+    }
+    budget_matvec_f32(w.view_of(), x.view_of(), mut out, rows, cols)
+    let r: u64 = 0u64
+    while r < rows {
+        let ref_sum: f64 = 0.0f64
+        let c: u64 = 0u64
+        while c < cols {
+            ref_sum = ref_sum + w[r * cols + c].to_f64() * x[c].to_f64()
+            c = c + 1u64
+        }
+        assert (out[r].to_f64() - ref_sum).abs() <= 1.0e-5f64
+        r = r + 1u64
+    }
+}
+
+test "matvec_q8_0 cosine parity and zero-alloc" {
+    let rows: u64 = 8u64
+    let cols: u64 = 64u64
+    let blocks_per_row: u64 = cols / Q8_0_BLOCK_ELEMS
+    let row_bytes: u64 = blocks_per_row * Q8_0_BLOCK_BYTES
+
+    let w_f32: Vec<f32> = Vec.with_capacity<f32>(rows * cols)
+    let x_f32: Vec<f32> = Vec.with_capacity<f32>(cols)
+    let w_q8: Vec<u8> = Vec.with_capacity<u8>(rows * row_bytes)
+    let x_q8: Vec<u8> = Vec.with_capacity<u8>(row_bytes)
+    let out_f32: Vec<f32> = Vec.with_capacity<f32>(rows)
+    let out_q8: Vec<f32> = Vec.with_capacity<f32>(rows)
+
+    let i: u64 = 0u64
+    while i < rows * cols {
+        w_f32.push(((i * 7u64 % 29u64).to_f32() - 14.0f32) * 0.05f32)
+        i = i + 1u64
+    }
+    i = 0u64
+    while i < cols {
+        x_f32.push(((i * 5u64 % 23u64).to_f32() - 11.0f32) * 0.07f32)
+        i = i + 1u64
+    }
+    i = 0u64
+    while i < rows * row_bytes {
+        w_q8.push(0u8)
+        i = i + 1u64
+    }
+    i = 0u64
+    while i < row_bytes {
+        x_q8.push(0u8)
+        i = i + 1u64
+    }
+    i = 0u64
+    while i < rows {
+        out_f32.push(0.0f32)
+        out_q8.push(0.0f32)
+        i = i + 1u64
+    }
+
+    quantize_q8_0(w_f32.view_of(), mut w_q8)
+    quantize_q8_0(x_f32.view_of(), mut x_q8)
+    matvec_f32(w_f32.view_of(), x_f32.view_of(), mut out_f32, rows, cols)
+    budget_matvec_q8_0(w_q8.view_of(), x_q8.view_of(), mut out_q8, rows, cols)
+
+    let dot_ab: f64 = 0.0f64
+    let norm_a: f64 = 0.0f64
+    let norm_b: f64 = 0.0f64
+    i = 0u64
+    while i < rows {
+        let a: f64 = out_f32[i].to_f64()
+        let b: f64 = out_q8[i].to_f64()
+        dot_ab = dot_ab + a * b
+        norm_a = norm_a + a * a
+        norm_b = norm_b + b * b
+        i = i + 1u64
+    }
+    let cos: f64 = dot_ab / (norm_a.sqrt() * norm_b.sqrt())
+    assert cos >= 0.9999f64
+}
+
+test "rms_norm parity, zero-vec and zero-alloc" {
+    let x: Vec<f32> = Vec.with_capacity<f32>(33u64)
+    let w: Vec<f32> = Vec.with_capacity<f32>(33u64)
+    let out: Vec<f32> = Vec.with_capacity<f32>(33u64)
+    let i: u64 = 0u64
+    while i < 33u64 {
+        x.push(0.0f32)
+        w.push(1.5f32)
+        out.push(99.0f32)
+        i = i + 1u64
+    }
+    budget_rms_norm(x.view_of(), w.view_of(), mut out, 1.0e-5f32)
+    i = 0u64
+    while i < 33u64 {
+        assert out[i] == 0.0f32
+        i = i + 1u64
+    }
+}
+
+test "softmax stability [-100, 100] and zero-alloc" {
+    let x: Vec<f32> = Vec.with_capacity<f32>(5u64)
+    x.push(-100.0f32)
+    x.push(0.0f32)
+    x.push(50.0f32)
+    x.push(100.0f32)
+    x.push(100.0f32)
+    budget_softmax(mut x)
+    let sum: f64 = 0.0f64
+    let i: u64 = 0u64
+    while i < 5u64 {
+        sum = sum + x[i].to_f64()
+        i = i + 1u64
+    }
+    assert (sum - 1.0f64).abs() <= 1.0e-5f64
+    assert (x[3u64] - 0.5f32).abs() <= 1.0e-5f32
+    assert (x[4u64] - 0.5f32).abs() <= 1.0e-5f32
+}

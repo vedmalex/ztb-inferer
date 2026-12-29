@@ -1,0 +1,234 @@
+namespace ztb_inferer.kernels
+
+// GGUF-compatible Q8_0 block: 2 bytes f16 scale (LE) + 32 bytes i8 quants = 34 bytes
+pub const Q8_0_BLOCK_ELEMS: u64 = 32u64
+pub const Q8_0_BLOCK_BYTES: u64 = 34u64
+
+@overflow(wrap)
+@inline
+pub fn dot_f32(a: [f32], b: [f32]) -> f32 {
+    let n: u64 = if a.len() < b.len() { a.len() } else { b.len() }
+    let acc0: simd<f32, 4> = std.simd.f32x4.splat(0.0f32)
+    let acc1: simd<f32, 4> = std.simd.f32x4.splat(0.0f32)
+    let acc2: simd<f32, 4> = std.simd.f32x4.splat(0.0f32)
+    let acc3: simd<f32, 4> = std.simd.f32x4.splat(0.0f32)
+    let i: u64 = 0u64
+
+    while i + 16u64 <= n {
+        let va0 = std.simd.f32x4.load_slice(a, i)
+        let vb0 = std.simd.f32x4.load_slice(b, i)
+        acc0 = std.simd.f32x4.fma(va0, vb0, acc0)
+
+        let va1 = std.simd.f32x4.load_slice(a, i + 4u64)
+        let vb1 = std.simd.f32x4.load_slice(b, i + 4u64)
+        acc1 = std.simd.f32x4.fma(va1, vb1, acc1)
+
+        let va2 = std.simd.f32x4.load_slice(a, i + 8u64)
+        let vb2 = std.simd.f32x4.load_slice(b, i + 8u64)
+        acc2 = std.simd.f32x4.fma(va2, vb2, acc2)
+
+        let va3 = std.simd.f32x4.load_slice(a, i + 12u64)
+        let vb3 = std.simd.f32x4.load_slice(b, i + 12u64)
+        acc3 = std.simd.f32x4.fma(va3, vb3, acc3)
+
+        i = i + 16u64
+    }
+
+    let acc = std.simd.f32x4.add(
+        std.simd.f32x4.add(acc0, acc1),
+        std.simd.f32x4.add(acc2, acc3),
+    )
+
+    while i + 4u64 <= n {
+        let va = std.simd.f32x4.load_slice(a, i)
+        let vb = std.simd.f32x4.load_slice(b, i)
+        acc = std.simd.f32x4.fma(va, vb, acc)
+        i = i + 4u64
+    }
+
+    let sum: f32 = std.simd.f32x4.reduce_add(acc)
+    while i < n {
+        sum = sum + a[i] * b[i]
+        i = i + 1u64
+    }
+    sum
+}
+
+@overflow(wrap)
+pub fn matvec_f32(w: [f32], x: [f32], mut out: [f32], rows: u64, cols: u64) {
+    if rows == 0u64 || cols == 0u64 {
+        return
+    }
+    let r: u64 = 0u64
+    while r < rows {
+        let off: u64 = r * cols
+        out[r] = dot_f32(w[off..off + cols], x[0u64..cols])
+        r = r + 1u64
+    }
+}
+
+@overflow(wrap)
+@inline
+fn read_f16_le(bytes: [u8], off: u64) -> f32 {
+    let lo: u16 = bytes[off].to_u16()
+    let hi: u16 = bytes[off + 1u64].to_u16()
+    let bits: u16 = lo | (hi << 8u16)
+    std.f16.from_bits(bits).to_f32()
+}
+
+@overflow(wrap)
+@inline
+fn write_f16_le(mut bytes: [u8], off: u64, val: f32) {
+    let bits: u16 = val.to_f16().to_bits()
+    bytes[off] = (bits & 0xFFu16).to_u8()
+    bytes[off + 1u64] = (bits >> 8u16).to_u8()
+}
+
+@overflow(wrap)
+pub fn quantize_q8_0(x: [f32], mut out_blocks: [u8]) {
+    let n: u64 = x.len()
+    let n_blocks: u64 = n / Q8_0_BLOCK_ELEMS
+    let b: u64 = 0u64
+    while b < n_blocks {
+        let x_off: u64 = b * Q8_0_BLOCK_ELEMS
+        let out_off: u64 = b * Q8_0_BLOCK_BYTES
+        let amax: f32 = 0.0f32
+        let j: u64 = 0u64
+        while j < Q8_0_BLOCK_ELEMS {
+            let v: f32 = x[x_off + j].abs()
+            if v > amax {
+                amax = v
+            }
+            j = j + 1u64
+        }
+        let d: f32 = amax / 127.0f32
+        let id: f32 = if d != 0.0f32 { 1.0f32 / d } else { 0.0f32 }
+        write_f16_le(mut out_blocks, out_off, d)
+        j = 0u64
+        while j < Q8_0_BLOCK_ELEMS {
+            let scaled: f32 = x[x_off + j] * id
+            let rounded: f32 = if scaled >= 0.0f32 { scaled + 0.5f32 } else { scaled - 0.5f32 }
+            let clamped: f32 = std.f32.min(127.0f32, std.f32.max(-127.0f32, rounded))
+            let q: i8 = clamped.to_i8()
+            out_blocks[out_off + 2u64 + j] = q.to_u8()
+            j = j + 1u64
+        }
+        b = b + 1u64
+    }
+}
+
+@overflow(wrap)
+@inline
+pub fn dot_q8_0(w_blocks: [u8], x_blocks: [u8], n_blocks: u64) -> f32 {
+    let sum: f32 = 0.0f32
+    let zero_acc: simd<i32, 8> = std.simd.i32x8.splat(0i32)
+    let b: u64 = 0u64
+    while b < n_blocks {
+        let off: u64 = b * Q8_0_BLOCK_BYTES
+        let dw: f32 = read_f16_le(w_blocks, off)
+        let dx: f32 = read_f16_le(x_blocks, off)
+        let vw: simd<i8, 32> = std.simd.i8x32.load(w_blocks, off + 2u64)
+        let vx: simd<i8, 32> = std.simd.i8x32.load(x_blocks, off + 2u64)
+        let acc: simd<i32, 8> = std.simd.i8x32.sdot(zero_acc, vw, vx)
+        let dot_i32: i32 = std.simd.i32x8.reduce_add(acc)
+        sum = sum + (dw * dx) * dot_i32.to_f32()
+        b = b + 1u64
+    }
+    sum
+}
+
+@overflow(wrap)
+pub fn matvec_q8_0(w_blocks: [u8], x_blocks: [u8], mut out: [f32], rows: u64, cols: u64) {
+    if rows == 0u64 || cols == 0u64 {
+        return
+    }
+    let blocks_per_row: u64 = cols / Q8_0_BLOCK_ELEMS
+    let row_bytes: u64 = blocks_per_row * Q8_0_BLOCK_BYTES
+    let r: u64 = 0u64
+    while r < rows {
+        let off: u64 = r * row_bytes
+        out[r] = dot_q8_0(w_blocks[off..off + row_bytes], x_blocks[0u64..row_bytes], blocks_per_row)
+        r = r + 1u64
+    }
+}
+
+@overflow(wrap)
+pub fn rms_norm(x: [f32], weight: [f32], mut out: [f32], eps: f32) {
+    let n: u64 = x.len()
+    if n == 0u64 {
+        return
+    }
+    let acc0: simd<f32, 4> = std.simd.f32x4.splat(0.0f32)
+    let acc1: simd<f32, 4> = std.simd.f32x4.splat(0.0f32)
+    let i: u64 = 0u64
+    while i + 8u64 <= n {
+        let v0 = std.simd.f32x4.load_slice(x, i)
+        let v1 = std.simd.f32x4.load_slice(x, i + 4u64)
+        acc0 = std.simd.f32x4.fma(v0, v0, acc0)
+        acc1 = std.simd.f32x4.fma(v1, v1, acc1)
+        i = i + 8u64
+    }
+    let acc = std.simd.f32x4.add(acc0, acc1)
+    while i + 4u64 <= n {
+        let v = std.simd.f32x4.load_slice(x, i)
+        acc = std.simd.f32x4.fma(v, v, acc)
+        i = i + 4u64
+    }
+    let ss: f32 = std.simd.f32x4.reduce_add(acc)
+    while i < n {
+        let v: f32 = x[i]
+        ss = ss + v * v
+        i = i + 1u64
+    }
+    let inv_rms: f32 = 1.0f32 / (ss / n.to_f32() + eps).sqrt()
+    let v_scale: simd<f32, 4> = std.simd.f32x4.splat(inv_rms)
+
+    i = 0u64
+    while i + 4u64 <= n {
+        let vx = std.simd.f32x4.load_slice(x, i)
+        let vw = std.simd.f32x4.load_slice(weight, i)
+        let res = std.simd.f32x4.mul(std.simd.f32x4.mul(vx, v_scale), vw)
+        std.simd.f32x4.store_slice(res, mut out, i)
+        i = i + 4u64
+    }
+    while i < n {
+        out[i] = x[i] * inv_rms * weight[i]
+        i = i + 1u64
+    }
+}
+
+@overflow(wrap)
+pub fn softmax_in_place(mut x: [f32]) {
+    let n: u64 = x.len()
+    if n == 0u64 {
+        return
+    }
+    let max_v: f32 = x[0u64]
+    let i: u64 = 1u64
+    while i < n {
+        if x[i] > max_v {
+            max_v = x[i]
+        }
+        i = i + 1u64
+    }
+    let sum: f32 = 0.0f32
+    i = 0u64
+    while i < n {
+        let e: f32 = (x[i] - max_v).exp()
+        x[i] = e
+        sum = sum + e
+        i = i + 1u64
+    }
+    let inv_sum: f32 = 1.0f32 / sum
+    let v_inv: simd<f32, 4> = std.simd.f32x4.splat(inv_sum)
+    i = 0u64
+    while i + 4u64 <= n {
+        let v = std.simd.f32x4.load_slice(x, i)
+        std.simd.f32x4.store_slice(std.simd.f32x4.mul(v, v_inv), mut x, i)
+        i = i + 4u64
+    }
+    while i < n {
+        x[i] = x[i] * inv_sum
+        i = i + 1u64
+    }
+}

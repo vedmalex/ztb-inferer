@@ -43,7 +43,7 @@
 
 ## 3. Матрица моделей уровня репозитория (`repo`)
 
-*(Синхронизирована с `z-infer`, требует подтверждения пользователем при старте Wave 1)*
+*(Синхронизирована с `z-infer` и подтверждена пользователем 2026-12-29)*
 
 | Роль | Скилл(ы) | Тир | Модель (провайдер / опции) | Зона ответственности |
 |---|---|---|---|---|
@@ -52,7 +52,7 @@
 | **Исследователь** | `research` | Разработка | `vedmalex` / `gemini-4-neon` | Read-only контекст и **Context Pack** с якорями `file:line-range`. |
 | **Реализатор (Tracks)** | по области | Разработка | `vedmalex` / `gemini-4-neon` | Треки `W<N>-A/B` по RED → GREEN + parity/DST в рамках локов. |
 | **Оптимизатор (Perf & Inference Audit)** | `performance-optimization-util`, `inference-optimisation`, `training-optimisation` | Оптимизация | `vedmalex` / `gemini-4-neon` (`thought_level: high`) | Профилирование и аудит горячих путей инференса (`std.simd`, кэш-локальность, zero-copy, `blood bench`/`blood profile`) и бенчмарк-сравнение с `z-infer`. |
-| **DA/LV (Critic & Verifier)** | `adversarial-critic-util`, `adversarial-verify-util`, `logic-verification` | Независимый инстанс | `pi` / `openrouter/~deepseek/deepseek-flash-latest` (`thinking: high`) | Независимый аудит планов (`Critic R1`) и кода против `HEAD` (`DA_VERIFY`), контрпримеры, инварианты, «зубастость» тестов (`PASS`/`CONCERNS`/`FAIL`). |
+| **DA/LV (Critic & Verifier)** | `adversarial-critic-util`, `adversarial-verify-util`, `logic-verification` | Независимый инстанс | `Google` / `Gemini Helium (High)` | Независимый аудит планов (`Critic R1`) и кода против `HEAD` (`DA_VERIFY`), контрпримеры, инварианты, «зубастость» тестов (`PASS`/`CONCERNS`/`FAIL`). |
 
 ## 4. Инженерные принципы, Blood Toolchain и Quality Gates
 

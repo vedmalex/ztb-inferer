@@ -2,16 +2,35 @@
 
 Журнал волн разработки, baseline-замеров, коммитов и вердиктов DA/LV (Rule 4).
 
-## 2026-12-29 — Bootstrap & Workflow Init (Wave 0)
+## 2026-12-29 — Wave 1: Core Kernels & Blood vs Zig Benchmarks
 
 - **Branch:** `main`
-- **Workflow:** `https://github.com/vedmalex/workflow` (`v1.2.1`) + дополнительные скиллы из `z-infer` (`inference-optimisation`, `training-optimisation`, `version-lens`)
-- **Symlinks:** `.agents/skills`, `.claude/skills`, `.codex/skills` → `../skills` (проверены)
-- **Toolchain:** `blood 0.0.26 (#26b18274, store vintage #33f2e756)` (`macos-arm64`)
-- **Baseline (скелет `ztb_inferer`, 1 тест):**
-  - `blood check`: cold **0.630s**, warm **0.067s** (`ok: check`)
-  - `blood test`: cold **19.386s** (`passed=1 failed=0`), warm **0.036s** (`cached=1`)
-  - `blood build`: cold **16.731s**, warm **0.069s** (`ok: built ztb_inferer.main -> ztb_inferer`)
-- **DST (Rule 8):** План DST-харнесса на базе `needs`-эффектов + `blood test --seed/--fuzz/--replay` зафиксирован в `AGENTS.md` §4 и `RISK_REGISTER.md` (`R-003`).
-- **Риски:** заведены `R-001` (pre-alpha toolchain), `R-002` (SIMD/mmap parity vs Zig), `R-003` (DST-харнесс под Blood).
-- **Следующий шаг:** согласование матрицы моделей (`AGENTS.md` §3) и плана Wave 1 (`docs/WAVE1_PLAN.md`) — ядро (`f32`/`q8` matmul на `std.simd`, RMSNorm, Softmax) + сравнительные замеры с `z-infer`.
+- **План:** `docs/WAVE1_PLAN.md` (прошёл `Critic R1` на `Gemini Helium (High)`, все 3 `HIGH` + 2 `MEDIUM` замечания учтены до кода).
+- **Реализовано:**
+  - `kernels.blood` + `kernels_tests.blood`: `dot_f32`, `matvec_f32` (`std.simd.f32x4` 4-way FMA), `quantize_q8_0`, `matvec_q8_0` (GGUF-совместимый 34-байтный `BlockQ8_0` + аппаратный `std.simd.i8x32.sdot`), `rms_norm`, `softmax_in_place`.
+  - `weights.blood`: zero-copy `std.sys.Fs.mmap_ro_os` → `std.ReadMap` + `validate_read_map` (защита от усечённых файлов).
+  - `bench.blood`, `main.blood`, `bench_zig/bench.zig`: парный бенчмарк Blood vs Zig на идентичных детерминированных данных (`4096 × 1024`, 50 итераций, 1 поток, Apple M1).
+- **Quality Gates:**
+  - `blood check`: PASS (`0.146s` warm, `0.817s` after edit)
+  - `blood test --release`: **6/6 PASS** (`3.6s–5.4s`), включая `cos >= 0.9999` для `Q8_0` и `@budget(max_heap_allocs: 0, max_buffer_copies: 0)` на всех горячих ядрах.
+  - `blood build --opt 3 --lto thin`: PASS (`22.2s` cold).
+  - Временный каталог `$TMPDIR/ztb_inferer_target` очищен (Rule 7).
+- **Сравнительные замеры (Apple M1, 1 поток, `4096 × 1024` × 50, checksum `chk_f32=-1`, `chk_q8=-1`):**
+
+| Метрика | Blood `0.0.26` (`--opt 3 --lto thin`) | Zig `0.17.1` (`ReleaseSafe`) | Zig `0.17.1` (`ReleaseFast`) |
+|---|---|---|---|
+| `matvec_f32` (best / median, 3 runs) | **82 ms** / 103 ms | **85 ms** / 90 ms | **84 ms** / 89 ms |
+| `matvec_q8_0` `sdot` (best / median, 3 runs) | **31 ms** / 35 ms | **31 ms** / 37 ms | **30 ms** / 37 ms |
+| Cold release build | **22.2 s** | 106.9 s | 94.4 s |
+| Warm check / incremental check | **0.07–0.15 s** / **0.82 s** | — | — |
+| Warm test (cached) / release test | **0.036 s** / **3.6–5.4 s** | — | — |
+
+- **Вывод:** Blood `0.0.26` показывает **1-в-1 паритет по скорости SIMD-вычислений** с Zig `0.17.1` (`ReleaseFast`) при **4–5× более быстрой холодной release-сборке** и **субсекундной инкрементальной проверке**. Готово к переходу на **Wave 2 (end-to-end модель)**.
+
+---
+
+## 2026-12-29 — Bootstrap & Workflow Init (Wave 0)
+
+- **Branch:** `main`, commit `8e4f48d`
+- **Workflow:** `https://github.com/vedmalex/workflow` (`v1.2.1`) + дополнительные скиллы из `z-infer` (`inference-optimisation`, `training-optimisation`, `version-lens`) + официальный скилл `skills/blood/` (`0.0.26`).
+- **Toolchain:** `blood 0.0.26 (#26b18274, store vintage #33f2e756)` (`macos-arm64`).

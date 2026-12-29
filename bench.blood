@@ -1,0 +1,56 @@
+namespace ztb_inferer.bench
+
+fn make_f32_vec(n: u64, modulus: u64, scale: f32) -> Vec<f32> {
+    let v: Vec<f32> = Vec.with_capacity<f32>(n)
+    let i: u64 = 0u64
+    while i < n {
+        v.push(((i % modulus).to_f32() - (modulus / 2u64).to_f32()) * scale)
+        i = i + 1u64
+    }
+    v
+}
+
+pub fn bench_matvec_f32_1024(mut b: std.perf.Bencher) -> u64 {
+    let rows: u64 = 1024u64
+    let cols: u64 = 1024u64
+    let w = make_f32_vec(rows * cols, 19u64, 0.05f32)
+    let x = make_f32_vec(cols, 13u64, 0.1f32)
+    let out: Vec<f32> = Vec.with_capacity<f32>(rows)
+    let i: u64 = 0u64
+    while i < rows {
+        out.push(0.0f32)
+        i = i + 1u64
+    }
+    let acc: u64 = 0u64
+    while b.step() {
+        ztb_inferer.kernels.matvec_f32(w.view_of(), x.view_of(), mut out, rows, cols)
+        acc = acc.wrapping_add(out[0u64].to_bits().to_u64())
+    }
+    acc
+}
+
+pub fn bench_matvec_q8_0_4096x1024(mut b: std.perf.Bencher) -> u64 {
+    let rows: u64 = 4096u64
+    let cols: u64 = 1024u64
+    let blocks_per_row: u64 = cols / ztb_inferer.kernels.Q8_0_BLOCK_ELEMS
+    let row_bytes: u64 = blocks_per_row * ztb_inferer.kernels.Q8_0_BLOCK_BYTES
+    let w_f32 = make_f32_vec(rows * cols, 19u64, 0.05f32)
+    let x_f32 = make_f32_vec(cols, 13u64, 0.1f32)
+    let w_q8: Vec<u8> = Vec.with_capacity<u8>(rows * row_bytes)
+    let x_q8: Vec<u8> = Vec.with_capacity<u8>(row_bytes)
+    let out: Vec<f32> = Vec.with_capacity<f32>(rows)
+    let i: u64 = 0u64
+    while i < rows * row_bytes { w_q8.push(0u8); i = i + 1u64 }
+    i = 0u64
+    while i < row_bytes { x_q8.push(0u8); i = i + 1u64 }
+    i = 0u64
+    while i < rows { out.push(0.0f32); i = i + 1u64 }
+    ztb_inferer.kernels.quantize_q8_0(w_f32.view_of(), mut w_q8)
+    ztb_inferer.kernels.quantize_q8_0(x_f32.view_of(), mut x_q8)
+    let acc: u64 = 0u64
+    while b.step() {
+        ztb_inferer.kernels.matvec_q8_0(w_q8.view_of(), x_q8.view_of(), mut out, rows, cols)
+        acc = acc.wrapping_add(out[0u64].to_bits().to_u64())
+    }
+    acc
+}

@@ -1,13 +1,66 @@
 namespace ztb_inferer
 
-pub fn greet() -> str {
-    "hello from ztb_inferer\n"
+fn fill_f32(n: u64, modulus: u64, scale: f32) -> Vec<f32> {
+    let v: Vec<f32> = Vec.with_capacity<f32>(n)
+    let i: u64 = 0u64
+    while i < n {
+        v.push(((i % modulus).to_f32() - (modulus / 2u64).to_f32()) * scale)
+        i = i + 1u64
+    }
+    v
 }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(greet())?
-}
+    let rows: u64 = 4096u64
+    let cols: u64 = 1024u64
+    let iters: u64 = 50u64
 
-test "greets" {
-    assert greet() == "hello from ztb_inferer\n"
+    let w = fill_f32(rows * cols, 19u64, 0.05f32)
+    let x = fill_f32(cols, 13u64, 0.1f32)
+    let out: Vec<f32> = Vec.with_capacity<f32>(rows)
+    let i: u64 = 0u64
+    while i < rows {
+        out.push(0.0f32)
+        i = i + 1u64
+    }
+
+    // 1. matvec_f32 (4096 x 1024) x 50
+    let t0: u64 = std.perf.now_ns()
+    let it: u64 = 0u64
+    let chk_f32: f32 = 0.0f32
+    while it < iters {
+        ztb_inferer.kernels.matvec_f32(w.view_of(), x.view_of(), mut out, rows, cols)
+        chk_f32 = chk_f32 + out[it % rows].black_box()
+        it = it + 1u64
+    }
+    let dt_f32_ns: u64 = std.perf.now_ns() - t0
+
+    // 2. matvec_q8_0 (4096 x 1024) x 50
+    let blocks_per_row: u64 = cols / ztb_inferer.kernels.Q8_0_BLOCK_ELEMS
+    let row_bytes: u64 = blocks_per_row * ztb_inferer.kernels.Q8_0_BLOCK_BYTES
+    let w_q8: Vec<u8> = Vec.with_capacity<u8>(rows * row_bytes)
+    let x_q8: Vec<u8> = Vec.with_capacity<u8>(row_bytes)
+    i = 0u64
+    while i < rows * row_bytes { w_q8.push(0u8); i = i + 1u64 }
+    i = 0u64
+    while i < row_bytes { x_q8.push(0u8); i = i + 1u64 }
+    ztb_inferer.kernels.quantize_q8_0(w.view_of(), mut w_q8)
+    ztb_inferer.kernels.quantize_q8_0(x.view_of(), mut x_q8)
+
+    let t1: u64 = std.perf.now_ns()
+    it = 0u64
+    let chk_q8: f32 = 0.0f32
+    while it < iters {
+        ztb_inferer.kernels.matvec_q8_0(w_q8.view_of(), x_q8.view_of(), mut out, rows, cols)
+        chk_q8 = chk_q8 + out[it % rows].black_box()
+        it = it + 1u64
+    }
+    let dt_q8_ns: u64 = std.perf.now_ns() - t1
+
+    let f32_ms: u64 = dt_f32_ns / 1000000u64
+    let q8_ms: u64 = dt_q8_ns / 1000000u64
+    let cf: i64 = chk_f32.to_i64()
+    let cq: i64 = chk_q8.to_i64()
+    let msg = "blood_bench f32_ms=$f32_ms q8_ms=$q8_ms chk_f32=$cf chk_q8=$cq\n"
+    std.sys.Stdio.write_out(msg)?
 }
