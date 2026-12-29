@@ -1,0 +1,83 @@
+namespace ztb_inferer.codecs
+
+// Shared neural audio codec & TTS primitives:
+// - RVQ codebook lookup (Mimi, DAC, Qwen3-Codec-12Hz, Higgs-TTS)
+// - Snake1d activation: x + (1/alpha) * sin^2(alpha * x) (DAC, BigVGAN, Qwen3-Codec)
+// - Flow-matching Euler ODE step (F5-TTS, Pocket-TTS, OpenVoice v2)
+
+@overflow(wrap)
+pub fn snake1d_in_place(mut x: [f32], alpha: [f32], channels: u64, seq_len: u64) {
+    if alpha.len() < channels || x.len() < channels * seq_len { return }
+    let c: u64 = 0u64
+    while c < channels {
+        let a: f32 = alpha[c]
+        let inv_a: f32 = if a.abs() > 1.0e-6f32 { 1.0f32 / a } else { 0.0f32 }
+        let t: u64 = 0u64
+        while t < seq_len {
+            let idx: u64 = c * seq_len + t
+            let v: f32 = x[idx]
+            let s: f32 = (a * v).sin()
+            x[idx] = v + inv_a * s * s
+            t = t + 1u64
+        }
+        c = c + 1u64
+    }
+}
+
+@overflow(wrap)
+pub fn rvq_sum_lookup(
+    codes: [u32],
+    n_codebooks: u64,
+    codebook_size: u64,
+    dim: u64,
+    codebooks: [f32],
+    mut out: [f32],
+) {
+    if out.len() < dim || codes.len() < n_codebooks { return }
+    let d: u64 = 0u64
+    while d < dim { out[d] = 0.0f32; d = d + 1u64 }
+    let cb: u64 = 0u64
+    while cb < n_codebooks {
+        let cid: u64 = codes[cb].to_u64()
+        if cid < codebook_size {
+            let off: u64 = (cb * codebook_size + cid) * dim
+            if off + dim <= codebooks.len() {
+                d = 0u64
+                while d < dim {
+                    out[d] = out[d] + codebooks[off + d]
+                    d = d + 1u64
+                }
+            }
+        }
+        cb = cb + 1u64
+    }
+}
+
+@overflow(wrap)
+pub fn euler_ode_step(mut x: [f32], velocity: [f32], dt: f32) {
+    let n: u64 = if x.len() < velocity.len() { x.len() } else { velocity.len() }
+    let i: u64 = 0u64
+    while i < n {
+        x[i] = x[i] + velocity[i] * dt
+        i = i + 1u64
+    }
+}
+
+test "codecs snake1d, rvq_sum_lookup, and euler_ode_step" {
+    let x: Vec<f32> = Vec.with_capacity<f32>(2u64)
+    x.push(0.0f32); x.push(1.0f32)
+    snake1d_in_place(mut x, [1.0f32], 1u64, 2u64)
+    assert x[0u64].abs() < 1.0e-6f32
+    assert x[1u64] > 1.5f32
+
+    let cbs: [f32; 8] = [1.0f32, 2.0f32, 3.0f32, 4.0f32, 10.0f32, 20.0f32, 30.0f32, 40.0f32]
+    let out: Vec<f32> = Vec.with_capacity<f32>(2u64)
+    out.push(0.0f32); out.push(0.0f32)
+    rvq_sum_lookup([1u32, 0u32], 2u64, 2u64, 2u64, cbs, mut out)
+    assert (out[0u64] - 13.0f32).abs() < 1.0e-5f32
+    assert (out[1u64] - 24.0f32).abs() < 1.0e-5f32
+
+    euler_ode_step(mut out, [2.0f32, -4.0f32], 0.5f32)
+    assert (out[0u64] - 14.0f32).abs() < 1.0e-5f32
+    assert (out[1u64] - 22.0f32).abs() < 1.0e-5f32
+}

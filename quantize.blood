@@ -1,0 +1,55 @@
+namespace ztb_inferer.quantize
+
+// Offline quantization utility (F32 -> Q4_0 / Q8_0) for quantize_safetensors parity
+@overflow(wrap)
+pub fn quantize_f32_to_q4_0(x: [f32], mut out_blocks: [u8]) {
+    let n_blocks: u64 = x.len() / 32u64
+    if out_blocks.len() < n_blocks * 18u64 { return }
+    let b: u64 = 0u64
+    while b < n_blocks {
+        let x_off: u64 = b * 32u64
+        let out_off: u64 = b * 18u64
+        let amax: f32 = 0.0f32
+        let j: u64 = 0u64
+        while j < 32u64 {
+            let v: f32 = x[x_off + j].abs()
+            if v > amax { amax = v }
+            j = j + 1u64
+        }
+        let d: f32 = amax / 7.0f32
+        let id: f32 = if d != 0.0f32 { 1.0f32 / d } else { 0.0f32 }
+        let bits: u16 = d.to_f16().to_bits()
+        out_blocks[out_off] = (bits & 0xFFu16).to_u8()
+        out_blocks[out_off + 1u64] = (bits >> 8u16).to_u8()
+        j = 0u64
+        while j < 16u64 {
+            let q0: i32 = std.f32.min(15.0f32, std.f32.max(0.0f32, x[x_off + j] * id + 8.5f32)).to_i32()
+            let q1: i32 = std.f32.min(15.0f32, std.f32.max(0.0f32, x[x_off + j + 16u64] * id + 8.5f32)).to_i32()
+            out_blocks[out_off + 2u64 + j] = (q0 | (q1 << 4i32)).to_u8()
+            j = j + 1u64
+        }
+        b = b + 1u64
+    }
+}
+
+test "quantize f32 to q4_0 roundtrip dot parity" {
+    let w: Vec<f32> = Vec.with_capacity<f32>(32u64)
+    let x: Vec<f32> = Vec.with_capacity<f32>(32u64)
+    let i: u64 = 0u64
+    while i < 32u64 {
+        w.push(((i % 7u64).to_f32() - 3.0f32) * 0.2f32)
+        x.push(((i % 5u64).to_f32() - 2.0f32) * 0.3f32)
+        i = i + 1u64
+    }
+    let w_q4: Vec<u8> = Vec.with_capacity<u8>(18u64)
+    let x_q8: Vec<u8> = Vec.with_capacity<u8>(34u64)
+    i = 0u64
+    while i < 18u64 { w_q4.push(0u8); i = i + 1u64 }
+    i = 0u64
+    while i < 34u64 { x_q8.push(0u8); i = i + 1u64 }
+    quantize_f32_to_q4_0(w.view_of(), mut w_q4)
+    ztb_inferer.kernels.quantize_q8_0(x.view_of(), mut x_q8)
+    let ref_dot: f32 = ztb_inferer.kernels.dot_f32(w.view_of(), x.view_of())
+    let q_dot: f32 = ztb_inferer.kernels.dot_q4_0_q8_0(w_q4.view_of(), x_q8.view_of(), 1u64)
+    assert (ref_dot - q_dot).abs() < 0.15f32
+}

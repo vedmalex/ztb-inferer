@@ -172,6 +172,81 @@ pub fn load_model(data: [u8], idx: ztb_inferer.gguf.GgufIndex, max_seq: u64) -> 
     }
 }
 
+@overflow(wrap)
+pub fn conv2d_k3_s2_gelu(
+    input: [f32],
+    in_c: u64,
+    in_h: u64,
+    in_w: u64,
+    w: [f32],
+    b: [f32],
+    out_c: u64,
+    mut out: [f32],
+) {
+    let out_h: u64 = (in_h + 1u64) / 2u64
+    let out_w: u64 = (in_w + 1u64) / 2u64
+    let oc: u64 = 0u64
+    while oc < out_c {
+        let oh: u64 = 0u64
+        while oh < out_h {
+            let ow: u64 = 0u64
+            while ow < out_w {
+                let sum: f32 = b[oc]
+                let ic: u64 = 0u64
+                while ic < in_c {
+                    let kh: u64 = 0u64
+                    while kh < 3u64 {
+                        let ih_i: i64 = (oh * 2u64).to_i64() + kh.to_i64() - 1i64
+                        if ih_i >= 0i64 && ih_i.to_u64() < in_h {
+                            let kw: u64 = 0u64
+                            while kw < 3u64 {
+                                let iw_i: i64 = (ow * 2u64).to_i64() + kw.to_i64() - 1i64
+                                if iw_i >= 0i64 && iw_i.to_u64() < in_w {
+                                    let iv: f32 = input[(ic * in_h + ih_i.to_u64()) * in_w + iw_i.to_u64()]
+                                    let wv: f32 = w[((oc * in_c + ic) * 3u64 + kh) * 3u64 + kw]
+                                    sum = sum + iv * wv
+                                }
+                                kw = kw + 1u64
+                            }
+                        }
+                        kh = kh + 1u64
+                    }
+                    ic = ic + 1u64
+                }
+                // GELU tanh
+                let c: f32 = 0.7978845608f32
+                let g: f32 = 0.5f32 * sum * (1.0f32 + (c * (sum + 0.044715f32 * sum * sum * sum)).tanh())
+                out[(oc * out_h + oh) * out_w + ow] = g
+                ow = ow + 1u64
+            }
+            oh = oh + 1u64
+        }
+        oc = oc + 1u64
+    }
+}
+
+pub fn has_repetition_loop(tokens: [u32]) -> bool {
+    let n: u64 = tokens.len()
+    if n < 12u64 { return false }
+    let pat_len: u64 = 1u64
+    while pat_len <= 4u64 {
+        if n >= pat_len * 4u64 {
+            let repeated: bool = true
+            let k: u64 = 0u64
+            while k < pat_len * 3u64 {
+                if tokens[n - 1u64 - k] != tokens[n - 1u64 - k - pat_len] {
+                    repeated = false
+                    break
+                }
+                k = k + 1u64
+            }
+            if repeated { return true }
+        }
+        pat_len = pat_len + 1u64
+    }
+    false
+}
+
 test "qwen3_asr loads real 555MB qwen3_asr_06b_mahanidhi_q5.gguf" {
     provide { std.sys.Host } {
         let map = match try ztb_inferer.weights.load_mmap_ro(

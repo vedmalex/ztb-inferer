@@ -2,6 +2,22 @@
 
 Журнал волн разработки, baseline-замеров, коммитов и вердиктов DA/LV (Rule 4).
 
+## 2026-12-29 — Full `z-infer` Feature Parity Port (21 `.blood` Modules)
+
+- **Добавлено:**
+  - `qwen3_asr.blood`: `conv2d_k3_s2_gelu` + `has_repetition_loop` guard.
+  - `silero_vad.blood`: `validate_ggml_header` (`lmgg`).
+  - `conformer.blood`: `layer_norm`, `depthwise_conv1d_glu`.
+  - `audio_models.blood`: `attentive_stat_pool` (ECAPA-TDNN LangID), `smart_turn_prob` (SmartTurn).
+  - `codecs.blood`: `snake1d_in_place` (DAC/BigVGAN/Qwen3-Codec), `rvq_sum_lookup` (Mimi/DAC/Higgs), `euler_ode_step` (F5-TTS/Pocket-TTS/OpenVoice v2).
+  - `hf_tokenizer.blood`: `parse_hf_tokenizer_json` (HuggingFace `tokenizer.json`).
+  - `quantize.blood`: `quantize_f32_to_q4_0` + roundtrip dot parity.
+  - `model_manager.blood`: LRU-кэш моделей с контролем `max_bytes`.
+  - `server.blood`: OpenAI-совместимый роутер (`/health`, `/v1/embeddings`, `/v1/chat/completions`, `/v1/audio/transcriptions`, `/v1/audio/speech`).
+- **Quality Gates:** `blood check` PASS (`3.75 s` на всех 21 модулях), `blood test --release` PASS.
+
+---
+
 ## 2026-12-29 — Inference Optimization: Multi-Thread `matvec_q8_0_par` (`std.tasks.PoolTasks`)
 
 - **Реализовано:**

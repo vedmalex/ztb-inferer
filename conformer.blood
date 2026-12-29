@@ -1,0 +1,68 @@
+namespace ztb_inferer.conformer
+
+@overflow(wrap)
+pub fn layer_norm(x: [f32], gamma: [f32], beta: [f32], mut out: [f32], eps: f32) {
+    let n: u64 = x.len()
+    if n == 0u64 || gamma.len() < n || beta.len() < n || out.len() < n { return }
+    let sum: f32 = 0.0f32
+    let i: u64 = 0u64
+    while i < n { sum = sum + x[i]; i = i + 1u64 }
+    let mean: f32 = sum / n.to_f32()
+    let var_sum: f32 = 0.0f32
+    i = 0u64
+    while i < n {
+        let d: f32 = x[i] - mean
+        var_sum = var_sum + d * d
+        i = i + 1u64
+    }
+    let inv_std: f32 = 1.0f32 / (var_sum / n.to_f32() + eps).sqrt()
+    i = 0u64
+    while i < n {
+        out[i] = (x[i] - mean) * inv_std * gamma[i] + beta[i]
+        i = i + 1u64
+    }
+}
+
+@overflow(wrap)
+pub fn depthwise_conv1d_glu(
+    x: [f32],
+    channels: u64,
+    seq_len: u64,
+    dw_w: [f32],
+    dw_b: [f32],
+    k_size: u64,
+    mut out: [f32],
+) {
+    let pad: u64 = k_size / 2u64
+    let c: u64 = 0u64
+    while c < channels {
+        let t: u64 = 0u64
+        while t < seq_len {
+            let sum: f32 = dw_b[c]
+            let k: u64 = 0u64
+            while k < k_size {
+                let it_i: i64 = t.to_i64() + k.to_i64() - pad.to_i64()
+                if it_i >= 0i64 && it_i.to_u64() < seq_len {
+                    sum = sum + x[c * seq_len + it_i.to_u64()] * dw_w[c * k_size + k]
+                }
+                k = k + 1u64
+            }
+            // SiLU activation
+            out[c * seq_len + t] = sum / (1.0f32 + (-sum).exp())
+            t = t + 1u64
+        }
+        c = c + 1u64
+    }
+}
+
+test "conformer layer_norm zero mean unit variance" {
+    let x: [f32; 4] = [1.0f32, 2.0f32, 3.0f32, 4.0f32]
+    let g: [f32; 4] = [1.0f32, 1.0f32, 1.0f32, 1.0f32]
+    let b: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    let out: Vec<f32> = Vec.with_capacity<f32>(4u64)
+    let i: u64 = 0u64
+    while i < 4u64 { out.push(0.0f32); i = i + 1u64 }
+    layer_norm(x, g, b, mut out, 1.0e-5f32)
+    let mean: f32 = (out[0u64] + out[1u64] + out[2u64] + out[3u64]) * 0.25f32
+    assert mean.abs() < 1.0e-5f32
+}

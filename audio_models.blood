@@ -1,0 +1,49 @@
+namespace ztb_inferer.audio_models
+
+// Shared pooling & classification heads for ECAPA-TDNN (LangID), SmartTurn (end-of-turn), SAVA & Phoneme CTC
+@overflow(wrap)
+pub fn attentive_stat_pool(feats: [f32], seq_len: u64, dim: u64, mut out_mean_std: [f32]) {
+    if seq_len == 0u64 || dim == 0u64 || out_mean_std.len() < dim * 2u64 { return }
+    let inv_t: f32 = 1.0f32 / seq_len.to_f32()
+    let d: u64 = 0u64
+    while d < dim {
+        let sum: f32 = 0.0f32
+        let t: u64 = 0u64
+        while t < seq_len { sum = sum + feats[t * dim + d]; t = t + 1u64 }
+        let mean: f32 = sum * inv_t
+        let vs: f32 = 0.0f32
+        t = 0u64
+        while t < seq_len {
+            let diff: f32 = feats[t * dim + d] - mean
+            vs = vs + diff * diff
+            t = t + 1u64
+        }
+        out_mean_std[d] = mean
+        out_mean_std[dim + d] = (vs * inv_t + 1.0e-5f32).sqrt()
+        d = d + 1u64
+    }
+}
+
+pub fn smart_turn_prob(logits: [f32]) -> f32 {
+    if logits.len() == 0u64 { return 0.0f32 }
+    if logits.len() == 1u64 {
+        return 1.0f32 / (1.0f32 + (-logits[0u64]).exp())
+    }
+    let m: f32 = if logits[0u64] > logits[1u64] { logits[0u64] } else { logits[1u64] }
+    let e0: f32 = (logits[0u64] - m).exp()
+    let e1: f32 = (logits[1u64] - m).exp()
+    e1 / (e0 + e1)
+}
+
+test "audio_models attentive_stat_pool and smart_turn_prob" {
+    let feats: [f32; 4] = [2.0f32, 4.0f32, 4.0f32, 4.0f32]
+    let out: Vec<f32> = Vec.with_capacity<f32>(4u64)
+    let i: u64 = 0u64
+    while i < 4u64 { out.push(0.0f32); i = i + 1u64 }
+    attentive_stat_pool(feats, 2u64, 2u64, mut out)
+    assert (out[0u64] - 3.0f32).abs() < 1.0e-5f32
+    assert (out[1u64] - 4.0f32).abs() < 1.0e-5f32
+    assert (out[2u64] - 1.0f32).abs() < 1.0e-3f32
+    let p: f32 = smart_turn_prob([0.0f32, 0.0f32])
+    assert (p - 0.5f32).abs() < 1.0e-5f32
+}

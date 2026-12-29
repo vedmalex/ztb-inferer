@@ -1,0 +1,69 @@
+namespace ztb_inferer.model_manager
+
+pub struct ModelEntry {
+    pub id: str
+    pub size_bytes: u64
+    pub last_used_tick: u64
+}
+
+pub struct ModelManager {
+    pub max_bytes: u64
+    pub used_bytes: u64
+    pub tick: u64
+    pub entries: Vec<ModelEntry>
+}
+
+pub fn init_manager(max_bytes: u64) -> ModelManager {
+    ModelManager {
+        max_bytes: max_bytes,
+        used_bytes: 0u64,
+        tick: 0u64,
+        entries: Vec.with_capacity<ModelEntry>(16u64),
+    }
+}
+
+pub fn register_or_touch(mut mgr: ModelManager, id: str, size_bytes: u64) {
+    mgr.tick = mgr.tick + 1u64
+    let i: u64 = 0u64
+    while i < mgr.entries.len() {
+        if mgr.entries[i].id == id {
+            mgr.entries[i].last_used_tick = mgr.tick
+            return
+        }
+        i = i + 1u64
+    }
+    while mgr.used_bytes + size_bytes > mgr.max_bytes && mgr.entries.len() > 0u64 {
+        let lru_i: u64 = 0u64
+        let min_t: u64 = mgr.entries[0u64].last_used_tick
+        let j: u64 = 1u64
+        while j < mgr.entries.len() {
+            if mgr.entries[j].last_used_tick < min_t {
+                min_t = mgr.entries[j].last_used_tick
+                lru_i = j
+            }
+            j = j + 1u64
+        }
+        mgr.used_bytes = mgr.used_bytes - mgr.entries[lru_i].size_bytes
+        let last: u64 = mgr.entries.len() - 1u64
+        if lru_i != last {
+            mgr.entries[lru_i] = mgr.entries[last].clone()
+        }
+        mgr.entries.truncate(last)
+    }
+    mgr.used_bytes = mgr.used_bytes + size_bytes
+    mgr.entries.push(ModelEntry {
+        id: id.clone(),
+        size_bytes: size_bytes,
+        last_used_tick: mgr.tick,
+    })
+}
+
+test "model_manager LRU eviction maintains memory cap" {
+    let mgr = init_manager(1000u64)
+    register_or_touch(mut mgr, "m1", 400u64)
+    register_or_touch(mut mgr, "m2", 500u64)
+    register_or_touch(mut mgr, "m1", 400u64) // m1 is now MRU, m2 is LRU
+    register_or_touch(mut mgr, "m3", 400u64) // evicts m2
+    assert mgr.used_bytes == 800u64
+    assert mgr.entries.len() == 2u64
+}

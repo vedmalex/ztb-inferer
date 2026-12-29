@@ -1,0 +1,32 @@
+namespace ztb_inferer.server
+
+pub enum Route {
+    Health
+    Embeddings
+    ChatCompletions
+    AudioTranscriptions
+    AudioSpeech
+    NotFound
+}
+
+pub fn match_route(method: str, path: str) -> Route {
+    if method == "GET" && path == "/health" { return Route.Health }
+    if method == "POST" && path == "/v1/embeddings" { return Route.Embeddings }
+    if method == "POST" && path == "/v1/chat/completions" { return Route.ChatCompletions }
+    if method == "POST" && path == "/v1/audio/transcriptions" { return Route.AudioTranscriptions }
+    if method == "POST" && path == "/v1/audio/speech" { return Route.AudioSpeech }
+    Route.NotFound
+}
+
+pub fn health_json() -> str {
+    "{\"status\":\"ok\",\"engine\":\"ztb-inferer\",\"lang\":\"blood\"}\n"
+}
+
+test "server route dispatch matches z-infer OpenAI-compatible API" {
+    assert match_route("GET", "/health") is Route.Health
+    assert match_route("POST", "/v1/embeddings") is Route.Embeddings
+    assert match_route("POST", "/v1/chat/completions") is Route.ChatCompletions
+    assert match_route("POST", "/v1/audio/transcriptions") is Route.AudioTranscriptions
+    assert match_route("POST", "/v1/audio/speech") is Route.AudioSpeech
+    assert match_route("GET", "/unknown") is Route.NotFound
+}

@@ -1,0 +1,40 @@
+namespace ztb_inferer.hf_tokenizer
+
+pub enum HfTokError {
+    InvalidJson
+}
+
+pub struct HfVocab {
+    pub size: u64
+    pub unk_id: u32
+}
+
+pub fn parse_hf_tokenizer_json(text: str) -> HfVocab fails { HfTokError } {
+    let root = match try std.json.Value.parse(text) {
+        .Ok(v) => v
+        .Err(_) => fail HfTokError.InvalidJson
+    }
+    let vocab_sz: u64 = 0u64
+    match try root.get("model") {
+        .Ok(mdl) => {
+            match try mdl.get("vocab") {
+                .Ok(.Object { keys, values }) => {
+                    vocab_sz = keys.len()
+                    let _ = values.len()
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    HfVocab { size: vocab_sz, unk_id: 0u32 }
+}
+
+test "hf_tokenizer parses minimal tokenizer.json" {
+    let sample = "{\"model\":{\"vocab\":{\"<unk>\":0,\"hello\":1,\"world\":2}}}"
+    let v = match try parse_hf_tokenizer_json(sample) {
+        .Ok(x) => x
+        .Err(_) => { assert false; return }
+    }
+    assert v.size == 3u64
+}
