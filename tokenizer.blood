@@ -14,8 +14,14 @@ pub struct Bigram {
     pub size: u64
 }
 
+pub const EMPTY_SLOT: u32 = 0xFFFFFFFFu32
+
+// Zero-copy open-addressing FNV-1a hash table over mmap'd GGUF bytes (0 per-token Vec allocations)
 pub struct Tokenizer {
-    pub vocab: Map<Vec<u8>, u32>
+    pub tok_offs: Vec<u64>
+    pub tok_lens: Vec<u32>
+    pub hash_table: Vec<u32>
+    pub hash_mask: u64
     pub scores: Vec<f32>
     pub byte_tokens: [u32; 256]
     pub bos_id: u32
@@ -26,6 +32,7 @@ pub struct Tokenizer {
     pub add_space_prefix: bool
 }
 
+@overflow(wrap)
 @inline
 fn read_u32_le(data: [u8], pos: u64) -> u32 {
     let b0: u32 = data[pos].to_u32()
@@ -35,11 +42,38 @@ fn read_u32_le(data: [u8], pos: u64) -> u32 {
     b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
 }
 
+@overflow(wrap)
 @inline
 fn read_u64_le(data: [u8], pos: u64) -> u64 {
     let lo: u64 = read_u32_le(data, pos).to_u64()
     let hi: u64 = read_u32_le(data, pos + 4u64).to_u64()
     lo | (hi << 32u64)
+}
+
+@overflow(wrap)
+@inline
+fn fnv1a_slice(s: [u8]) -> u64 {
+    let h: u64 = 14695981039346656037u64
+    let i: u64 = 0u64
+    let n: u64 = s.len()
+    while i < n {
+        h = (h ^ s[i].to_u64()) * 1099511628211u64
+        i = i + 1u64
+    }
+    h
+}
+
+@overflow(wrap)
+@inline
+fn slice_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0u64
+    let n: u64 = a.len()
+    while i < n {
+        if a[i] != b[i] { return false }
+        i = i + 1u64
+    }
+    true
 }
 
 fn parse_hex_nibble(b: u8) -> i32 {
@@ -49,10 +83,24 @@ fn parse_hex_nibble(b: u8) -> i32 {
     -1i32
 }
 
+@overflow(wrap)
 pub fn load_from_gguf(data: [u8], idx: ztb_inferer.gguf.GgufIndex) -> Tokenizer {
     let n: u64 = idx.tok_meta.vocab_size
-    let vocab: Map<Vec<u8>, u32> = Map.with_capacity<Vec<u8>, u32>(n)
+    let cap: u64 = 1u64
+    while cap < n * 2u64 {
+        cap = cap * 2u64
+    }
+    let mask: u64 = cap - 1u64
+
+    let tok_offs: Vec<u64> = Vec.with_capacity<u64>(n)
+    let tok_lens: Vec<u32> = Vec.with_capacity<u32>(n)
     let scores: Vec<f32> = Vec.with_capacity<f32>(n)
+    let hash_table: Vec<u32> = Vec.with_capacity<u32>(cap)
+    let hi_idx: u64 = 0u64
+    while hi_idx < cap {
+        hash_table.push(EMPTY_SLOT)
+        hi_idx = hi_idx + 1u64
+    }
     let byte_tokens: [u32; 256] = [idx.config.unk_id; 256]
 
     let pos: u64 = idx.tok_meta.tokens_blob_off
@@ -61,6 +109,9 @@ pub fn load_from_gguf(data: [u8], idx: ztb_inferer.gguf.GgufIndex) -> Tokenizer 
         let slen: u64 = read_u64_le(data, pos)
         let sstart: u64 = pos + 8u64
         pos = sstart + slen
+
+        tok_offs.push(sstart)
+        tok_lens.push(slen.to_u32())
 
         let score: f32 = if idx.tok_meta.has_scores {
             std.f32.from_bits(read_u32_le(data, idx.tok_meta.scores_off + i * 4u64))
@@ -87,24 +138,29 @@ pub fn load_from_gguf(data: [u8], idx: ztb_inferer.gguf.GgufIndex) -> Tokenizer 
             }
         } else if ttype == 1i32 && slen > 0u64 {
             let slice = data[sstart..sstart + slen]
-            match try vocab.index_of_slice(slice) {
-                .Ok(_) => {}
-                .Err(_) => {
-                    let key: Vec<u8> = Vec.with_capacity<u8>(slen)
-                    let k: u64 = 0u64
-                    while k < slen {
-                        key.push(slice[k])
-                        k = k + 1u64
-                    }
-                    vocab.insert(move key, i.to_u32())
+            let slot: u64 = fnv1a_slice(slice) & mask
+            while true {
+                let cur: u32 = hash_table[slot]
+                if cur == EMPTY_SLOT {
+                    hash_table[slot] = i.to_u32()
+                    break
                 }
+                let co: u64 = tok_offs[cur.to_u64()]
+                let cl: u64 = tok_lens[cur.to_u64()].to_u64()
+                if cl == slen && slice_eq(data[co..co + cl], slice) {
+                    break
+                }
+                slot = (slot + 1u64) & mask
             }
         }
         i = i + 1u64
     }
 
     Tokenizer {
-        vocab: vocab,
+        tok_offs: tok_offs,
+        tok_lens: tok_lens,
+        hash_table: hash_table,
+        hash_mask: mask,
         scores: scores,
         byte_tokens: byte_tokens,
         bos_id: idx.config.bos_id,
@@ -114,6 +170,24 @@ pub fn load_from_gguf(data: [u8], idx: ztb_inferer.gguf.GgufIndex) -> Tokenizer 
         add_eos: idx.config.add_eos,
         add_space_prefix: idx.config.add_space_prefix,
     }
+}
+
+@overflow(wrap)
+@inline
+fn lookup_vocab(tok: Tokenizer, data: [u8], needle: [u8]) -> u32 {
+    let slot: u64 = fnv1a_slice(needle) & tok.hash_mask
+    let nlen: u64 = needle.len()
+    while true {
+        let cur: u32 = tok.hash_table[slot]
+        if cur == EMPTY_SLOT { return EMPTY_SLOT }
+        let co: u64 = tok.tok_offs[cur.to_u64()]
+        let cl: u64 = tok.tok_lens[cur.to_u64()].to_u64()
+        if cl == nlen && slice_eq(data[co..co + cl], needle) {
+            return cur
+        }
+        slot = (slot + 1u64) & tok.hash_mask
+    }
+    EMPTY_SLOT
 }
 
 fn utf8_char_len(b: u8) -> u64 {
@@ -172,23 +246,20 @@ fn heap_pop(mut heap: Vec<Bigram>) -> Bigram {
     top
 }
 
-fn try_add_bigram(tok: Tokenizer, norm: [u8], syms: Vec<Symbol>, left: u64, right: u64, mut heap: Vec<Bigram>) {
+fn try_add_bigram(tok: Tokenizer, data: [u8], norm: [u8], syms: Vec<Symbol>, left: u64, right: u64, mut heap: Vec<Bigram>) {
     let s1 = syms[left]
     let s2 = syms[right]
     if s1.len == 0u64 || s2.len == 0u64 { return }
     let combined_len: u64 = s1.len + s2.len
     let slice = norm[s1.start..s1.start + combined_len]
-    match try tok.vocab.index_of_slice(slice) {
-        .Ok(vidx) => {
-            let tid: u32 = tok.vocab.values_view()[vidx]
-            let sc: f32 = tok.scores[tid.to_u64()]
-            heap_push(mut heap, move Bigram { left: left, right: right, score: sc, size: combined_len })
-        }
-        .Err(_) => {}
+    let tid: u32 = lookup_vocab(tok, data, slice)
+    if tid != EMPTY_SLOT {
+        let sc: f32 = tok.scores[tid.to_u64()]
+        heap_push(mut heap, move Bigram { left: left, right: right, score: sc, size: combined_len })
     }
 }
 
-pub fn encode(tok: Tokenizer, text: str) -> Vec<u32> {
+pub fn encode(tok: Tokenizer, data: [u8], text: str) -> Vec<u32> {
     let out: Vec<u32> = Vec.with_capacity<u32>(text.len() + 2u64)
     if tok.add_bos { out.push(tok.bos_id) }
 
@@ -233,7 +304,7 @@ pub fn encode(tok: Tokenizer, text: str) -> Vec<u32> {
     let heap: Vec<Bigram> = Vec.with_capacity<Bigram>(syms.len() * 2u64)
     let j: u64 = 0u64
     while j + 1u64 < syms.len() {
-        try_add_bigram(tok, norm.view_of(), syms, j, j + 1u64, mut heap)
+        try_add_bigram(tok, data, norm.view_of(), syms, j, j + 1u64, mut heap)
         j = j + 1u64
     }
 
@@ -252,10 +323,10 @@ pub fn encode(tok: Tokenizer, text: str) -> Vec<u32> {
         syms[bg.right].len = 0u64
 
         if s1.prev >= 0i64 {
-            try_add_bigram(tok, norm.view_of(), syms, s1.prev.to_u64(), bg.left, mut heap)
+            try_add_bigram(tok, data, norm.view_of(), syms, s1.prev.to_u64(), bg.left, mut heap)
         }
         if s2.next >= 0i64 {
-            try_add_bigram(tok, norm.view_of(), syms, bg.left, s2.next.to_u64(), mut heap)
+            try_add_bigram(tok, data, norm.view_of(), syms, bg.left, s2.next.to_u64(), mut heap)
         }
     }
 
@@ -264,14 +335,14 @@ pub fn encode(tok: Tokenizer, text: str) -> Vec<u32> {
         let s = syms[cur.to_u64()]
         if s.len > 0u64 {
             let slice = norm.view_of()[s.start..s.start + s.len]
-            match try tok.vocab.index_of_slice(slice) {
-                .Ok(vidx) => out.push(tok.vocab.values_view()[vidx])
-                .Err(_) => {
-                    let b: u64 = 0u64
-                    while b < s.len {
-                        out.push(tok.byte_tokens[slice[b].to_u64()])
-                        b = b + 1u64
-                    }
+            let tid: u32 = lookup_vocab(tok, data, slice)
+            if tid != EMPTY_SLOT {
+                out.push(tid)
+            } else {
+                let b: u64 = 0u64
+                while b < s.len {
+                    out.push(tok.byte_tokens[slice[b].to_u64()])
+                    b = b + 1u64
                 }
             }
         }
@@ -296,7 +367,7 @@ test "tokenizer encodes real text with embeddinggemma_300m_q8_0.gguf" {
             .Err(_) => { let _ = try map.close(); assert false; return }
         }
         let tok = load_from_gguf(map.view_of(), idx)
-        let ids = encode(tok, "hello world")
+        let ids = encode(tok, map.view_of(), "hello world")
         assert ids.len() >= 4u64
         assert ids[0u64] == tok.bos_id
         assert ids[ids.len() - 1u64] == tok.eos_id

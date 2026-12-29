@@ -91,16 +91,8 @@ pub struct GgufIndex {
 }
 
 @inline
-fn read_u8(data: [u8], mut pos: u64) -> u8 fails { GgufError } {
-    if pos + 1u64 > data.len() { fail GgufError.UnexpectedEof }
-    let v = data[pos]
-    pos = pos + 1u64
-    v
-}
-
-@inline
 fn read_u32_le(data: [u8], pos: u64) -> u32 fails { GgufError } {
-    if pos + 4u64 > data.len() { fail GgufError.UnexpectedEof }
+    if pos > data.len() || data.len() - pos < 4u64 { fail GgufError.UnexpectedEof }
     let b0: u32 = data[pos].to_u32()
     let b1: u32 = data[pos + 1u64].to_u32()
     let b2: u32 = data[pos + 2u64].to_u32()
@@ -125,7 +117,7 @@ fn read_f32_le(data: [u8], pos: u64) -> f32 fails { GgufError } {
 fn read_str_at(data: [u8], pos: u64) -> (str, u64) fails { GgufError } {
     let slen: u64 = read_u64_le(data, pos)?
     let start: u64 = pos + 8u64
-    if start + slen > data.len() { fail GgufError.UnexpectedEof }
+    if slen > data.len() - start { fail GgufError.UnexpectedEof }
     let s = match try std.bytes.to_str(data[start..start + slen]) {
         .Ok(txt) => txt
         .Err(_) => fail GgufError.InvalidString
@@ -241,21 +233,35 @@ pub fn parse_gguf(data: [u8]) -> GgufIndex fails { GgufError } {
         } else if key == "tokenizer.ggml.padding_token_id" && vtype == 4u32 {
             cfg.pad_id = read_u32_le(data, vpos)?
         } else if key == "tokenizer.ggml.add_bos_token" && vtype == 7u32 {
+            if vpos >= data.len() { fail GgufError.UnexpectedEof }
             cfg.add_bos = data[vpos] != 0u8
         } else if key == "tokenizer.ggml.add_eos_token" && vtype == 7u32 {
+            if vpos >= data.len() { fail GgufError.UnexpectedEof }
             cfg.add_eos = data[vpos] != 0u8
         } else if key == "tokenizer.ggml.add_space_prefix" && vtype == 7u32 {
+            if vpos >= data.len() { fail GgufError.UnexpectedEof }
             cfg.add_space_prefix = data[vpos] != 0u8
         } else if key == "tokenizer.ggml.tokens" && vtype == 9u32 {
+            let et: u32 = read_u32_le(data, vpos)?
             let alen: u64 = read_u64_le(data, vpos + 4u64)?
-            tok.vocab_size = alen
-            tok.tokens_blob_off = vpos + 12u64
+            if et == 8u32 {
+                tok.vocab_size = alen
+                tok.tokens_blob_off = vpos + 12u64
+            }
         } else if key == "tokenizer.ggml.scores" && vtype == 9u32 {
-            tok.scores_off = vpos + 12u64
-            tok.has_scores = true
+            let et: u32 = read_u32_le(data, vpos)?
+            let alen: u64 = read_u64_le(data, vpos + 4u64)?
+            if et == 6u32 && alen > 0u64 {
+                tok.scores_off = vpos + 12u64
+                tok.has_scores = true
+            }
         } else if key == "tokenizer.ggml.token_type" && vtype == 9u32 {
-            tok.token_types_off = vpos + 12u64
-            tok.has_token_types = true
+            let et: u32 = read_u32_le(data, vpos)?
+            let alen: u64 = read_u64_le(data, vpos + 4u64)?
+            if et == 5u32 && alen > 0u64 {
+                tok.token_types_off = vpos + 12u64
+                tok.has_token_types = true
+            }
         }
 
         pos = skip_value(data, vpos, vtype)?
@@ -300,6 +306,15 @@ pub fn parse_gguf(data: [u8]) -> GgufIndex fails { GgufError } {
     let data_start: u64 = if rem == 0u64 { pos } else { pos + (alignment - rem) }
     if data_start > data.len() { fail GgufError.UnexpectedEof }
 
+    let vi: u64 = 0u64
+    while vi < tensors.len() {
+        let t = tensors[vi]
+        if t.offset > data.len() - data_start || t.byte_len > (data.len() - data_start) - t.offset {
+            fail GgufError.UnexpectedEof
+        }
+        vi = vi + 1u64
+    }
+
     GgufIndex {
         config: cfg,
         tok_meta: tok,
@@ -317,6 +332,19 @@ pub fn find_tensor(idx: GgufIndex, name: str) -> TensorInfo fails { GgufError } 
         i = i + 1u64
     }
     fail GgufError.MissingTensor(name.clone())
+}
+
+test "gguf rejects bad magic and truncated header" {
+    let bad: [u8; 24] = [0u8; 24]
+    match try parse_gguf(bad) {
+        .Err(GgufError.BadMagic) => {}
+        _ => assert false
+    }
+    let short: [u8; 4] = [0x47u8, 0x47u8, 0x55u8, 0x46u8]
+    match try parse_gguf(short) {
+        .Err(GgufError.UnexpectedEof) => {}
+        _ => assert false
+    }
 }
 
 test "parse real embeddinggemma_300m_q8_0.gguf via mmap_ro" {

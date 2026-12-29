@@ -135,7 +135,7 @@ pub fn load_model(data: [u8], idx: ztb_inferer.gguf.GgufIndex) -> EmbeddingGemma
         l = l + 1u64
     }
 
-    let max_seq: u64 = 512u64
+    let max_seq: u64 = if cfg.context_length > 2048u64 { 2048u64 } else { cfg.context_length }
     let (cos_swa, sin_swa) = precompute_rope(max_seq, cfg.head_dim, cfg.rope_freq_base_swa)
     let (cos_full, sin_full) = precompute_rope(max_seq, cfg.head_dim, cfg.rope_freq_base)
 
@@ -227,8 +227,12 @@ fn zeros_u8(n: u64) -> Vec<u8> {
 
 pub fn embed_tokens(model: EmbeddingGemma, data: [u8], tokens: [u32]) -> Vec<f32> {
     let cfg = model.config
-    let seq_len: u64 = tokens.len()
     let d: u64 = cfg.n_embd
+    if tokens.len() == 0u64 {
+        return zeros_f32(d)
+    }
+    let max_seq: u64 = if cfg.context_length > 2048u64 { 2048u64 } else { cfg.context_length }
+    let seq_len: u64 = if tokens.len() > max_seq { max_seq } else { tokens.len() }
     let n_ff: u64 = cfg.n_ff
     let n_heads: u64 = cfg.n_heads
     let n_kv: u64 = cfg.n_kv_heads
@@ -243,9 +247,13 @@ pub fn embed_tokens(model: EmbeddingGemma, data: [u8], tokens: [u32]) -> Vec<f32
 
     let x = zeros_f32(seq_len * d)
     let te_slice = data[model.token_embd_off..model.token_embd_off + model.token_embd_len]
+    let row_bytes_embd: u64 = (d / 32u64) * 34u64
+    let n_vocab: u64 = model.token_embd_len / row_bytes_embd
     let t: u64 = 0u64
     while t < seq_len {
-        dequant_row_q8_0(te_slice, tokens[t].to_u64(), d, embd_scale, mut x.slice_mut(t * d, (t + 1u64) * d))
+        let tid: u64 = tokens[t].to_u64()
+        let safe_tid: u64 = if tid < n_vocab { tid } else { cfg.unk_id.to_u64() }
+        dequant_row_q8_0(te_slice, safe_tid, d, embd_scale, mut x.slice_mut(t * d, (t + 1u64) * d))
         t = t + 1u64
     }
 
@@ -261,6 +269,7 @@ pub fn embed_tokens(model: EmbeddingGemma, data: [u8], tokens: [u32]) -> Vec<f32
     let tmp_norm = zeros_f32(d)
     let gate_buf = zeros_f32(n_ff)
     let up_buf = zeros_f32(n_ff)
+    let head_tmp = zeros_f32(head_dim)
 
     let l: u64 = 0u64
     while l < cfg.block_count {
@@ -290,21 +299,19 @@ pub fn embed_tokens(model: EmbeddingGemma, data: [u8], tokens: [u32]) -> Vec<f32
             let h: u64 = 0u64
             while h < n_heads {
                 let qh_off: u64 = t * q_dim + h * head_dim
-                let qh_tmp = zeros_f32(head_dim)
-                ztb_inferer.kernels.rms_norm(q_all.view_of()[qh_off..qh_off + head_dim], layer.attn_q_norm.view_of(), mut qh_tmp, eps)
-                rope_neox_in_place(mut qh_tmp, c_row, s_row)
+                ztb_inferer.kernels.rms_norm(q_all.view_of()[qh_off..qh_off + head_dim], layer.attn_q_norm.view_of(), mut head_tmp, eps)
+                rope_neox_in_place(mut head_tmp, c_row, s_row)
                 let k_idx: u64 = 0u64
-                while k_idx < head_dim { q_all[qh_off + k_idx] = qh_tmp[k_idx]; k_idx = k_idx + 1u64 }
+                while k_idx < head_dim { q_all[qh_off + k_idx] = head_tmp[k_idx]; k_idx = k_idx + 1u64 }
                 h = h + 1u64
             }
             let hk: u64 = 0u64
             while hk < n_kv {
                 let kh_off: u64 = t * kv_dim + hk * head_dim
-                let kh_tmp = zeros_f32(head_dim)
-                ztb_inferer.kernels.rms_norm(k_all.view_of()[kh_off..kh_off + head_dim], layer.attn_k_norm.view_of(), mut kh_tmp, eps)
-                rope_neox_in_place(mut kh_tmp, c_row, s_row)
+                ztb_inferer.kernels.rms_norm(k_all.view_of()[kh_off..kh_off + head_dim], layer.attn_k_norm.view_of(), mut head_tmp, eps)
+                rope_neox_in_place(mut head_tmp, c_row, s_row)
                 let k_idx: u64 = 0u64
-                while k_idx < head_dim { k_all[kh_off + k_idx] = kh_tmp[k_idx]; k_idx = k_idx + 1u64 }
+                while k_idx < head_dim { k_all[kh_off + k_idx] = head_tmp[k_idx]; k_idx = k_idx + 1u64 }
                 hk = hk + 1u64
             }
             t = t + 1u64
@@ -407,7 +414,7 @@ pub fn embed_tokens(model: EmbeddingGemma, data: [u8], tokens: [u32]) -> Vec<f32
 }
 
 pub fn embed_text(model: EmbeddingGemma, data: [u8], text: str) -> Vec<f32> {
-    let tokens = ztb_inferer.tokenizer.encode(model.tok, text)
+    let tokens = ztb_inferer.tokenizer.encode(model.tok, data, text)
     embed_tokens(model, data, tokens.view_of())
 }
 
@@ -430,9 +437,15 @@ test "embeddinggemma end-to-end forward on real 333MB GGUF" {
         }
         let v1 = embed_text(model, map.view_of(), "hello world")
         let v2 = embed_text(model, map.view_of(), "hello world")
+        let v3 = embed_text(model, map.view_of(), "quantum mechanics and astrophysics")
+        let v_empty = embed_tokens(model, map.view_of(), [])
         assert v1.len() == 768u64
+        assert v_empty.len() == 768u64
+        assert v_empty[0u64] == 0.0f32
         let cos_self = ztb_inferer.kernels.dot_f32(v1.view_of(), v2.view_of())
+        let cos_diff = ztb_inferer.kernels.dot_f32(v1.view_of(), v3.view_of())
         assert (cos_self - 1.0f32).abs() <= 1.0e-4f32
+        assert cos_diff < 0.85f32
         let _ = try map.close()
     }
 }

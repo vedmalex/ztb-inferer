@@ -2,6 +2,21 @@
 
 Журнал волн разработки, baseline-замеров, коммитов и вердиктов DA/LV (Rule 4).
 
+## 2026-12-29 — Wave 2.1: Perf Optimization (7.2×) & DA_VERIFY Fixes
+
+- **Branch:** `main`
+- **Оптимизации:**
+  - `tokenizer.blood`: zero-copy open-addressing FNV-1a хэш-таблица поверх `mmap`-буфера (0 per-token `Vec<u8>` аллокаций вместо 262K).
+  - `embeddinggemma.blood`: вынос `head_tmp` из внутренних циклов по слоям/токенам/головам.
+- **Замер скорости (1 поток, Apple M1, `embeddinggemma_300m_q8_0.gguf`, 333 MB, 3 interleaved runs):**
+  - Blood `ztb_embed` (warm Run 2): **`load_ms = 62`**, **`embed_ms = 92`**, total **`0.169 s`** (`user = 0.09 s`) — **ускорение 7.2×** против Wave 2 (`1.223 s`).
+  - Референс `z-infer` (`--threads 1`): total **`0.137 s`** (`user = 0.06 s`).
+  - Parity: **`cos = 0.999795`**, `max_abs_err = 0.003561`.
+- **DA_VERIFY (`Gemini Helium (High)`):** исправлены `HIGH` замечания — `max_seq = min(context_length, 2048)` вместо хардкода `512`, защита от `seq_len == 0` / `tid >= n_vocab`, валидация границ тензоров и bool/array KV в `gguf.blood`, удалён мёртвый `read_u8` и устаревший бинарник `./ztb_inferer`, добавлены негативные и не-константные тесты (`cos_diff < 0.85`). Оставшиеся follow-up (CLI-парсер аргументов, многопоточный `matvec_q8_0`) зафиксированы в `RISK_REGISTER.md` (`R-004`).
+- **Quality Gates:** `blood check` PASS (`3.05 s`), `blood test --release` **10/10 PASS** (`6.45 s`).
+
+---
+
 ## 2026-12-29 — Wave 2: End-to-End EmbeddingGemma 300M (`embeddinggemma_300m_q8_0.gguf`)
 
 - **Branch:** `main`
