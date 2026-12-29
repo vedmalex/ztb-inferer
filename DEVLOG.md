@@ -2,6 +2,25 @@
 
 Журнал волн разработки, baseline-замеров, коммитов и вердиктов DA/LV (Rule 4).
 
+## 2026-12-29 — Wave 2: End-to-End EmbeddingGemma 300M (`embeddinggemma_300m_q8_0.gguf`)
+
+- **Branch:** `main`
+- **План:** `docs/WAVE2_PLAN.md`
+- **Реализовано:**
+  - `gguf.blood`: zero-copy GGUF v3 парсер поверх `std.ReadMap` (`mmap_ro_os`), KV-метаданные (`gemma-embedding.*`, `tokenizer.ggml.*`), таблица тензоров (`f32`/`q8_0`).
+  - `tokenizer.blood`: SentencePiece BPE (`encode`) с нормализацией `' ' → '▁'`, max-heap bigram merge и byte fallback `<0xXX>`.
+  - `embeddinggemma.blood`: полный 24-слойный Bidirectional Gemma-3 encoder (dequant `Q8_0` × `sqrt(768)`, RoPE `swa=10k`/`full=1M`, pre/post RMSNorm, Q/K per-head RMSNorm + NEOX RoPE, bidirectional GQA 3Q:1KV с SWA 512, GeGLU `gelu_tanh`, final RMSNorm + mean pooling, `dense_2` `768→3072`, `dense_3` `3072→768`, L2 norm `768d`/`256d`).
+  - `main.blood`: CLI-режим вывода 256d Matryoshka JSON-вектора + `load_ms`/`embed_ms`.
+- **Quality Gates & Parity vs `z-infer embed` (реальный `embeddinggemma_300m_q8_0.gguf`, 333 MB, `"hello world"`):**
+  - `blood check`: PASS (`2.49s`)
+  - `blood test --release -k embeddinggemma`: **3/3 PASS** (`6.05s`)
+  - `BLOOD_CPU=native blood build --opt 3 --lto thin`: PASS (`12.26s`)
+  - **End-to-End Parity vs `z-infer`:** `len=256`, **`cos = 0.999795`**, `max_abs_err = 0.003561`!
+  - **Latency (1 thread, Apple M1):** Blood `user=0.12s` (`load_ms=164`, `embed_ms=515`, wall `1.22s`) vs Zig `user=0.07s` (wall `0.174s`). Точка оптимизации для Wave 2.1: zero-copy FNV-1a vocab table (убрать аллокации 262K `Vec<u8>` при загрузке токенизатора) и `std.tasks.par_for_chunks_mut` для многопоточного `matvec_q8_0`.
+- **Cleanup:** `$TMPDIR/ztb_inferer_target` очищен (Rule 7).
+
+---
+
 ## 2026-12-29 — Wave 1: Core Kernels & Blood vs Zig Benchmarks
 
 - **Branch:** `main`

@@ -1,0 +1,349 @@
+namespace ztb_inferer.gguf
+
+pub const GGUF_TYPE_F32: u32 = 0u32
+pub const GGUF_TYPE_Q8_0: u32 = 8u32
+
+pub enum GgufError {
+    BadMagic
+    UnsupportedVersion(u32)
+    UnexpectedEof
+    InvalidAlignment(u64)
+    InvalidString
+    MissingTensor(str)
+    Io(std.sys.IoError)
+}
+
+pub struct TensorInfo {
+    pub name: str
+    pub n_dims: u32
+    pub dims: [u64; 4]
+    pub dtype: u32
+    pub offset: u64
+    pub byte_len: u64
+}
+
+pub struct ModelConfig {
+    pub block_count: u64
+    pub context_length: u64
+    pub n_embd: u64
+    pub n_ff: u64
+    pub n_heads: u64
+    pub n_kv_heads: u64
+    pub head_dim: u64
+    pub swa_window: u64
+    pub rms_eps: f32
+    pub rope_freq_base: f32
+    pub rope_freq_base_swa: f32
+    pub dense_2_in: u64
+    pub dense_2_out: u64
+    pub dense_3_in: u64
+    pub dense_3_out: u64
+    pub bos_id: u32
+    pub eos_id: u32
+    pub unk_id: u32
+    pub pad_id: u32
+    pub add_bos: bool
+    pub add_eos: bool
+    pub add_space_prefix: bool
+}
+
+pub fn default_config() -> ModelConfig {
+    ModelConfig {
+        block_count: 24u64,
+        context_length: 2048u64,
+        n_embd: 768u64,
+        n_ff: 1152u64,
+        n_heads: 3u64,
+        n_kv_heads: 1u64,
+        head_dim: 256u64,
+        swa_window: 512u64,
+        rms_eps: 1.0e-6f32,
+        rope_freq_base: 1000000.0f32,
+        rope_freq_base_swa: 10000.0f32,
+        dense_2_in: 768u64,
+        dense_2_out: 3072u64,
+        dense_3_in: 3072u64,
+        dense_3_out: 768u64,
+        bos_id: 2u32,
+        eos_id: 1u32,
+        unk_id: 3u32,
+        pad_id: 0u32,
+        add_bos: true,
+        add_eos: true,
+        add_space_prefix: false,
+    }
+}
+
+pub struct TokenizerMeta {
+    pub vocab_size: u64
+    pub tokens_blob_off: u64
+    pub scores_off: u64
+    pub token_types_off: u64
+    pub has_scores: bool
+    pub has_token_types: bool
+}
+
+pub struct GgufIndex {
+    pub config: ModelConfig
+    pub tok_meta: TokenizerMeta
+    pub data_start: u64
+    pub tensors: Vec<TensorInfo>
+}
+
+@inline
+fn read_u8(data: [u8], mut pos: u64) -> u8 fails { GgufError } {
+    if pos + 1u64 > data.len() { fail GgufError.UnexpectedEof }
+    let v = data[pos]
+    pos = pos + 1u64
+    v
+}
+
+@inline
+fn read_u32_le(data: [u8], pos: u64) -> u32 fails { GgufError } {
+    if pos + 4u64 > data.len() { fail GgufError.UnexpectedEof }
+    let b0: u32 = data[pos].to_u32()
+    let b1: u32 = data[pos + 1u64].to_u32()
+    let b2: u32 = data[pos + 2u64].to_u32()
+    let b3: u32 = data[pos + 3u64].to_u32()
+    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
+}
+
+@inline
+fn read_u64_le(data: [u8], pos: u64) -> u64 fails { GgufError } {
+    if pos + 8u64 > data.len() { fail GgufError.UnexpectedEof }
+    let lo: u64 = read_u32_le(data, pos)?.to_u64()
+    let hi: u64 = read_u32_le(data, pos + 4u64)?.to_u64()
+    lo | (hi << 32u64)
+}
+
+@inline
+fn read_f32_le(data: [u8], pos: u64) -> f32 fails { GgufError } {
+    let bits: u32 = read_u32_le(data, pos)?
+    std.f32.from_bits(bits)
+}
+
+fn read_str_at(data: [u8], pos: u64) -> (str, u64) fails { GgufError } {
+    let slen: u64 = read_u64_le(data, pos)?
+    let start: u64 = pos + 8u64
+    if start + slen > data.len() { fail GgufError.UnexpectedEof }
+    let s = match try std.bytes.to_str(data[start..start + slen]) {
+        .Ok(txt) => txt
+        .Err(_) => fail GgufError.InvalidString
+    }
+    (s, start + slen)
+}
+
+fn scalar_size(vtype: u32) -> u64 {
+    if vtype == 0u32 || vtype == 1u32 || vtype == 7u32 { return 1u64 }
+    if vtype == 2u32 || vtype == 3u32 { return 2u64 }
+    if vtype == 4u32 || vtype == 5u32 || vtype == 6u32 { return 4u64 }
+    if vtype == 10u32 || vtype == 11u32 || vtype == 12u32 { return 8u64 }
+    0u64
+}
+
+fn skip_value(data: [u8], pos: u64, vtype: u32) -> u64 fails { GgufError } {
+    let sz: u64 = scalar_size(vtype)
+    if sz > 0u64 {
+        if pos + sz > data.len() { fail GgufError.UnexpectedEof }
+        return pos + sz
+    }
+    if vtype == 8u32 {
+        let slen: u64 = read_u64_le(data, pos)?
+        let end: u64 = pos + 8u64 + slen
+        if end > data.len() { fail GgufError.UnexpectedEof }
+        return end
+    }
+    if vtype == 9u32 {
+        let et: u32 = read_u32_le(data, pos)?
+        let alen: u64 = read_u64_le(data, pos + 4u64)?
+        let cur: u64 = pos + 12u64
+        let esz: u64 = scalar_size(et)
+        if esz > 0u64 {
+            let end: u64 = cur + alen * esz
+            if end > data.len() { fail GgufError.UnexpectedEof }
+            return end
+        }
+        let i: u64 = 0u64
+        while i < alen {
+            cur = skip_value(data, cur, et)?
+            i = i + 1u64
+        }
+        return cur
+    }
+    fail GgufError.UnexpectedEof
+}
+
+fn tensor_byte_len(dtype: u32, ne: u64) -> u64 {
+    if dtype == GGUF_TYPE_F32 { return ne * 4u64 }
+    if dtype == GGUF_TYPE_Q8_0 { return (ne / 32u64) * 34u64 }
+    0u64
+}
+
+pub fn parse_gguf(data: [u8]) -> GgufIndex fails { GgufError } {
+    if data.len() < 24u64 { fail GgufError.UnexpectedEof }
+    if data[0u64] != 0x47u8 || data[1u64] != 0x47u8 || data[2u64] != 0x55u8 || data[3u64] != 0x46u8 {
+        fail GgufError.BadMagic
+    }
+    let version: u32 = read_u32_le(data, 4u64)?
+    if version != 3u32 { fail GgufError.UnsupportedVersion(version) }
+    let n_tensors: u64 = read_u64_le(data, 8u64)?
+    let n_kv: u64 = read_u64_le(data, 16u64)?
+
+    let cfg: ModelConfig = default_config()
+    let tok: TokenizerMeta = TokenizerMeta {
+        vocab_size: 0u64,
+        tokens_blob_off: 0u64,
+        scores_off: 0u64,
+        token_types_off: 0u64,
+        has_scores: false,
+        has_token_types: false,
+    }
+    let alignment: u64 = 32u64
+    let pos: u64 = 24u64
+
+    let kv_i: u64 = 0u64
+    while kv_i < n_kv {
+        let (key, p1) = read_str_at(data, pos)?
+        let vtype: u32 = read_u32_le(data, p1)?
+        let vpos: u64 = p1 + 4u64
+
+        if key == "general.alignment" {
+            if vtype == 4u32 { alignment = read_u32_le(data, vpos)?.to_u64() }
+            else if vtype == 10u32 { alignment = read_u64_le(data, vpos)? }
+        } else if key == "gemma-embedding.block_count" && vtype == 4u32 {
+            cfg.block_count = read_u32_le(data, vpos)?.to_u64()
+        } else if key == "gemma-embedding.context_length" && vtype == 4u32 {
+            cfg.context_length = read_u32_le(data, vpos)?.to_u64()
+        } else if key == "gemma-embedding.embedding_length" && vtype == 4u32 {
+            cfg.n_embd = read_u32_le(data, vpos)?.to_u64()
+        } else if key == "gemma-embedding.feed_forward_length" && vtype == 4u32 {
+            cfg.n_ff = read_u32_le(data, vpos)?.to_u64()
+        } else if key == "gemma-embedding.attention.head_count" && vtype == 4u32 {
+            cfg.n_heads = read_u32_le(data, vpos)?.to_u64()
+        } else if key == "gemma-embedding.attention.head_count_kv" && vtype == 4u32 {
+            cfg.n_kv_heads = read_u32_le(data, vpos)?.to_u64()
+        } else if key == "gemma-embedding.attention.key_length" && vtype == 4u32 {
+            cfg.head_dim = read_u32_le(data, vpos)?.to_u64()
+        } else if key == "gemma-embedding.attention.sliding_window" && vtype == 4u32 {
+            cfg.swa_window = read_u32_le(data, vpos)?.to_u64()
+        } else if key == "gemma-embedding.attention.layer_norm_rms_epsilon" && vtype == 6u32 {
+            cfg.rms_eps = read_f32_le(data, vpos)?
+        } else if key == "gemma-embedding.rope.freq_base" && vtype == 6u32 {
+            cfg.rope_freq_base = read_f32_le(data, vpos)?
+        } else if key == "gemma-embedding.rope.freq_base_swa" && vtype == 6u32 {
+            cfg.rope_freq_base_swa = read_f32_le(data, vpos)?
+        } else if key == "tokenizer.ggml.bos_token_id" && vtype == 4u32 {
+            cfg.bos_id = read_u32_le(data, vpos)?
+        } else if key == "tokenizer.ggml.eos_token_id" && vtype == 4u32 {
+            cfg.eos_id = read_u32_le(data, vpos)?
+        } else if key == "tokenizer.ggml.unknown_token_id" && vtype == 4u32 {
+            cfg.unk_id = read_u32_le(data, vpos)?
+        } else if key == "tokenizer.ggml.padding_token_id" && vtype == 4u32 {
+            cfg.pad_id = read_u32_le(data, vpos)?
+        } else if key == "tokenizer.ggml.add_bos_token" && vtype == 7u32 {
+            cfg.add_bos = data[vpos] != 0u8
+        } else if key == "tokenizer.ggml.add_eos_token" && vtype == 7u32 {
+            cfg.add_eos = data[vpos] != 0u8
+        } else if key == "tokenizer.ggml.add_space_prefix" && vtype == 7u32 {
+            cfg.add_space_prefix = data[vpos] != 0u8
+        } else if key == "tokenizer.ggml.tokens" && vtype == 9u32 {
+            let alen: u64 = read_u64_le(data, vpos + 4u64)?
+            tok.vocab_size = alen
+            tok.tokens_blob_off = vpos + 12u64
+        } else if key == "tokenizer.ggml.scores" && vtype == 9u32 {
+            tok.scores_off = vpos + 12u64
+            tok.has_scores = true
+        } else if key == "tokenizer.ggml.token_type" && vtype == 9u32 {
+            tok.token_types_off = vpos + 12u64
+            tok.has_token_types = true
+        }
+
+        pos = skip_value(data, vpos, vtype)?
+        kv_i = kv_i + 1u64
+    }
+
+    if alignment == 0u64 || (alignment & (alignment - 1u64)) != 0u64 {
+        fail GgufError.InvalidAlignment(alignment)
+    }
+
+    let tensors: Vec<TensorInfo> = Vec.with_capacity<TensorInfo>(n_tensors)
+    let ti: u64 = 0u64
+    while ti < n_tensors {
+        let (tname, p1) = read_str_at(data, pos)?
+        let n_dims: u32 = read_u32_le(data, p1)?
+        let cur: u64 = p1 + 4u64
+        let dims: [u64; 4] = [1u64, 1u64, 1u64, 1u64]
+        let ne: u64 = 1u64
+        let d: u32 = 0u32
+        while d < n_dims {
+            let dim_v: u64 = read_u64_le(data, cur)?
+            if d < 4u32 { dims[d.to_u64()] = dim_v }
+            ne = ne * dim_v
+            cur = cur + 8u64
+            d = d + 1u32
+        }
+        let dtype: u32 = read_u32_le(data, cur)?
+        let toff: u64 = read_u64_le(data, cur + 4u64)?
+        pos = cur + 12u64
+        tensors.push(TensorInfo {
+            name: tname,
+            n_dims: n_dims,
+            dims: dims,
+            dtype: dtype,
+            offset: toff,
+            byte_len: tensor_byte_len(dtype, ne),
+        })
+        ti = ti + 1u64
+    }
+
+    let rem: u64 = pos % alignment
+    let data_start: u64 = if rem == 0u64 { pos } else { pos + (alignment - rem) }
+    if data_start > data.len() { fail GgufError.UnexpectedEof }
+
+    GgufIndex {
+        config: cfg,
+        tok_meta: tok,
+        data_start: data_start,
+        tensors: tensors,
+    }
+}
+
+pub fn find_tensor(idx: GgufIndex, name: str) -> TensorInfo fails { GgufError } {
+    let i: u64 = 0u64
+    while i < idx.tensors.len() {
+        if idx.tensors[i].name == name {
+            return idx.tensors[i].clone()
+        }
+        i = i + 1u64
+    }
+    fail GgufError.MissingTensor(name.clone())
+}
+
+test "parse real embeddinggemma_300m_q8_0.gguf via mmap_ro" {
+    provide { std.sys.Host } {
+        let map = match try ztb_inferer.weights.load_mmap_ro(
+            "/Users/vedmalex/work/z-infer/models/embeddinggemma_300m_q8_0.gguf",
+            1024u64,
+        ) {
+            .Ok(m) => m
+            .Err(_) => {
+                assert false
+                return
+            }
+        }
+        let idx = match try parse_gguf(map.view_of()) {
+            .Ok(v) => v
+            .Err(_) => {
+                let _ = try map.close()
+                assert false
+                return
+            }
+        }
+        assert idx.config.block_count == 24u64
+        assert idx.config.n_embd == 768u64
+        assert idx.config.n_ff == 1152u64
+        assert idx.tok_meta.vocab_size > 200000u64
+        assert idx.tensors.len() > 200u64
+        let _ = try map.close()
+    }
+}

@@ -1,0 +1,438 @@
+namespace ztb_inferer.embeddinggemma
+
+pub struct LayerOffsets {
+    pub attn_norm: Vec<f32>
+    pub attn_q_norm: Vec<f32>
+    pub attn_k_norm: Vec<f32>
+    pub post_attn_norm: Vec<f32>
+    pub ffn_norm: Vec<f32>
+    pub post_ffw_norm: Vec<f32>
+    pub attn_q_off: u64
+    pub attn_q_len: u64
+    pub attn_k_off: u64
+    pub attn_k_len: u64
+    pub attn_v_off: u64
+    pub attn_v_len: u64
+    pub attn_out_off: u64
+    pub attn_out_len: u64
+    pub ffn_gate_off: u64
+    pub ffn_gate_len: u64
+    pub ffn_up_off: u64
+    pub ffn_up_len: u64
+    pub ffn_down_off: u64
+    pub ffn_down_len: u64
+}
+
+pub struct EmbeddingGemma {
+    pub config: ztb_inferer.gguf.ModelConfig
+    pub tok: ztb_inferer.tokenizer.Tokenizer
+    pub token_embd_off: u64
+    pub token_embd_len: u64
+    pub output_norm: Vec<f32>
+    pub dense_2_off: u64
+    pub dense_2_len: u64
+    pub dense_3_off: u64
+    pub dense_3_len: u64
+    pub layers: Vec<LayerOffsets>
+    pub cos_swa: Vec<f32>
+    pub sin_swa: Vec<f32>
+    pub cos_full: Vec<f32>
+    pub sin_full: Vec<f32>
+}
+
+@inline
+fn read_f32_le(data: [u8], pos: u64) -> f32 {
+    let b0: u32 = data[pos].to_u32()
+    let b1: u32 = data[pos + 1u64].to_u32()
+    let b2: u32 = data[pos + 2u64].to_u32()
+    let b3: u32 = data[pos + 3u64].to_u32()
+    std.f32.from_bits(b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32))
+}
+
+fn load_f32_tensor(data: [u8], idx: ztb_inferer.gguf.GgufIndex, name: str) -> Vec<f32> fails { ztb_inferer.gguf.GgufError } {
+    let ti = ztb_inferer.gguf.find_tensor(idx, name)?
+    let n: u64 = ti.byte_len / 4u64
+    let base: u64 = idx.data_start + ti.offset
+    let v: Vec<f32> = Vec.with_capacity<f32>(n)
+    let i: u64 = 0u64
+    while i < n {
+        v.push(read_f32_le(data, base + i * 4u64))
+        i = i + 1u64
+    }
+    v
+}
+
+fn precompute_rope(max_seq: u64, head_dim: u64, freq_base: f32) -> (Vec<f32>, Vec<f32>) {
+    let half: u64 = head_dim / 2u64
+    let cos_tbl: Vec<f32> = Vec.with_capacity<f32>(max_seq * half)
+    let sin_tbl: Vec<f32> = Vec.with_capacity<f32>(max_seq * half)
+    let inv_freqs: Vec<f64> = Vec.with_capacity<f64>(half)
+    let i: u64 = 0u64
+    while i < half {
+        let exp_v: f64 = (2u64 * i).to_f64() / head_dim.to_f64()
+        inv_freqs.push(1.0f64 / freq_base.to_f64().pow(exp_v))
+        i = i + 1u64
+    }
+    let pos: u64 = 0u64
+    while pos < max_seq {
+        let p: f64 = pos.to_f64()
+        i = 0u64
+        while i < half {
+            let theta: f64 = p * inv_freqs[i]
+            let (s, c) = theta.sin_cos()
+            cos_tbl.push(c.to_f32())
+            sin_tbl.push(s.to_f32())
+            i = i + 1u64
+        }
+        pos = pos + 1u64
+    }
+    (cos_tbl, sin_tbl)
+}
+
+pub fn load_model(data: [u8], idx: ztb_inferer.gguf.GgufIndex) -> EmbeddingGemma fails { ztb_inferer.gguf.GgufError } {
+    let cfg = idx.config
+    let tok = ztb_inferer.tokenizer.load_from_gguf(data, idx)
+
+    let te = ztb_inferer.gguf.find_tensor(idx, "token_embd.weight")?
+    let output_norm = load_f32_tensor(data, idx, "output_norm.weight")?
+    let d2 = ztb_inferer.gguf.find_tensor(idx, "dense_2.weight")?
+    let d3 = ztb_inferer.gguf.find_tensor(idx, "dense_3.weight")?
+
+    let layers: Vec<LayerOffsets> = Vec.with_capacity<LayerOffsets>(cfg.block_count)
+    let l: u64 = 0u64
+    while l < cfg.block_count {
+        let pfx = "blk.$l."
+        let q_ti = ztb_inferer.gguf.find_tensor(idx, "${pfx}attn_q.weight")?
+        let k_ti = ztb_inferer.gguf.find_tensor(idx, "${pfx}attn_k.weight")?
+        let v_ti = ztb_inferer.gguf.find_tensor(idx, "${pfx}attn_v.weight")?
+        let o_ti = ztb_inferer.gguf.find_tensor(idx, "${pfx}attn_output.weight")?
+        let g_ti = ztb_inferer.gguf.find_tensor(idx, "${pfx}ffn_gate.weight")?
+        let u_ti = ztb_inferer.gguf.find_tensor(idx, "${pfx}ffn_up.weight")?
+        let dn_ti = ztb_inferer.gguf.find_tensor(idx, "${pfx}ffn_down.weight")?
+
+        layers.push(LayerOffsets {
+            attn_norm: load_f32_tensor(data, idx, "${pfx}attn_norm.weight")?,
+            attn_q_norm: load_f32_tensor(data, idx, "${pfx}attn_q_norm.weight")?,
+            attn_k_norm: load_f32_tensor(data, idx, "${pfx}attn_k_norm.weight")?,
+            post_attn_norm: load_f32_tensor(data, idx, "${pfx}post_attention_norm.weight")?,
+            ffn_norm: load_f32_tensor(data, idx, "${pfx}ffn_norm.weight")?,
+            post_ffw_norm: load_f32_tensor(data, idx, "${pfx}post_ffw_norm.weight")?,
+            attn_q_off: idx.data_start + q_ti.offset,
+            attn_q_len: q_ti.byte_len,
+            attn_k_off: idx.data_start + k_ti.offset,
+            attn_k_len: k_ti.byte_len,
+            attn_v_off: idx.data_start + v_ti.offset,
+            attn_v_len: v_ti.byte_len,
+            attn_out_off: idx.data_start + o_ti.offset,
+            attn_out_len: o_ti.byte_len,
+            ffn_gate_off: idx.data_start + g_ti.offset,
+            ffn_gate_len: g_ti.byte_len,
+            ffn_up_off: idx.data_start + u_ti.offset,
+            ffn_up_len: u_ti.byte_len,
+            ffn_down_off: idx.data_start + dn_ti.offset,
+            ffn_down_len: dn_ti.byte_len,
+        })
+        l = l + 1u64
+    }
+
+    let max_seq: u64 = 512u64
+    let (cos_swa, sin_swa) = precompute_rope(max_seq, cfg.head_dim, cfg.rope_freq_base_swa)
+    let (cos_full, sin_full) = precompute_rope(max_seq, cfg.head_dim, cfg.rope_freq_base)
+
+    EmbeddingGemma {
+        config: cfg,
+        tok: tok,
+        token_embd_off: idx.data_start + te.offset,
+        token_embd_len: te.byte_len,
+        output_norm: output_norm,
+        dense_2_off: idx.data_start + d2.offset,
+        dense_2_len: d2.byte_len,
+        dense_3_off: idx.data_start + d3.offset,
+        dense_3_len: d3.byte_len,
+        layers: layers,
+        cos_swa: cos_swa,
+        sin_swa: sin_swa,
+        cos_full: cos_full,
+        sin_full: sin_full,
+    }
+}
+
+@overflow(wrap)
+fn dequant_row_q8_0(w_bytes: [u8], row: u64, cols: u64, scale: f32, mut out: [f32]) {
+    let blocks_per_row: u64 = cols / 32u64
+    let row_off: u64 = row * blocks_per_row * 34u64
+    let b: u64 = 0u64
+    while b < blocks_per_row {
+        let off: u64 = row_off + b * 34u64
+        let lo: u16 = w_bytes[off].to_u16()
+        let hi: u16 = w_bytes[off + 1u64].to_u16()
+        let d: f32 = std.f16.from_bits(lo | (hi << 8u16)).to_f32() * scale
+        let j: u64 = 0u64
+        while j < 32u64 {
+            let q: i8 = w_bytes[off + 2u64 + j].to_i8()
+            out[b * 32u64 + j] = q.to_f32() * d
+            j = j + 1u64
+        }
+        b = b + 1u64
+    }
+}
+
+@overflow(wrap)
+fn rope_neox_in_place(mut v: [f32], cos_row: [f32], sin_row: [f32]) {
+    let half: u64 = v.len() / 2u64
+    let i: u64 = 0u64
+    while i < half {
+        let x0: f32 = v[i]
+        let x1: f32 = v[i + half]
+        let c: f32 = cos_row[i]
+        let s: f32 = sin_row[i]
+        v[i] = x0 * c - x1 * s
+        v[i + half] = x1 * c + x0 * s
+        i = i + 1u64
+    }
+}
+
+@overflow(wrap)
+@inline
+fn gelu_tanh(x: f32) -> f32 {
+    let c: f32 = 0.7978845608f32
+    let inner: f32 = c * (x + 0.044715f32 * x * x * x)
+    0.5f32 * x * (1.0f32 + inner.tanh())
+}
+
+fn l2_normalize(mut v: [f32]) {
+    let ss: f32 = ztb_inferer.kernels.dot_f32(v, v)
+    if ss <= 0.0f32 { return }
+    let inv: f32 = 1.0f32 / ss.sqrt()
+    let i: u64 = 0u64
+    while i < v.len() {
+        v[i] = v[i] * inv
+        i = i + 1u64
+    }
+}
+
+fn zeros_f32(n: u64) -> Vec<f32> {
+    let v: Vec<f32> = Vec.with_capacity<f32>(n)
+    let i: u64 = 0u64
+    while i < n { v.push(0.0f32); i = i + 1u64 }
+    v
+}
+
+fn zeros_u8(n: u64) -> Vec<u8> {
+    let v: Vec<u8> = Vec.with_capacity<u8>(n)
+    let i: u64 = 0u64
+    while i < n { v.push(0u8); i = i + 1u64 }
+    v
+}
+
+pub fn embed_tokens(model: EmbeddingGemma, data: [u8], tokens: [u32]) -> Vec<f32> {
+    let cfg = model.config
+    let seq_len: u64 = tokens.len()
+    let d: u64 = cfg.n_embd
+    let n_ff: u64 = cfg.n_ff
+    let n_heads: u64 = cfg.n_heads
+    let n_kv: u64 = cfg.n_kv_heads
+    let head_dim: u64 = cfg.head_dim
+    let half_hd: u64 = head_dim / 2u64
+    let kv_group: u64 = n_heads / n_kv
+    let q_dim: u64 = n_heads * head_dim
+    let kv_dim: u64 = n_kv * head_dim
+    let eps: f32 = cfg.rms_eps
+    let embd_scale: f32 = d.to_f32().sqrt()
+    let attn_scale: f32 = 1.0f32 / head_dim.to_f32().sqrt()
+
+    let x = zeros_f32(seq_len * d)
+    let te_slice = data[model.token_embd_off..model.token_embd_off + model.token_embd_len]
+    let t: u64 = 0u64
+    while t < seq_len {
+        dequant_row_q8_0(te_slice, tokens[t].to_u64(), d, embd_scale, mut x.slice_mut(t * d, (t + 1u64) * d))
+        t = t + 1u64
+    }
+
+    let x_norm = zeros_f32(d)
+    let x_q8 = zeros_u8((d / 32u64) * 34u64)
+    let ff_q8 = zeros_u8((n_ff / 32u64) * 34u64)
+    let q_all = zeros_f32(seq_len * q_dim)
+    let k_all = zeros_f32(seq_len * kv_dim)
+    let v_all = zeros_f32(seq_len * kv_dim)
+    let attn_out = zeros_f32(seq_len * q_dim)
+    let scores = zeros_f32(seq_len)
+    let tmp_d = zeros_f32(d)
+    let tmp_norm = zeros_f32(d)
+    let gate_buf = zeros_f32(n_ff)
+    let up_buf = zeros_f32(n_ff)
+
+    let l: u64 = 0u64
+    while l < cfg.block_count {
+        let layer = model.layers[l]
+        let is_swa: bool = ((l + 1u64) % 6u64) != 0u64
+        let wq = data[layer.attn_q_off..layer.attn_q_off + layer.attn_q_len]
+        let wk = data[layer.attn_k_off..layer.attn_k_off + layer.attn_k_len]
+        let wv = data[layer.attn_v_off..layer.attn_v_off + layer.attn_v_len]
+        let wo = data[layer.attn_out_off..layer.attn_out_off + layer.attn_out_len]
+        let wg = data[layer.ffn_gate_off..layer.ffn_gate_off + layer.ffn_gate_len]
+        let wu = data[layer.ffn_up_off..layer.ffn_up_off + layer.ffn_up_len]
+        let wd = data[layer.ffn_down_off..layer.ffn_down_off + layer.ffn_down_len]
+
+        t = 0u64
+        while t < seq_len {
+            let xr = x.view_of()[t * d..(t + 1u64) * d]
+            ztb_inferer.kernels.rms_norm(xr, layer.attn_norm.view_of(), mut x_norm, eps)
+            ztb_inferer.kernels.quantize_q8_0(x_norm.view_of(), mut x_q8)
+            ztb_inferer.kernels.matvec_q8_0(wq, x_q8.view_of(), mut q_all.slice_mut(t * q_dim, (t + 1u64) * q_dim), q_dim, d)
+            ztb_inferer.kernels.matvec_q8_0(wk, x_q8.view_of(), mut k_all.slice_mut(t * kv_dim, (t + 1u64) * kv_dim), kv_dim, d)
+            ztb_inferer.kernels.matvec_q8_0(wv, x_q8.view_of(), mut v_all.slice_mut(t * kv_dim, (t + 1u64) * kv_dim), kv_dim, d)
+
+            let rope_off: u64 = t * half_hd
+            let c_row = if is_swa { model.cos_swa.view_of()[rope_off..rope_off + half_hd] } else { model.cos_full.view_of()[rope_off..rope_off + half_hd] }
+            let s_row = if is_swa { model.sin_swa.view_of()[rope_off..rope_off + half_hd] } else { model.sin_full.view_of()[rope_off..rope_off + half_hd] }
+
+            let h: u64 = 0u64
+            while h < n_heads {
+                let qh_off: u64 = t * q_dim + h * head_dim
+                let qh_tmp = zeros_f32(head_dim)
+                ztb_inferer.kernels.rms_norm(q_all.view_of()[qh_off..qh_off + head_dim], layer.attn_q_norm.view_of(), mut qh_tmp, eps)
+                rope_neox_in_place(mut qh_tmp, c_row, s_row)
+                let k_idx: u64 = 0u64
+                while k_idx < head_dim { q_all[qh_off + k_idx] = qh_tmp[k_idx]; k_idx = k_idx + 1u64 }
+                h = h + 1u64
+            }
+            let hk: u64 = 0u64
+            while hk < n_kv {
+                let kh_off: u64 = t * kv_dim + hk * head_dim
+                let kh_tmp = zeros_f32(head_dim)
+                ztb_inferer.kernels.rms_norm(k_all.view_of()[kh_off..kh_off + head_dim], layer.attn_k_norm.view_of(), mut kh_tmp, eps)
+                rope_neox_in_place(mut kh_tmp, c_row, s_row)
+                let k_idx: u64 = 0u64
+                while k_idx < head_dim { k_all[kh_off + k_idx] = kh_tmp[k_idx]; k_idx = k_idx + 1u64 }
+                hk = hk + 1u64
+            }
+            t = t + 1u64
+        }
+
+        // Bidirectional GQA attention
+        let i: u64 = 0u64
+        while i < seq_len {
+            let h: u64 = 0u64
+            while h < n_heads {
+                let hk: u64 = h / kv_group
+                let qi = q_all.view_of()[i * q_dim + h * head_dim..i * q_dim + (h + 1u64) * head_dim]
+                let j: u64 = 0u64
+                while j < seq_len {
+                    let dist: u64 = if i >= j { i - j } else { j - i }
+                    if is_swa && dist >= cfg.swa_window {
+                        scores[j] = -1.0e30f32
+                    } else {
+                        let kj = k_all.view_of()[j * kv_dim + hk * head_dim..j * kv_dim + (hk + 1u64) * head_dim]
+                        scores[j] = ztb_inferer.kernels.dot_f32(qi, kj) * attn_scale
+                    }
+                    j = j + 1u64
+                }
+                ztb_inferer.kernels.softmax_in_place(mut scores)
+                let out_off: u64 = i * q_dim + h * head_dim
+                let c_idx: u64 = 0u64
+                while c_idx < head_dim { attn_out[out_off + c_idx] = 0.0f32; c_idx = c_idx + 1u64 }
+                j = 0u64
+                while j < seq_len {
+                    let p: f32 = scores[j]
+                    let vj_off: u64 = j * kv_dim + hk * head_dim
+                    c_idx = 0u64
+                    while c_idx < head_dim {
+                        attn_out[out_off + c_idx] = attn_out[out_off + c_idx] + p * v_all[vj_off + c_idx]
+                        c_idx = c_idx + 1u64
+                    }
+                    j = j + 1u64
+                }
+                h = h + 1u64
+            }
+            i = i + 1u64
+        }
+
+        // Attn out + post_attn_norm + residual + FFN
+        t = 0u64
+        while t < seq_len {
+            ztb_inferer.kernels.quantize_q8_0(attn_out.view_of()[t * q_dim..(t + 1u64) * q_dim], mut x_q8)
+            ztb_inferer.kernels.matvec_q8_0(wo, x_q8.view_of(), mut tmp_d, d, q_dim)
+            ztb_inferer.kernels.rms_norm(tmp_d.view_of(), layer.post_attn_norm.view_of(), mut tmp_norm, eps)
+            let c_idx: u64 = 0u64
+            while c_idx < d { x[t * d + c_idx] = x[t * d + c_idx] + tmp_norm[c_idx]; c_idx = c_idx + 1u64 }
+
+            ztb_inferer.kernels.rms_norm(x.view_of()[t * d..(t + 1u64) * d], layer.ffn_norm.view_of(), mut x_norm, eps)
+            ztb_inferer.kernels.quantize_q8_0(x_norm.view_of(), mut x_q8)
+            ztb_inferer.kernels.matvec_q8_0(wg, x_q8.view_of(), mut gate_buf, n_ff, d)
+            ztb_inferer.kernels.matvec_q8_0(wu, x_q8.view_of(), mut up_buf, n_ff, d)
+            c_idx = 0u64
+            while c_idx < n_ff {
+                gate_buf[c_idx] = gelu_tanh(gate_buf[c_idx]) * up_buf[c_idx]
+                c_idx = c_idx + 1u64
+            }
+            ztb_inferer.kernels.quantize_q8_0(gate_buf.view_of(), mut ff_q8)
+            ztb_inferer.kernels.matvec_q8_0(wd, ff_q8.view_of(), mut tmp_d, d, n_ff)
+            ztb_inferer.kernels.rms_norm(tmp_d.view_of(), layer.post_ffw_norm.view_of(), mut tmp_norm, eps)
+            c_idx = 0u64
+            while c_idx < d { x[t * d + c_idx] = x[t * d + c_idx] + tmp_norm[c_idx]; c_idx = c_idx + 1u64 }
+            t = t + 1u64
+        }
+
+        l = l + 1u64
+    }
+
+    // Final RMSNorm + Mean Pooling
+    let pooled = zeros_f32(d)
+    t = 0u64
+    while t < seq_len {
+        ztb_inferer.kernels.rms_norm(x.view_of()[t * d..(t + 1u64) * d], model.output_norm.view_of(), mut tmp_norm, eps)
+        let c_idx: u64 = 0u64
+        while c_idx < d { pooled[c_idx] = pooled[c_idx] + tmp_norm[c_idx]; c_idx = c_idx + 1u64 }
+        t = t + 1u64
+    }
+    let inv_t: f32 = 1.0f32 / seq_len.to_f32()
+    let c_idx: u64 = 0u64
+    while c_idx < d { pooled[c_idx] = pooled[c_idx] * inv_t; c_idx = c_idx + 1u64 }
+
+    // Dense 2 (768 -> 3072) + Dense 3 (3072 -> 768)
+    let d2_w = data[model.dense_2_off..model.dense_2_off + model.dense_2_len]
+    let d3_w = data[model.dense_3_off..model.dense_3_off + model.dense_3_len]
+    let d2_out = zeros_f32(cfg.dense_2_out)
+    let d2_q8 = zeros_u8((cfg.dense_2_out / 32u64) * 34u64)
+    let d3_out = zeros_f32(cfg.dense_3_out)
+
+    ztb_inferer.kernels.quantize_q8_0(pooled.view_of(), mut x_q8)
+    ztb_inferer.kernels.matvec_q8_0(d2_w, x_q8.view_of(), mut d2_out, cfg.dense_2_out, cfg.dense_2_in)
+    ztb_inferer.kernels.quantize_q8_0(d2_out.view_of(), mut d2_q8)
+    ztb_inferer.kernels.matvec_q8_0(d3_w, d2_q8.view_of(), mut d3_out, cfg.dense_3_out, cfg.dense_3_in)
+
+    l2_normalize(mut d3_out)
+    d3_out
+}
+
+pub fn embed_text(model: EmbeddingGemma, data: [u8], text: str) -> Vec<f32> {
+    let tokens = ztb_inferer.tokenizer.encode(model.tok, text)
+    embed_tokens(model, data, tokens.view_of())
+}
+
+test "embeddinggemma end-to-end forward on real 333MB GGUF" {
+    provide { std.sys.Host } {
+        let map = match try ztb_inferer.weights.load_mmap_ro(
+            "/Users/vedmalex/work/z-infer/models/embeddinggemma_300m_q8_0.gguf",
+            1024u64,
+        ) {
+            .Ok(m) => m
+            .Err(_) => { assert false; return }
+        }
+        let idx = match try ztb_inferer.gguf.parse_gguf(map.view_of()) {
+            .Ok(v) => v
+            .Err(_) => { let _ = try map.close(); assert false; return }
+        }
+        let model = match try load_model(map.view_of(), idx) {
+            .Ok(mdl) => mdl
+            .Err(_) => { let _ = try map.close(); assert false; return }
+        }
+        let v1 = embed_text(model, map.view_of(), "hello world")
+        let v2 = embed_text(model, map.view_of(), "hello world")
+        assert v1.len() == 768u64
+        let cos_self = ztb_inferer.kernels.dot_f32(v1.view_of(), v2.view_of())
+        assert (cos_self - 1.0f32).abs() <= 1.0e-4f32
+        let _ = try map.close()
+    }
+}

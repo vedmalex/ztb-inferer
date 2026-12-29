@@ -1,0 +1,305 @@
+namespace ztb_inferer.tokenizer
+
+pub struct Symbol {
+    pub start: u64
+    pub len: u64
+    pub prev: i64
+    pub next: i64
+}
+
+pub struct Bigram {
+    pub left: u64
+    pub right: u64
+    pub score: f32
+    pub size: u64
+}
+
+pub struct Tokenizer {
+    pub vocab: Map<Vec<u8>, u32>
+    pub scores: Vec<f32>
+    pub byte_tokens: [u32; 256]
+    pub bos_id: u32
+    pub eos_id: u32
+    pub unk_id: u32
+    pub add_bos: bool
+    pub add_eos: bool
+    pub add_space_prefix: bool
+}
+
+@inline
+fn read_u32_le(data: [u8], pos: u64) -> u32 {
+    let b0: u32 = data[pos].to_u32()
+    let b1: u32 = data[pos + 1u64].to_u32()
+    let b2: u32 = data[pos + 2u64].to_u32()
+    let b3: u32 = data[pos + 3u64].to_u32()
+    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
+}
+
+@inline
+fn read_u64_le(data: [u8], pos: u64) -> u64 {
+    let lo: u64 = read_u32_le(data, pos).to_u64()
+    let hi: u64 = read_u32_le(data, pos + 4u64).to_u64()
+    lo | (hi << 32u64)
+}
+
+fn parse_hex_nibble(b: u8) -> i32 {
+    if b >= 48u8 && b <= 57u8 { return (b - 48u8).to_i32() }
+    if b >= 65u8 && b <= 70u8 { return (b - 55u8).to_i32() }
+    if b >= 97u8 && b <= 102u8 { return (b - 87u8).to_i32() }
+    -1i32
+}
+
+pub fn load_from_gguf(data: [u8], idx: ztb_inferer.gguf.GgufIndex) -> Tokenizer {
+    let n: u64 = idx.tok_meta.vocab_size
+    let vocab: Map<Vec<u8>, u32> = Map.with_capacity<Vec<u8>, u32>(n)
+    let scores: Vec<f32> = Vec.with_capacity<f32>(n)
+    let byte_tokens: [u32; 256] = [idx.config.unk_id; 256]
+
+    let pos: u64 = idx.tok_meta.tokens_blob_off
+    let i: u64 = 0u64
+    while i < n {
+        let slen: u64 = read_u64_le(data, pos)
+        let sstart: u64 = pos + 8u64
+        pos = sstart + slen
+
+        let score: f32 = if idx.tok_meta.has_scores {
+            std.f32.from_bits(read_u32_le(data, idx.tok_meta.scores_off + i * 4u64))
+        } else {
+            0.0f32
+        }
+        scores.push(score)
+
+        let ttype: i32 = if idx.tok_meta.has_token_types {
+            read_u32_le(data, idx.tok_meta.token_types_off + i * 4u64).to_i32()
+        } else {
+            1i32
+        }
+
+        if ttype == 6i32 && slen == 6u64
+            && data[sstart] == 60u8 && data[sstart + 1u64] == 48u8
+            && data[sstart + 2u64] == 120u8 && data[sstart + 5u64] == 62u8
+        {
+            let hi: i32 = parse_hex_nibble(data[sstart + 3u64])
+            let lo: i32 = parse_hex_nibble(data[sstart + 4u64])
+            if hi >= 0i32 && lo >= 0i32 {
+                let bv: u64 = ((hi << 4i32) | lo).to_u64()
+                byte_tokens[bv] = i.to_u32()
+            }
+        } else if ttype == 1i32 && slen > 0u64 {
+            let slice = data[sstart..sstart + slen]
+            match try vocab.index_of_slice(slice) {
+                .Ok(_) => {}
+                .Err(_) => {
+                    let key: Vec<u8> = Vec.with_capacity<u8>(slen)
+                    let k: u64 = 0u64
+                    while k < slen {
+                        key.push(slice[k])
+                        k = k + 1u64
+                    }
+                    vocab.insert(move key, i.to_u32())
+                }
+            }
+        }
+        i = i + 1u64
+    }
+
+    Tokenizer {
+        vocab: vocab,
+        scores: scores,
+        byte_tokens: byte_tokens,
+        bos_id: idx.config.bos_id,
+        eos_id: idx.config.eos_id,
+        unk_id: idx.config.unk_id,
+        add_bos: idx.config.add_bos,
+        add_eos: idx.config.add_eos,
+        add_space_prefix: idx.config.add_space_prefix,
+    }
+}
+
+fn utf8_char_len(b: u8) -> u64 {
+    if b < 0x80u8 { return 1u64 }
+    if (b & 0xE0u8) == 0xC0u8 { return 2u64 }
+    if (b & 0xF0u8) == 0xE0u8 { return 3u64 }
+    if (b & 0xF8u8) == 0xF0u8 { return 4u64 }
+    1u64
+}
+
+fn bigram_better(a: Bigram, b: Bigram) -> bool {
+    if a.score > b.score { return true }
+    if a.score < b.score { return false }
+    a.left < b.left
+}
+
+fn heap_push(mut heap: Vec<Bigram>, move item: Bigram) {
+    heap.push(move item)
+    let idx: u64 = heap.len() - 1u64
+    while idx > 0u64 {
+        let parent: u64 = (idx - 1u64) / 2u64
+        if bigram_better(heap[idx], heap[parent]) {
+            let tmp = heap[idx]
+            heap[idx] = heap[parent]
+            heap[parent] = tmp
+            idx = parent
+        } else {
+            break
+        }
+    }
+}
+
+fn heap_pop(mut heap: Vec<Bigram>) -> Bigram {
+    let top = heap[0u64]
+    let last_idx: u64 = heap.len() - 1u64
+    if last_idx == 0u64 {
+        heap.truncate(0u64)
+        return top
+    }
+    heap[0u64] = heap[last_idx]
+    heap.truncate(last_idx)
+    let n: u64 = heap.len()
+    let idx: u64 = 0u64
+    while true {
+        let l: u64 = 2u64 * idx + 1u64
+        let r: u64 = l + 1u64
+        let best: u64 = idx
+        if l < n && bigram_better(heap[l], heap[best]) { best = l }
+        if r < n && bigram_better(heap[r], heap[best]) { best = r }
+        if best == idx { break }
+        let tmp = heap[idx]
+        heap[idx] = heap[best]
+        heap[best] = tmp
+        idx = best
+    }
+    top
+}
+
+fn try_add_bigram(tok: Tokenizer, norm: [u8], syms: Vec<Symbol>, left: u64, right: u64, mut heap: Vec<Bigram>) {
+    let s1 = syms[left]
+    let s2 = syms[right]
+    if s1.len == 0u64 || s2.len == 0u64 { return }
+    let combined_len: u64 = s1.len + s2.len
+    let slice = norm[s1.start..s1.start + combined_len]
+    match try tok.vocab.index_of_slice(slice) {
+        .Ok(vidx) => {
+            let tid: u32 = tok.vocab.values_view()[vidx]
+            let sc: f32 = tok.scores[tid.to_u64()]
+            heap_push(mut heap, move Bigram { left: left, right: right, score: sc, size: combined_len })
+        }
+        .Err(_) => {}
+    }
+}
+
+pub fn encode(tok: Tokenizer, text: str) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(text.len() + 2u64)
+    if tok.add_bos { out.push(tok.bos_id) }
+
+    let raw: [u8] = text
+    let norm: Vec<u8> = Vec.with_capacity<u8>(raw.len() * 3u64 + 3u64)
+    if tok.add_space_prefix && raw.len() > 0u64 && raw[0u64] != 32u8 {
+        norm.push(0xE2u8)
+        norm.push(0x96u8)
+        norm.push(0x81u8)
+    }
+    let i: u64 = 0u64
+    while i < raw.len() {
+        if raw[i] == 32u8 {
+            norm.push(0xE2u8)
+            norm.push(0x96u8)
+            norm.push(0x81u8)
+        } else {
+            norm.push(raw[i])
+        }
+        i = i + 1u64
+    }
+
+    let syms: Vec<Symbol> = Vec.with_capacity<Symbol>(norm.len())
+    let pos: u64 = 0u64
+    while pos < norm.len() {
+        let clen: u64 = utf8_char_len(norm[pos])
+        let actual: u64 = if pos + clen <= norm.len() { clen } else { norm.len() - pos }
+        let idx: i64 = syms.len().to_i64()
+        syms.push(Symbol {
+            start: pos,
+            len: actual,
+            prev: idx - 1i64,
+            next: idx + 1i64,
+        })
+        pos = pos + actual
+    }
+    if syms.len() > 0u64 {
+        let last: u64 = syms.len() - 1u64
+        syms[last].next = -1i64
+    }
+
+    let heap: Vec<Bigram> = Vec.with_capacity<Bigram>(syms.len() * 2u64)
+    let j: u64 = 0u64
+    while j + 1u64 < syms.len() {
+        try_add_bigram(tok, norm.view_of(), syms, j, j + 1u64, mut heap)
+        j = j + 1u64
+    }
+
+    while heap.len() > 0u64 {
+        let bg = heap_pop(mut heap)
+        let s1 = syms[bg.left]
+        let s2 = syms[bg.right]
+        if s1.len == 0u64 || s2.len == 0u64 || s1.len + s2.len != bg.size {
+            continue
+        }
+        syms[bg.left].len = bg.size
+        syms[bg.left].next = s2.next
+        if s2.next >= 0i64 {
+            syms[s2.next.to_u64()].prev = bg.left.to_i64()
+        }
+        syms[bg.right].len = 0u64
+
+        if s1.prev >= 0i64 {
+            try_add_bigram(tok, norm.view_of(), syms, s1.prev.to_u64(), bg.left, mut heap)
+        }
+        if s2.next >= 0i64 {
+            try_add_bigram(tok, norm.view_of(), syms, bg.left, s2.next.to_u64(), mut heap)
+        }
+    }
+
+    let cur: i64 = if syms.len() > 0u64 { 0i64 } else { -1i64 }
+    while cur >= 0i64 {
+        let s = syms[cur.to_u64()]
+        if s.len > 0u64 {
+            let slice = norm.view_of()[s.start..s.start + s.len]
+            match try tok.vocab.index_of_slice(slice) {
+                .Ok(vidx) => out.push(tok.vocab.values_view()[vidx])
+                .Err(_) => {
+                    let b: u64 = 0u64
+                    while b < s.len {
+                        out.push(tok.byte_tokens[slice[b].to_u64()])
+                        b = b + 1u64
+                    }
+                }
+            }
+        }
+        cur = s.next
+    }
+
+    if tok.add_eos { out.push(tok.eos_id) }
+    out
+}
+
+test "tokenizer encodes real text with embeddinggemma_300m_q8_0.gguf" {
+    provide { std.sys.Host } {
+        let map = match try ztb_inferer.weights.load_mmap_ro(
+            "/Users/vedmalex/work/z-infer/models/embeddinggemma_300m_q8_0.gguf",
+            1024u64,
+        ) {
+            .Ok(m) => m
+            .Err(_) => { assert false; return }
+        }
+        let idx = match try ztb_inferer.gguf.parse_gguf(map.view_of()) {
+            .Ok(v) => v
+            .Err(_) => { let _ = try map.close(); assert false; return }
+        }
+        let tok = load_from_gguf(map.view_of(), idx)
+        let ids = encode(tok, "hello world")
+        assert ids.len() >= 4u64
+        assert ids[0u64] == tok.bos_id
+        assert ids[ids.len() - 1u64] == tok.eos_id
+        let _ = try map.close()
+    }
+}
