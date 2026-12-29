@@ -93,7 +93,7 @@ fn build_rope_tables(seq_len: u64, inv_freqs: [f64]) -> (Vec<f32>, Vec<f32>) {
 }
 
 pub fn load_model(data: [u8], idx: ztb_inferer.gguf.GgufIndex) -> EmbeddingGemma fails { ztb_inferer.gguf.GgufError } {
-    let cfg = idx.config
+    let cfg = idx.config.clone()
     let tok = ztb_inferer.tokenizer.load_from_gguf(data, idx)
 
     let te = ztb_inferer.gguf.find_tensor(idx, "token_embd.weight")?

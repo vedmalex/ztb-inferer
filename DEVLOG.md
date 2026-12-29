@@ -2,6 +2,19 @@
 
 Журнал волн разработки, baseline-замеров, коммитов и вердиктов DA/LV (Rule 4).
 
+## 2026-12-29 — Wave 3: End-to-End EmbeddingGemma 2 (`embeddinggemma2_q5mix.gguf`) + Q4_0/Q5_0 Kernels
+
+- **Branch:** `main`
+- **Реализовано:**
+  - `kernels.blood`: добавлены `Q4_0` (18 B/block) и `Q5_0` (22 B/block) ядра (`dot_q4_0_q8_0`, `matvec_q4_0_q8_0`, `dot_q5_0_q8_0`, `matvec_q5_0_q8_0` на `std.simd.i8x32.sdot`) + `rms_norm_scaleless_in_place` + pre-loop bounds guards.
+  - `gguf.blood`: добавлены `GGUF_TYPE_F16`/`Q4_0`/`Q5_0` и метаданные `gemma4.*` (`layer_types`, `key_length_global`, `partial_rotary_factor_full`, `rope.freq_base_sliding/full`).
+  - `embeddinggemma2.blood`: полный 24-слойный Gemma-4 encoder (поддержка `language_model.` / `encoder.language_model.`, `head_dim`/`global_head_dim`, partial RoPE на full слоях, `V` scaleless RMSNorm, опциональный PLE блок, `layer_scalar`, `embedding_projection`, Matryoshka L2 norm).
+- **Quality Gates:**
+  - `blood check`: PASS (`3.92 s`)
+  - `blood test --release -k embeddinggemma2` (реальный 578 MB `embeddinggemma2_q5mix.gguf`, `cos_self ≈ 1.0`, `cos_diff < 0.85`): **PASS** (`17.57 s`).
+
+---
+
 ## 2026-12-29 — Wave 2.1: Perf Optimization (7.2×) & DA_VERIFY Fixes
 
 - **Branch:** `main`

@@ -1,6 +1,9 @@
 namespace ztb_inferer.gguf
 
 pub const GGUF_TYPE_F32: u32 = 0u32
+pub const GGUF_TYPE_F16: u32 = 1u32
+pub const GGUF_TYPE_Q4_0: u32 = 2u32
+pub const GGUF_TYPE_Q5_0: u32 = 6u32
 pub const GGUF_TYPE_Q8_0: u32 = 8u32
 
 pub enum GgufError {
@@ -30,10 +33,13 @@ pub struct ModelConfig {
     pub n_heads: u64
     pub n_kv_heads: u64
     pub head_dim: u64
+    pub global_head_dim: u64
     pub swa_window: u64
     pub rms_eps: f32
     pub rope_freq_base: f32
     pub rope_freq_base_swa: f32
+    pub partial_rotary_factor_full: f32
+    pub layer_is_full: Vec<bool>
     pub dense_2_in: u64
     pub dense_2_out: u64
     pub dense_3_in: u64
@@ -56,10 +62,13 @@ pub fn default_config() -> ModelConfig {
         n_heads: 3u64,
         n_kv_heads: 1u64,
         head_dim: 256u64,
+        global_head_dim: 256u64,
         swa_window: 512u64,
         rms_eps: 1.0e-6f32,
         rope_freq_base: 1000000.0f32,
         rope_freq_base_swa: 10000.0f32,
+        partial_rotary_factor_full: 0.25f32,
+        layer_is_full: Vec.with_capacity<bool>(0u64),
         dense_2_in: 768u64,
         dense_2_out: 3072u64,
         dense_3_in: 3072u64,
@@ -167,6 +176,9 @@ fn skip_value(data: [u8], pos: u64, vtype: u32) -> u64 fails { GgufError } {
 
 fn tensor_byte_len(dtype: u32, ne: u64) -> u64 {
     if dtype == GGUF_TYPE_F32 { return ne * 4u64 }
+    if dtype == GGUF_TYPE_F16 { return ne * 2u64 }
+    if dtype == GGUF_TYPE_Q4_0 { return (ne / 32u64) * 18u64 }
+    if dtype == GGUF_TYPE_Q5_0 { return (ne / 32u64) * 22u64 }
     if dtype == GGUF_TYPE_Q8_0 { return (ne / 32u64) * 34u64 }
     0u64
 }
@@ -202,28 +214,45 @@ pub fn parse_gguf(data: [u8]) -> GgufIndex fails { GgufError } {
         if key == "general.alignment" {
             if vtype == 4u32 { alignment = read_u32_le(data, vpos)?.to_u64() }
             else if vtype == 10u32 { alignment = read_u64_le(data, vpos)? }
-        } else if key == "gemma-embedding.block_count" && vtype == 4u32 {
+        } else if (key == "gemma-embedding.block_count" || key == "gemma4.block_count") && vtype == 4u32 {
             cfg.block_count = read_u32_le(data, vpos)?.to_u64()
-        } else if key == "gemma-embedding.context_length" && vtype == 4u32 {
+        } else if (key == "gemma-embedding.context_length" || key == "gemma4.context_length") && vtype == 4u32 {
             cfg.context_length = read_u32_le(data, vpos)?.to_u64()
-        } else if key == "gemma-embedding.embedding_length" && vtype == 4u32 {
+        } else if (key == "gemma-embedding.embedding_length" || key == "gemma4.embedding_length") && vtype == 4u32 {
             cfg.n_embd = read_u32_le(data, vpos)?.to_u64()
-        } else if key == "gemma-embedding.feed_forward_length" && vtype == 4u32 {
+        } else if (key == "gemma-embedding.feed_forward_length" || key == "gemma4.feed_forward_length") && vtype == 4u32 {
             cfg.n_ff = read_u32_le(data, vpos)?.to_u64()
-        } else if key == "gemma-embedding.attention.head_count" && vtype == 4u32 {
+        } else if (key == "gemma-embedding.attention.head_count" || key == "gemma4.attention.head_count") && vtype == 4u32 {
             cfg.n_heads = read_u32_le(data, vpos)?.to_u64()
-        } else if key == "gemma-embedding.attention.head_count_kv" && vtype == 4u32 {
+        } else if (key == "gemma-embedding.attention.head_count_kv" || key == "gemma4.attention.head_count_kv") && vtype == 4u32 {
             cfg.n_kv_heads = read_u32_le(data, vpos)?.to_u64()
-        } else if key == "gemma-embedding.attention.key_length" && vtype == 4u32 {
+        } else if (key == "gemma-embedding.attention.key_length" || key == "gemma4.attention.key_length") && vtype == 4u32 {
             cfg.head_dim = read_u32_le(data, vpos)?.to_u64()
-        } else if key == "gemma-embedding.attention.sliding_window" && vtype == 4u32 {
+        } else if key == "gemma4.attention.key_length_global" && vtype == 4u32 {
+            cfg.global_head_dim = read_u32_le(data, vpos)?.to_u64()
+        } else if (key == "gemma-embedding.attention.sliding_window" || key == "gemma4.attention.sliding_window") && vtype == 4u32 {
             cfg.swa_window = read_u32_le(data, vpos)?.to_u64()
-        } else if key == "gemma-embedding.attention.layer_norm_rms_epsilon" && vtype == 6u32 {
+        } else if (key == "gemma-embedding.attention.layer_norm_rms_epsilon" || key == "gemma4.attention.layer_norm_rms_epsilon") && vtype == 6u32 {
             cfg.rms_eps = read_f32_le(data, vpos)?
-        } else if key == "gemma-embedding.rope.freq_base" && vtype == 6u32 {
+        } else if (key == "gemma-embedding.rope.freq_base" || key == "gemma4.rope.freq_base_full") && vtype == 6u32 {
             cfg.rope_freq_base = read_f32_le(data, vpos)?
-        } else if key == "gemma-embedding.rope.freq_base_swa" && vtype == 6u32 {
+        } else if (key == "gemma-embedding.rope.freq_base_swa" || key == "gemma4.rope.freq_base_sliding") && vtype == 6u32 {
             cfg.rope_freq_base_swa = read_f32_le(data, vpos)?
+        } else if key == "gemma4.rope.partial_rotary_factor_full" && vtype == 6u32 {
+            cfg.partial_rotary_factor_full = read_f32_le(data, vpos)?
+        } else if key == "gemma4.layer_types" && vtype == 9u32 {
+            let et: u32 = read_u32_le(data, vpos)?
+            let alen: u64 = read_u64_le(data, vpos + 4u64)?
+            if et == 4u32 {
+                let lt: Vec<bool> = Vec.with_capacity<bool>(alen)
+                let li: u64 = 0u64
+                while li < alen {
+                    let lv: u32 = read_u32_le(data, vpos + 12u64 + li * 4u64)?
+                    lt.push(lv != 0u32)
+                    li = li + 1u64
+                }
+                cfg.layer_is_full = lt
+            }
         } else if key == "tokenizer.ggml.bos_token_id" && vtype == 4u32 {
             cfg.bos_id = read_u32_le(data, vpos)?
         } else if key == "tokenizer.ggml.eos_token_id" && vtype == 4u32 {
