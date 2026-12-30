@@ -50,6 +50,7 @@ pub struct LmScratch {
     pub sin_buf: Vec<f32>
     pub q8_in: ztb_inferer.kernels.Q8KInput
     pub q8_0_in: Vec<u8>
+    pub gpu_ctx: u64
 }
 
 pub fn init_lm_scratch(max_d: u64, max_ffn: u64, max_q: u64, max_kv: u64, max_seq: u64, max_hd: u64) -> LmScratch {
@@ -73,7 +74,33 @@ pub fn init_lm_scratch(max_d: u64, max_ffn: u64, max_q: u64, max_kv: u64, max_se
         sin_buf: zeros_f32(max_hd / 2u64),
         q8_in: ztb_inferer.kernels.init_q8_k_input(max_cols),
         q8_0_in: q8_0_in,
+        gpu_ctx: 0u64,
     }
+}
+
+@overflow(wrap)
+fn gpu_matmul_quant(
+    gpu_ctx: u64,
+    w: QTensor,
+    x: [f32],
+    mut out: [f32],
+    batch: u64,
+) -> bool needs { ztb_inferer.metal_gpu.MetalGpu } {
+    if gpu_ctx == 0u64 { return false }
+    let empty_b: [f32; 0] = []
+    if w.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
+        return ztb_inferer.metal_gpu.MetalGpu.q8_0_matmul(
+            gpu_ctx, w.off, x, empty_b, mut out,
+            batch.to_u32(), w.rows.to_u32(), w.cols.to_u32(),
+        ) == 1u32
+    }
+    if w.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_K {
+        return ztb_inferer.metal_gpu.MetalGpu.q4_k_matmul(
+            gpu_ctx, w.off, x, empty_b, mut out,
+            batch.to_u32(), w.rows.to_u32(), w.cols.to_u32(),
+        ) == 1u32
+    }
+    false
 }
 
 pub struct KvCache {
@@ -308,7 +335,7 @@ fn silu(x: f32) -> f32 {
     x / (1.0f32 + (-x).exp())
 }
 
-// Zero-alloc single-token causal step with KV-cache & reusable LmScratch
+// Zero-alloc single-token causal step with KV-cache & reusable LmScratch (Metal GPU accelerated when sc.gpu_ctx != 0)
 @overflow(wrap)
 pub fn forward_causal_step_scratch(
     stack: MiniCpmStack,
@@ -317,7 +344,7 @@ pub fn forward_causal_step_scratch(
     data: [u8],
     inp: [f32],
     mut out: [f32],
-) needs { std.tasks.Tasks } {
+) needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
     let d: u64 = stack.d_model
     let hd: u64 = stack.head_dim
     let half: u64 = hd / 2u64
@@ -339,10 +366,26 @@ pub fn forward_causal_step_scratch(
     while l < stack.n_layers {
         let layer = stack.layers[l]
         ztb_inferer.kernels.rms_norm(sc.x.view_of()[0u64..d], layer.attn_norm.view_of(), mut sc.norm_buf.slice_mut(0u64, d), stack.rms_eps)
-        prequant_input(layer.wq.dtype, sc.norm_buf.view_of(), d, mut sc)
-        linear_with_q8_par(data, layer.wq, sc.norm_buf.view_of()[0u64..d], sc.q8_in, sc.q8_0_in.view_of(), mut sc.q_buf.slice_mut(0u64, q_dim))
-        linear_with_q8_par(data, layer.wk, sc.norm_buf.view_of()[0u64..d], sc.q8_in, sc.q8_0_in.view_of(), mut sc.k_buf.slice_mut(0u64, kv_dim))
-        linear_with_q8_par(data, layer.wv, sc.norm_buf.view_of()[0u64..d], sc.q8_in, sc.q8_0_in.view_of(), mut sc.v_buf.slice_mut(0u64, kv_dim))
+        let qkv_gpu: bool = sc.gpu_ctx != 0u64 && layer.wq.dtype == layer.wk.dtype && layer.wq.dtype == layer.wv.dtype
+            && (layer.wq.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 || layer.wq.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_K)
+        if qkv_gpu {
+            let _ = ztb_inferer.metal_gpu.MetalGpu.qkv_proj(
+                sc.gpu_ctx, layer.wq.dtype,
+                layer.wq.off, q_dim.to_u32(),
+                layer.wk.off, kv_dim.to_u32(),
+                layer.wv.off, kv_dim.to_u32(),
+                sc.norm_buf.view_of()[0u64..d],
+                mut sc.q_buf.slice_mut(0u64, q_dim),
+                mut sc.k_buf.slice_mut(0u64, kv_dim),
+                mut sc.v_buf.slice_mut(0u64, kv_dim),
+                1u32, d.to_u32(),
+            )
+        } else {
+            prequant_input(layer.wq.dtype, sc.norm_buf.view_of(), d, mut sc)
+            linear_with_q8_par(data, layer.wq, sc.norm_buf.view_of()[0u64..d], sc.q8_in, sc.q8_0_in.view_of(), mut sc.q_buf.slice_mut(0u64, q_dim))
+            linear_with_q8_par(data, layer.wk, sc.norm_buf.view_of()[0u64..d], sc.q8_in, sc.q8_0_in.view_of(), mut sc.k_buf.slice_mut(0u64, kv_dim))
+            linear_with_q8_par(data, layer.wv, sc.norm_buf.view_of()[0u64..d], sc.q8_in, sc.q8_0_in.view_of(), mut sc.v_buf.slice_mut(0u64, kv_dim))
+        }
 
         if stack.use_rope {
             let hi: u64 = 0u64
@@ -406,8 +449,10 @@ pub fn forward_causal_step_scratch(
             hi = hi + 1u64
         }
 
-        prequant_input(layer.wo.dtype, sc.attn_out.view_of(), q_dim, mut sc)
-        linear_with_q8_par(data, layer.wo, sc.attn_out.view_of()[0u64..q_dim], sc.q8_in, sc.q8_0_in.view_of(), mut sc.proj_out.slice_mut(0u64, d))
+        if !gpu_matmul_quant(sc.gpu_ctx, layer.wo, sc.attn_out.view_of()[0u64..q_dim], mut sc.proj_out.slice_mut(0u64, d), 1u64) {
+            prequant_input(layer.wo.dtype, sc.attn_out.view_of(), q_dim, mut sc)
+            linear_with_q8_par(data, layer.wo, sc.attn_out.view_of()[0u64..q_dim], sc.q8_in, sc.q8_0_in.view_of(), mut sc.proj_out.slice_mut(0u64, d))
+        }
         let c: u64 = 0u64
         while c + 4u64 <= d {
             let vx = std.simd.f32x4.load_slice(sc.x.view_of(), c)
@@ -418,13 +463,25 @@ pub fn forward_causal_step_scratch(
         while c < d { sc.x[c] = sc.x[c] + sc.proj_out[c]; c = c + 1u64 }
 
         ztb_inferer.kernels.rms_norm(sc.x.view_of()[0u64..d], layer.ffn_norm.view_of(), mut sc.norm_buf.slice_mut(0u64, d), stack.rms_eps)
-        prequant_input(layer.wgate.dtype, sc.norm_buf.view_of(), d, mut sc)
-        linear_with_q8_par(data, layer.wgate, sc.norm_buf.view_of()[0u64..d], sc.q8_in, sc.q8_0_in.view_of(), mut sc.gate_buf.slice_mut(0u64, stack.ffn_dim))
-        linear_with_q8_par(data, layer.wup, sc.norm_buf.view_of()[0u64..d], sc.q8_in, sc.q8_0_in.view_of(), mut sc.up_buf.slice_mut(0u64, stack.ffn_dim))
-        c = 0u64
-        while c < stack.ffn_dim { sc.gate_buf[c] = silu(sc.gate_buf[c]) * sc.up_buf[c]; c = c + 1u64 }
-        prequant_input(layer.wdown.dtype, sc.gate_buf.view_of(), stack.ffn_dim, mut sc)
-        linear_with_q8_par(data, layer.wdown, sc.gate_buf.view_of()[0u64..stack.ffn_dim], sc.q8_in, sc.q8_0_in.view_of(), mut sc.proj_out.slice_mut(0u64, d))
+        let ffn_gpu: bool = sc.gpu_ctx != 0u64 && layer.wgate.dtype == layer.wup.dtype && layer.wgate.dtype == layer.wdown.dtype
+            && (layer.wgate.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 || layer.wgate.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_K)
+        if ffn_gpu {
+            let _ = ztb_inferer.metal_gpu.MetalGpu.ffn_swiglu(
+                sc.gpu_ctx, layer.wgate.dtype,
+                layer.wgate.off, layer.wup.off, layer.wdown.off,
+                sc.norm_buf.view_of()[0u64..d],
+                mut sc.proj_out.slice_mut(0u64, d),
+                1u32, d.to_u32(), stack.ffn_dim.to_u32(),
+            )
+        } else {
+            prequant_input(layer.wgate.dtype, sc.norm_buf.view_of(), d, mut sc)
+            linear_with_q8_par(data, layer.wgate, sc.norm_buf.view_of()[0u64..d], sc.q8_in, sc.q8_0_in.view_of(), mut sc.gate_buf.slice_mut(0u64, stack.ffn_dim))
+            linear_with_q8_par(data, layer.wup, sc.norm_buf.view_of()[0u64..d], sc.q8_in, sc.q8_0_in.view_of(), mut sc.up_buf.slice_mut(0u64, stack.ffn_dim))
+            c = 0u64
+            while c < stack.ffn_dim { sc.gate_buf[c] = silu(sc.gate_buf[c]) * sc.up_buf[c]; c = c + 1u64 }
+            prequant_input(layer.wdown.dtype, sc.gate_buf.view_of(), stack.ffn_dim, mut sc)
+            linear_with_q8_par(data, layer.wdown, sc.gate_buf.view_of()[0u64..stack.ffn_dim], sc.q8_in, sc.q8_0_in.view_of(), mut sc.proj_out.slice_mut(0u64, d))
+        }
         c = 0u64
         while c + 4u64 <= d {
             let vx = std.simd.f32x4.load_slice(sc.x.view_of(), c)
@@ -448,7 +505,7 @@ pub fn forward_causal_step(
     data: [u8],
     inp: [f32],
     mut out: [f32],
-) needs { std.tasks.Tasks } {
+) needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
     let sc = init_lm_scratch(stack.d_model, stack.ffn_dim, stack.n_heads * stack.head_dim, stack.n_kv_heads * stack.head_dim, kv.max_seq, stack.head_dim)
     forward_causal_step_scratch(stack, mut kv, mut sc, data, inp, mut out)
 }
@@ -648,7 +705,7 @@ pub fn forward_bidir_batch_scratch(
     mut x: [f32],
     n_seqs: u64,
     seq_len: u64,
-) needs { std.tasks.Tasks } {
+) needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
     let batch: u64 = n_seqs * seq_len
     let d: u64 = stack.d_model
     let ffn: u64 = stack.ffn_dim
@@ -699,13 +756,27 @@ pub fn forward_bidir_batch_scratch(
             )
             bi = bi + 1u64
         }
-        // 2. Single prequant + batched Q, K, V projections (1 weight pass each!)
-        if layer.wq.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
-            prequant_batch_q8_0(norm_all.view_of(), batch, d, mut x_q8)
+        // 2. Single prequant + batched Q, K, V projections (Metal GPU fused QKV when active!)
+        let qkv_gpu: bool = sc.gpu_ctx != 0u64 && layer.wq.dtype == layer.wk.dtype && layer.wq.dtype == layer.wv.dtype
+            && (layer.wq.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 || layer.wq.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_K)
+        if qkv_gpu {
+            let _ = ztb_inferer.metal_gpu.MetalGpu.qkv_proj(
+                sc.gpu_ctx, layer.wq.dtype,
+                layer.wq.off, q_dim.to_u32(),
+                layer.wk.off, kv_dim.to_u32(),
+                layer.wv.off, kv_dim.to_u32(),
+                norm_all.view_of(),
+                mut q_all, mut k_all, mut v_all,
+                batch.to_u32(), d.to_u32(),
+            )
+        } else {
+            if layer.wq.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
+                prequant_batch_q8_0(norm_all.view_of(), batch, d, mut x_q8)
+            }
+            linear_batch_q8_0_par(data, layer.wq, norm_all.view_of(), x_q8.view_of(), batch, mut rb_tmp, mut q_all)
+            linear_batch_q8_0_par(data, layer.wk, norm_all.view_of(), x_q8.view_of(), batch, mut rb_tmp, mut k_all)
+            linear_batch_q8_0_par(data, layer.wv, norm_all.view_of(), x_q8.view_of(), batch, mut rb_tmp, mut v_all)
         }
-        linear_batch_q8_0_par(data, layer.wq, norm_all.view_of(), x_q8.view_of(), batch, mut rb_tmp, mut q_all)
-        linear_batch_q8_0_par(data, layer.wk, norm_all.view_of(), x_q8.view_of(), batch, mut rb_tmp, mut k_all)
-        linear_batch_q8_0_par(data, layer.wv, norm_all.view_of(), x_q8.view_of(), batch, mut rb_tmp, mut v_all)
 
         // 3. RoPE + independent bidirectional attention per sequence `s in 0..n_seqs`
         let s: u64 = 0u64
@@ -775,14 +846,16 @@ pub fn forward_bidir_batch_scratch(
         }
 
         // 4. Batched Wo + residual
-        if layer.wo.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
-            prequant_batch_q8_0(attn_all.view_of(), batch, q_dim, mut x_q8)
+        if !gpu_matmul_quant(sc.gpu_ctx, layer.wo, attn_all.view_of(), mut proj_all, batch) {
+            if layer.wo.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
+                prequant_batch_q8_0(attn_all.view_of(), batch, q_dim, mut x_q8)
+            }
+            linear_batch_q8_0_par(data, layer.wo, attn_all.view_of(), x_q8.view_of(), batch, mut rb_tmp, mut proj_all)
         }
-        linear_batch_q8_0_par(data, layer.wo, attn_all.view_of(), x_q8.view_of(), batch, mut rb_tmp, mut proj_all)
         let idx: u64 = 0u64
         while idx < batch * d { x[idx] = x[idx] + proj_all[idx]; idx = idx + 1u64 }
 
-        // 5. FFN: RMSNorm + batched Gate & Up + SiLU*Up + batched Down + residual
+        // 5. FFN: RMSNorm + fused GPU SwiGLU (or batched CPU) + residual
         bi = 0u64
         while bi < batch {
             ztb_inferer.kernels.rms_norm(
@@ -793,20 +866,31 @@ pub fn forward_bidir_batch_scratch(
             )
             bi = bi + 1u64
         }
-        if layer.wgate.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
-            prequant_batch_q8_0(norm_all.view_of(), batch, d, mut x_q8)
+        let ffn_gpu: bool = sc.gpu_ctx != 0u64 && layer.wgate.dtype == layer.wup.dtype && layer.wgate.dtype == layer.wdown.dtype
+            && (layer.wgate.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 || layer.wgate.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_K)
+        if ffn_gpu {
+            let _ = ztb_inferer.metal_gpu.MetalGpu.ffn_swiglu(
+                sc.gpu_ctx, layer.wgate.dtype,
+                layer.wgate.off, layer.wup.off, layer.wdown.off,
+                norm_all.view_of(), mut proj_all,
+                batch.to_u32(), d.to_u32(), ffn.to_u32(),
+            )
+        } else {
+            if layer.wgate.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
+                prequant_batch_q8_0(norm_all.view_of(), batch, d, mut x_q8)
+            }
+            linear_batch_q8_0_par(data, layer.wgate, norm_all.view_of(), x_q8.view_of(), batch, mut rb_tmp, mut gate_all)
+            linear_batch_q8_0_par(data, layer.wup, norm_all.view_of(), x_q8.view_of(), batch, mut rb_tmp, mut up_all)
+            idx = 0u64
+            while idx < batch * ffn {
+                gate_all[idx] = silu(gate_all[idx]) * up_all[idx]
+                idx = idx + 1u64
+            }
+            if layer.wdown.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
+                prequant_batch_q8_0(gate_all.view_of(), batch, ffn, mut x_q8)
+            }
+            linear_batch_q8_0_par(data, layer.wdown, gate_all.view_of(), x_q8.view_of(), batch, mut rb_tmp, mut proj_all)
         }
-        linear_batch_q8_0_par(data, layer.wgate, norm_all.view_of(), x_q8.view_of(), batch, mut rb_tmp, mut gate_all)
-        linear_batch_q8_0_par(data, layer.wup, norm_all.view_of(), x_q8.view_of(), batch, mut rb_tmp, mut up_all)
-        idx = 0u64
-        while idx < batch * ffn {
-            gate_all[idx] = silu(gate_all[idx]) * up_all[idx]
-            idx = idx + 1u64
-        }
-        if layer.wdown.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
-            prequant_batch_q8_0(gate_all.view_of(), batch, ffn, mut x_q8)
-        }
-        linear_batch_q8_0_par(data, layer.wdown, gate_all.view_of(), x_q8.view_of(), batch, mut rb_tmp, mut proj_all)
         idx = 0u64
         while idx < batch * d { x[idx] = x[idx] + proj_all[idx]; idx = idx + 1u64 }
 
@@ -838,7 +922,7 @@ pub fn forward_causal_prefill_batch(
     data: [u8],
     mut x: [f32],
     n_toks: u64,
-) needs { std.tasks.Tasks } {
+) needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
     if n_toks == 0u64 { return }
     let start_pos: u64 = kv.pos
     if start_pos + n_toks > kv.max_seq { return }
@@ -890,12 +974,26 @@ pub fn forward_causal_prefill_batch(
             )
             t = t + 1u64
         }
-        if layer.wq.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
-            prequant_batch_q8_0(norm_all.view_of(), n_toks, d, mut x_q8)
+        let qkv_gpu: bool = sc.gpu_ctx != 0u64 && layer.wq.dtype == layer.wk.dtype && layer.wq.dtype == layer.wv.dtype
+            && (layer.wq.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 || layer.wq.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_K)
+        if qkv_gpu {
+            let _ = ztb_inferer.metal_gpu.MetalGpu.qkv_proj(
+                sc.gpu_ctx, layer.wq.dtype,
+                layer.wq.off, q_dim.to_u32(),
+                layer.wk.off, kv_dim.to_u32(),
+                layer.wv.off, kv_dim.to_u32(),
+                norm_all.view_of(),
+                mut q_all, mut k_all, mut v_all,
+                n_toks.to_u32(), d.to_u32(),
+            )
+        } else {
+            if layer.wq.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
+                prequant_batch_q8_0(norm_all.view_of(), n_toks, d, mut x_q8)
+            }
+            linear_batch_q8_0_par(data, layer.wq, norm_all.view_of(), x_q8.view_of(), n_toks, mut rb_tmp, mut q_all)
+            linear_batch_q8_0_par(data, layer.wk, norm_all.view_of(), x_q8.view_of(), n_toks, mut rb_tmp, mut k_all)
+            linear_batch_q8_0_par(data, layer.wv, norm_all.view_of(), x_q8.view_of(), n_toks, mut rb_tmp, mut v_all)
         }
-        linear_batch_q8_0_par(data, layer.wq, norm_all.view_of(), x_q8.view_of(), n_toks, mut rb_tmp, mut q_all)
-        linear_batch_q8_0_par(data, layer.wk, norm_all.view_of(), x_q8.view_of(), n_toks, mut rb_tmp, mut k_all)
-        linear_batch_q8_0_par(data, layer.wv, norm_all.view_of(), x_q8.view_of(), n_toks, mut rb_tmp, mut v_all)
 
         t = 0u64
         while t < n_toks {
@@ -971,10 +1069,12 @@ pub fn forward_causal_prefill_batch(
             t = t + 1u64
         }
 
-        if layer.wo.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
-            prequant_batch_q8_0(attn_all.view_of(), n_toks, q_dim, mut x_q8)
+        if !gpu_matmul_quant(sc.gpu_ctx, layer.wo, attn_all.view_of(), mut proj_all, n_toks) {
+            if layer.wo.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
+                prequant_batch_q8_0(attn_all.view_of(), n_toks, q_dim, mut x_q8)
+            }
+            linear_batch_q8_0_par(data, layer.wo, attn_all.view_of(), x_q8.view_of(), n_toks, mut rb_tmp, mut proj_all)
         }
-        linear_batch_q8_0_par(data, layer.wo, attn_all.view_of(), x_q8.view_of(), n_toks, mut rb_tmp, mut proj_all)
         let idx: u64 = 0u64
         while idx < n_toks * d { x[idx] = x[idx] + proj_all[idx]; idx = idx + 1u64 }
 
@@ -988,20 +1088,31 @@ pub fn forward_causal_prefill_batch(
             )
             t = t + 1u64
         }
-        if layer.wgate.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
-            prequant_batch_q8_0(norm_all.view_of(), n_toks, d, mut x_q8)
+        let ffn_gpu: bool = sc.gpu_ctx != 0u64 && layer.wgate.dtype == layer.wup.dtype && layer.wgate.dtype == layer.wdown.dtype
+            && (layer.wgate.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 || layer.wgate.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_K)
+        if ffn_gpu {
+            let _ = ztb_inferer.metal_gpu.MetalGpu.ffn_swiglu(
+                sc.gpu_ctx, layer.wgate.dtype,
+                layer.wgate.off, layer.wup.off, layer.wdown.off,
+                norm_all.view_of(), mut proj_all,
+                n_toks.to_u32(), d.to_u32(), ffn.to_u32(),
+            )
+        } else {
+            if layer.wgate.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
+                prequant_batch_q8_0(norm_all.view_of(), n_toks, d, mut x_q8)
+            }
+            linear_batch_q8_0_par(data, layer.wgate, norm_all.view_of(), x_q8.view_of(), n_toks, mut rb_tmp, mut gate_all)
+            linear_batch_q8_0_par(data, layer.wup, norm_all.view_of(), x_q8.view_of(), n_toks, mut rb_tmp, mut up_all)
+            idx = 0u64
+            while idx < n_toks * ffn {
+                gate_all[idx] = silu(gate_all[idx]) * up_all[idx]
+                idx = idx + 1u64
+            }
+            if layer.wdown.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
+                prequant_batch_q8_0(gate_all.view_of(), n_toks, ffn, mut x_q8)
+            }
+            linear_batch_q8_0_par(data, layer.wdown, gate_all.view_of(), x_q8.view_of(), n_toks, mut rb_tmp, mut proj_all)
         }
-        linear_batch_q8_0_par(data, layer.wgate, norm_all.view_of(), x_q8.view_of(), n_toks, mut rb_tmp, mut gate_all)
-        linear_batch_q8_0_par(data, layer.wup, norm_all.view_of(), x_q8.view_of(), n_toks, mut rb_tmp, mut up_all)
-        idx = 0u64
-        while idx < n_toks * ffn {
-            gate_all[idx] = silu(gate_all[idx]) * up_all[idx]
-            idx = idx + 1u64
-        }
-        if layer.wdown.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
-            prequant_batch_q8_0(gate_all.view_of(), n_toks, ffn, mut x_q8)
-        }
-        linear_batch_q8_0_par(data, layer.wdown, gate_all.view_of(), x_q8.view_of(), n_toks, mut rb_tmp, mut proj_all)
         idx = 0u64
         while idx < n_toks * d { x[idx] = x[idx] + proj_all[idx]; idx = idx + 1u64 }
 

@@ -16,6 +16,9 @@
 | **E4-d10** | Compiler flags | `BLOOD_CPU=native --opt 3 --lto thin`, `6T`, `dit=10` | `32347` (`4325/25292/952/1618`) | `7793` | `4320` | **`9.29×`** | PASS | **KEEP** (best lossless) |
 | **E4-d6** | Quality-gated ODE steps | `dit_steps=6` (5 active steps) | `31489` (`4558/20504/1482/4740`) | `7828` | `4320` | `9.10×` | **FAIL** (dropped start of sentence) | **REJECT** |
 | **E4-d5** | Quality-gated ODE steps | `dit_steps=5` (4 active steps) | **`17494`** (`3790/11263/703/1598`) | **`6340`** | `3840` | **`6.21×`** | **PASS** (full RU sentence) | **KEEP (fast profile)** |
+| **G1-VAE** | Apple Metal GPU `AudioVAE V2` | `metal_bridge.c` + `metal_gpu.blood`: `vae_conv1d_k1`, `vae_conv1d_dw`, `vae_conv_transpose1d`, `vae_snake1d`, fused `vae_res_unit` | — | **`1409`–`1758`** | `4000`–`4320` | **`0.35×` VAE only** (5.5× faster than CPU SIMD, 15× faster than initial!) | **PASS** | **KEEP (always-on GPU VAE)** |
+| **G2-Full** | Apple Metal GPU `Q8_0` / `Q4_K` LM+DiT | Zero-copy `mmap` (`newBufferWithBytesNoCopy`), fused `qkv_proj` + `ffn_swiglu` (`ZTB_GPU_LM=1`) | `30552` (`dit=5`) / `40891` (`dit=10`) | `1409`–`1758` | `4000`–`4320` | **`7.48×`** (`dit=5`, stable under 12 GB swap) | **PASS** | **KEEP (opt-in `ZTB_GPU_LM=1`)** |
+| **G3-8way** | 8-way batch tiling in MSL `q8_0_matmul` | `float acc[8]` array per threadgroup | `71445` (`dit=5`) / `96429` (`dit=10`) | `2559` | `4000`–`4480` | `16.5×`–`24.8×` | FAIL on `dit=5` | **REJECT** (MSL register spill) |
 
 ## STATUS (CPU Plateau & Remaining Levers)
 

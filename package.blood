@@ -2,4 +2,12 @@ Package {
     name: "ztb_inferer"
     version: "0.1.0"
     entry: "ztb_inferer.main"
+    ffi: Ffi {
+        symbols: ["ztb_metal_*"]
+        macos: Link {
+            c_sources: ["metal_bridge.c"]
+            frameworks: ["Metal", "Foundation"]
+            c_flags: ["-O3"]
+        }
+    }
 }

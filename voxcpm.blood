@@ -274,7 +274,7 @@ fn run_locdit_cfg_pair(
     t_val: f32,
     mut v_cond: [f32],
     mut v_uncond: [f32],
-) needs { std.tasks.Tasks } {
+) needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
     let p: u64 = eng.config.patch_size
     let fd: u64 = eng.config.feat_dim
     let dh: u64 = eng.config.dit_hidden
@@ -379,17 +379,18 @@ fn dequant_token_embd(data: [u8], te: ztb_inferer.voxcpm_lm.QTensor, tok_id: u64
     }
 }
 
-// End-to-end VoxCPM2 patch synthesis with phase timing stats:
+// End-to-end VoxCPM2 patch synthesis with phase timing stats & Metal GPU acceleration:
 // stats_ms[0]=prefill_ms, [1]=dit_ms, [2]=locenc_ms, [3]=lm_step_ms
-pub fn synthesize_latents_timed(
+pub fn synthesize_latents_gpu(
     mut eng: VoxCpm2Engine,
     data: [u8],
     tokens: [u32],
     max_patches: u64,
     dit_steps: u64,
     cfg_rate: f32,
+    gpu_ctx: u64,
     mut stats_ms: [u64],
-) -> Vec<f32> needs { std.tasks.Tasks } {
+) -> Vec<f32> needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
     let h_dim: u64 = eng.config.hidden_size
     let dh: u64 = eng.config.dit_hidden
     let p: u64 = eng.config.patch_size
@@ -413,9 +414,11 @@ pub fn synthesize_latents_timed(
         eng.config.num_kv_heads * eng.config.head_dim,
         eng.tslm_kv.max_seq, eng.config.head_dim,
     )
+    lm_sc.gpu_ctx = gpu_ctx
     let dit_sc = ztb_inferer.voxcpm_lm.init_lm_scratch(
         dh, 4096u64, 16u64 * 128u64, 2u64 * 128u64, 16u64, 128u64,
     )
+    dit_sc.gpu_ctx = gpu_ctx
 
     let tok_emb = ztb_inferer.voxcpm_lm.zeros_f32(h_dim)
     let lm_h = ztb_inferer.voxcpm_lm.zeros_f32(h_dim)
@@ -584,6 +587,18 @@ pub fn synthesize_latents_timed(
     all_latents
 }
 
+pub fn synthesize_latents_timed(
+    mut eng: VoxCpm2Engine,
+    data: [u8],
+    tokens: [u32],
+    max_patches: u64,
+    dit_steps: u64,
+    cfg_rate: f32,
+    mut stats_ms: [u64],
+) -> Vec<f32> needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
+    synthesize_latents_gpu(mut eng, data, tokens, max_patches, dit_steps, cfg_rate, 0u64, mut stats_ms)
+}
+
 pub fn synthesize_latents(
     mut eng: VoxCpm2Engine,
     data: [u8],
@@ -591,9 +606,9 @@ pub fn synthesize_latents(
     max_patches: u64,
     dit_steps: u64,
     cfg_rate: f32,
-) -> Vec<f32> needs { std.tasks.Tasks } {
+) -> Vec<f32> needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
     let st: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
-    synthesize_latents_timed(mut eng, data, tokens, max_patches, dit_steps, cfg_rate, mut st)
+    synthesize_latents_gpu(mut eng, data, tokens, max_patches, dit_steps, cfg_rate, 0u64, mut st)
 }
 
 test "voxcpm fsq_quantize and cfm_cfg_euler_step" {
@@ -612,7 +627,7 @@ test "voxcpm fsq_quantize and cfm_cfg_euler_step" {
 }
 
 test "voxcpm2 full end-to-end latent synthesis on real 1.6GB voxcpm2-q4_k.gguf" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, ztb_inferer.metal_gpu.MetalGpu } {
         let map = match try ztb_inferer.weights.load_mmap_ro(
             "/Users/vedmalex/work/ztb-inferer/models/voxcpm2/voxcpm2-q4_k.gguf",
             1024u64,

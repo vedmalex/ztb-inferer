@@ -2,6 +2,17 @@
 
 Журнал волн разработки, baseline-замеров, коммитов и вердиктов DA/LV (Rule 4).
 
+## 2026-12-30 — Apple Metal GPU Backend (`metal_bridge.c` + `metal_gpu.blood`) & VoxCPM2 Optimisation
+
+- **Apple Metal GPU (`package.blood`, `metal_bridge.c`, `metal_gpu.blood`):**
+  - Подключён нативный macOS Metal GPU через Blood FFI (`frameworks: ["Metal", "Foundation"]`, zero-copy `newBufferWithBytesNoCopy` поверх `mmap`).
+  - Реализованы MSL-шейдеры: `q8_0_matmul`, `q4_k_matmul`, fused `qkv_proj`, fused `ffn_swiglu`, `vae_conv1d_k1`, `vae_conv1d_dw`, `vae_conv_transpose1d`, `vae_snake1d` и fused `vae_res_unit`.
+  - **`AudioVAE V2` (48 kHz) на Metal GPU:** **`1.41 s`** за `4.00 s` речи (**`0.35 s` на 1 с аудио — 2.8× быстрее реалтайма**, **5.5× быстрее** оптимизированного CPU SIMD и **15× быстрее** старта!).
+  - **Полный GPU путь (`ZTB_GPU_LM=1`, `Q8_0 dit=5`):** `30.55 s` латенты + `1.76 s` VAE = **`7.48×`** (стабильно даже при 12 GB swap благодаря GPU memory wiring); на свободной RAM гибрид `CPU NEON sdot + Metal VAE` (`dit=5`) даёт `~4.9×`.
+  - Все 37/37 `blood test --release` (включая `metal_gpu` Q8_0 parity vs CPU) PASS.
+
+---
+
 ## 2026-12-30 — Full 100% Native Blood VoxCPM2 (5.2× VAE Speedup + BPE + RU/EN ASR Parity) & TinyASR Zipformer2 (`7.3× RT`)
 
 - **VoxCPM2 качество и оптимизация (`voxcpm.blood`, `voxcpm_lm.blood`, `voxcpm_vae.blood`, `kernels.blood`, `hf_tokenizer.blood`):**

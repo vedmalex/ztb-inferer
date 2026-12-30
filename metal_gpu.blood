@@ -1,0 +1,103 @@
+namespace ztb_inferer.metal_gpu
+
+// Apple Metal GPU FFI service for ztb-inferer.
+// Uses unified memory zero-copy mmap weight buffers + MSL compute shaders.
+
+pub shareable extern service MetalGpu {
+    fn init() -> u64 = "ztb_metal_init"
+    fn bind_weights(ctx: u64, data: [u8]) -> u32 = "ztb_metal_bind_weights"
+    fn unbind_weights(ctx: u64) = "ztb_metal_unbind_weights"
+    fn q8_0_matmul(
+        ctx: u64, w_off: u64,
+        x: [f32], bias: [f32], mut out: [f32],
+        batch: u32, rows: u32, cols: u32,
+    ) -> u32 = "ztb_metal_q8_0_matmul"
+    fn q4_k_matmul(
+        ctx: u64, w_off: u64,
+        x: [f32], bias: [f32], mut out: [f32],
+        batch: u32, rows: u32, cols: u32,
+    ) -> u32 = "ztb_metal_q4_k_matmul"
+    fn vae_conv1d_k1(
+        ctx: u64,
+        x: [f32], w: [f32], b: [f32], mut out: [f32],
+        in_c: u32, out_c: u32, seq_len: u32,
+    ) -> u32 = "ztb_metal_vae_conv1d_k1"
+    fn vae_conv1d_dw(
+        ctx: u64,
+        x: [f32], w: [f32], b: [f32], mut out: [f32],
+        ch: u32, seq_len: u32, k_size: u32, dilation: u32,
+    ) -> u32 = "ztb_metal_vae_conv1d_dw"
+    fn vae_conv_transpose1d(
+        ctx: u64,
+        x: [f32], w: [f32], b: [f32], mut out: [f32],
+        in_c: u32, out_c: u32, in_len: u32, k_size: u32, stride: u32,
+    ) -> u32 = "ztb_metal_vae_conv_transpose1d"
+    fn vae_snake1d(
+        ctx: u64,
+        mut x: [f32], alpha: [f32],
+        ch: u32, seq_len: u32,
+    ) -> u32 = "ztb_metal_vae_snake1d"
+    fn qkv_proj(
+        ctx: u64, dtype: u32,
+        wq_off: u64, q_rows: u32,
+        wk_off: u64, k_rows: u32,
+        wv_off: u64, v_rows: u32,
+        x: [f32],
+        mut q_out: [f32], mut k_out: [f32], mut v_out: [f32],
+        batch: u32, cols: u32,
+    ) -> u32 = "ztb_metal_qkv_proj"
+    fn ffn_swiglu(
+        ctx: u64, dtype: u32,
+        wgate_off: u64, wup_off: u64, wdown_off: u64,
+        x: [f32], mut out: [f32],
+        batch: u32, d_model: u32, ffn_dim: u32,
+    ) -> u32 = "ztb_metal_ffn_swiglu"
+    fn vae_res_unit(
+        ctx: u64,
+        mut x: [f32],
+        a0: [f32], dw_w: [f32], dw_b: [f32],
+        a1: [f32], pw_w: [f32], pw_b: [f32],
+        ch: u32, seq_len: u32, dilation: u32,
+    ) -> u32 = "ztb_metal_vae_res_unit"
+}
+
+test "metal_gpu initializes Apple Silicon device and passes Q8_0 matmul parity vs CPU" {
+    provide { MetalGpu } {
+        let ctx: u64 = MetalGpu.init()
+        assert ctx != 0u64
+
+        // Build 2 rows x 32 cols of Q8_0 weights and test against CPU dot_q8_0
+        let w_f32: [f32; 64] = [0.0f32; 64]
+        let x_f32: [f32; 32] = [0.0f32; 32]
+        let i: u64 = 0u64
+        while i < 32u64 {
+            w_f32[i] = (i.to_f32() - 15.0f32) * 0.1f32
+            w_f32[32u64 + i] = (16.0f32 - i.to_f32()) * 0.05f32
+            x_f32[i] = (i.to_f32() + 1.0f32) * 0.03f32
+            i = i + 1u64
+        }
+        let w_q8: Vec<u8> = Vec.with_capacity<u8>(68u64)
+        let x_q8: Vec<u8> = Vec.with_capacity<u8>(34u64)
+        i = 0u64
+        while i < 68u64 { w_q8.push(0u8); i = i + 1u64 }
+        i = 0u64
+        while i < 34u64 { x_q8.push(0u8); i = i + 1u64 }
+        ztb_inferer.kernels.quantize_q8_0(w_f32[0u64..32u64], mut w_q8.slice_mut(0u64, 34u64))
+        ztb_inferer.kernels.quantize_q8_0(w_f32[32u64..64u64], mut w_q8.slice_mut(34u64, 68u64))
+        ztb_inferer.kernels.quantize_q8_0(x_f32, mut x_q8)
+
+        let cpu_out: [f32; 2] = [0.0f32, 0.0f32]
+        ztb_inferer.kernels.matvec_q8_0(w_q8.view_of(), x_q8.view_of(), mut cpu_out, 2u64, 32u64)
+
+        let ok_b: u32 = MetalGpu.bind_weights(ctx, w_q8.view_of())
+        assert ok_b == 1u32
+        let gpu_out: [f32; 2] = [0.0f32, 0.0f32]
+        let empty_b: [f32; 0] = []
+        let ok_m: u32 = MetalGpu.q8_0_matmul(ctx, 0u64, x_f32, empty_b, mut gpu_out, 1u32, 2u32, 32u32)
+        assert ok_m == 1u32
+        MetalGpu.unbind_weights(ctx)
+
+        assert (gpu_out[0u64] - cpu_out[0u64]).abs() < 0.05f32
+        assert (gpu_out[1u64] - cpu_out[1u64]).abs() < 0.05f32
+    }
+}
