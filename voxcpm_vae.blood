@@ -175,7 +175,7 @@ pub fn load_vae_decoder(data: [u8], idx: ztb_inferer.gguf.GgufIndex) -> AudioVae
     }
 }
 
-// Causal Conv1d with dilation and optional depthwise grouping (SIMD dot for k=1)
+// Causal Conv1d with dilation and optional depthwise grouping (parallel + SIMD f32x4)
 @overflow(wrap)
 pub fn causal_conv1d(
     x: [f32],
@@ -188,78 +188,141 @@ pub fn causal_conv1d(
     dilation: u64,
     depthwise: bool,
     mut out: [f32],
-) {
+) needs { std.tasks.Tasks } {
+    if out_c == 0u64 || seq_len == 0u64 { return }
+    let total_out: u64 = out_c * seq_len
     if !depthwise && k_size == 1u64 {
-        let oc: u64 = 0u64
-        while oc < out_c {
-            let bv: f32 = if oc < b.len() { b[oc] } else { 0.0f32 }
-            let t: u64 = 0u64
-            while t < seq_len {
-                out[oc * seq_len + t] = bv
-                t = t + 1u64
-            }
-            let ic: u64 = 0u64
-            while ic < in_c {
-                let wv: f32 = w[oc * in_c + ic]
-                let x_base: u64 = ic * seq_len
-                let o_base: u64 = oc * seq_len
-                let vw: simd<f32, 4> = std.simd.f32x4.splat(wv)
-                t = 0u64
+        let oc_chunk: u64 = if out_c >= 64u64 { 16u64 } else if out_c >= 16u64 { 4u64 } else { out_c }
+        std.tasks.par_for_chunks_mut(mut out[0u64..total_out], oc_chunk * seq_len, { chunk_idx, mut out_chunk =>
+            let base_oc: u64 = chunk_idx * oc_chunk
+            let n_oc: u64 = out_chunk.len() / seq_len
+            let loc: u64 = 0u64
+            while loc < n_oc {
+                let oc: u64 = base_oc + loc
+                let bv: f32 = if oc < b.len() { b[oc] } else { 0.0f32 }
+                let o_base: u64 = loc * seq_len
+                let vb: simd<f32, 4> = std.simd.f32x4.splat(bv)
+                let t: u64 = 0u64
                 while t + 4u64 <= seq_len {
-                    let vx = std.simd.f32x4.load_slice(x, x_base + t)
-                    let vo = std.simd.f32x4.load_slice(out, o_base + t)
-                    std.simd.f32x4.store_slice(std.simd.f32x4.fma(vx, vw, vo), mut out, o_base + t)
+                    std.simd.f32x4.store_slice(vb, mut out_chunk, o_base + t)
                     t = t + 4u64
                 }
                 while t < seq_len {
-                    out[o_base + t] = out[o_base + t] + x[x_base + t] * wv
+                    out_chunk[o_base + t] = bv
                     t = t + 1u64
                 }
-                ic = ic + 1u64
-            }
-            oc = oc + 1u64
-        }
-        return
-    }
-    let pad_left: u64 = (k_size - 1u64) * dilation
-    let oc: u64 = 0u64
-    while oc < out_c {
-        let bias_v: f32 = if oc < b.len() { b[oc] } else { 0.0f32 }
-        let t: u64 = 0u64
-        while t < seq_len {
-            let sum: f32 = bias_v
-            if depthwise {
-                let k: u64 = 0u64
-                while k < k_size {
-                    let it_i: i64 = t.to_i64() - pad_left.to_i64() + (k * dilation).to_i64()
-                    if it_i >= 0i64 && it_i.to_u64() < seq_len {
-                        sum = sum + x[oc * seq_len + it_i.to_u64()] * w[oc * k_size + k]
-                    }
-                    k = k + 1u64
-                }
-            } else {
                 let ic: u64 = 0u64
                 while ic < in_c {
-                    let w_base: u64 = (oc * in_c + ic) * k_size
-                    let k: u64 = 0u64
-                    while k < k_size {
-                        let it_i: i64 = t.to_i64() - pad_left.to_i64() + (k * dilation).to_i64()
-                        if it_i >= 0i64 && it_i.to_u64() < seq_len {
-                            sum = sum + x[ic * seq_len + it_i.to_u64()] * w[w_base + k]
-                        }
-                        k = k + 1u64
+                    let wv: f32 = w[oc * in_c + ic]
+                    let x_base: u64 = ic * seq_len
+                    let vw: simd<f32, 4> = std.simd.f32x4.splat(wv)
+                    t = 0u64
+                    while t + 4u64 <= seq_len {
+                        let vx = std.simd.f32x4.load_slice(x, x_base + t)
+                        let vo = std.simd.f32x4.load_slice(out_chunk, o_base + t)
+                        std.simd.f32x4.store_slice(std.simd.f32x4.fma(vx, vw, vo), mut out_chunk, o_base + t)
+                        t = t + 4u64
+                    }
+                    while t < seq_len {
+                        out_chunk[o_base + t] = out_chunk[o_base + t] + x[x_base + t] * wv
+                        t = t + 1u64
                     }
                     ic = ic + 1u64
                 }
+                loc = loc + 1u64
             }
-            out[oc * seq_len + t] = sum
+        })
+        return
+    }
+    let pad_left: u64 = (k_size - 1u64) * dilation
+    if depthwise {
+        let oc_chunk: u64 = if out_c >= 64u64 { 16u64 } else if out_c >= 16u64 { 4u64 } else { out_c }
+        std.tasks.par_for_chunks_mut(mut out[0u64..total_out], oc_chunk * seq_len, { chunk_idx, mut out_chunk =>
+            let base_oc: u64 = chunk_idx * oc_chunk
+            let n_oc: u64 = out_chunk.len() / seq_len
+            let loc: u64 = 0u64
+            while loc < n_oc {
+                let oc: u64 = base_oc + loc
+                let bias_v: f32 = if oc < b.len() { b[oc] } else { 0.0f32 }
+                let o_base: u64 = loc * seq_len
+                let x_base: u64 = oc * seq_len
+                let w_base: u64 = oc * k_size
+                let vb: simd<f32, 4> = std.simd.f32x4.splat(bias_v)
+                let t: u64 = 0u64
+                while t + 4u64 <= seq_len {
+                    std.simd.f32x4.store_slice(vb, mut out_chunk, o_base + t)
+                    t = t + 4u64
+                }
+                while t < seq_len {
+                    out_chunk[o_base + t] = bias_v
+                    t = t + 1u64
+                }
+                let k: u64 = 0u64
+                while k < k_size {
+                    let wv: f32 = w[w_base + k]
+                    let vw: simd<f32, 4> = std.simd.f32x4.splat(wv)
+                    let shift: u64 = pad_left - k * dilation
+                    if shift < seq_len {
+                        let t_start: u64 = shift
+                        let ti: u64 = t_start
+                        while ti + 4u64 <= seq_len {
+                            let vx = std.simd.f32x4.load_slice(x, x_base + ti - shift)
+                            let vo = std.simd.f32x4.load_slice(out_chunk, o_base + ti)
+                            std.simd.f32x4.store_slice(std.simd.f32x4.fma(vx, vw, vo), mut out_chunk, o_base + ti)
+                            ti = ti + 4u64
+                        }
+                        while ti < seq_len {
+                            out_chunk[o_base + ti] = out_chunk[o_base + ti] + x[x_base + ti - shift] * wv
+                            ti = ti + 1u64
+                        }
+                    }
+                    k = k + 1u64
+                }
+                loc = loc + 1u64
+            }
+        })
+        return
+    }
+    let oc: u64 = 0u64
+    while oc < out_c {
+        let bias_v: f32 = if oc < b.len() { b[oc] } else { 0.0f32 }
+        let o_base: u64 = oc * seq_len
+        let t: u64 = 0u64
+        while t < seq_len {
+            out[o_base + t] = bias_v
             t = t + 1u64
+        }
+        let ic: u64 = 0u64
+        while ic < in_c {
+            let w_base: u64 = (oc * in_c + ic) * k_size
+            let x_base: u64 = ic * seq_len
+            let k: u64 = 0u64
+            while k < k_size {
+                let wv: f32 = w[w_base + k]
+                let vw: simd<f32, 4> = std.simd.f32x4.splat(wv)
+                let shift: u64 = pad_left - k * dilation
+                if shift < seq_len {
+                    let ti: u64 = shift
+                    while ti + 4u64 <= seq_len {
+                        let vx = std.simd.f32x4.load_slice(x, x_base + ti - shift)
+                        let vo = std.simd.f32x4.load_slice(out, o_base + ti)
+                        std.simd.f32x4.store_slice(std.simd.f32x4.fma(vx, vw, vo), mut out, o_base + ti)
+                        ti = ti + 4u64
+                    }
+                    while ti < seq_len {
+                        out[o_base + ti] = out[o_base + ti] + x[x_base + ti - shift] * wv
+                        ti = ti + 1u64
+                    }
+                }
+                k = k + 1u64
+            }
+            ic = ic + 1u64
         }
         oc = oc + 1u64
     }
 }
 
-// Causal ConvTranspose1d (upsample by stride, kernel_size = 2 * stride)
+// Causal ConvTranspose1d (upsample by stride, kernel_size = 2 * stride; parallel over out_c + SIMD)
 @overflow(wrap)
 pub fn causal_conv_transpose1d(
     x: [f32],
@@ -271,59 +334,98 @@ pub fn causal_conv_transpose1d(
     k_size: u64,
     stride: u64,
     mut out: [f32],
-) {
+) needs { std.tasks.Tasks } {
+    if out_c == 0u64 || in_len == 0u64 { return }
     let out_len: u64 = in_len * stride
-    let oc: u64 = 0u64
-    while oc < out_c {
-        let bv: f32 = if oc < b.len() { b[oc] } else { 0.0f32 }
-        let ot: u64 = 0u64
-        while ot < out_len {
-            out[oc * out_len + ot] = bv
-            ot = ot + 1u64
-        }
-        oc = oc + 1u64
-    }
+    let total_out: u64 = out_c * out_len
+    let oc_chunk: u64 = if out_c >= 64u64 { 16u64 } else if out_c >= 16u64 { 4u64 } else { out_c }
 
-    let ic: u64 = 0u64
-    while ic < in_c {
-        let it: u64 = 0u64
-        while it < in_len {
-            let xv: f32 = x[ic * in_len + it]
-            let ot_base: u64 = it * stride
-            oc = 0u64
-            while oc < out_c {
-                let w_base: u64 = (ic * out_c + oc) * k_size
-                let k: u64 = 0u64
-                while k < k_size {
-                    let ot: u64 = ot_base + k
-                    if ot < out_len {
-                        out[oc * out_len + ot] = out[oc * out_len + ot] + xv * w[w_base + k]
-                    }
-                    k = k + 1u64
-                }
-                oc = oc + 1u64
+    std.tasks.par_for_chunks_mut(mut out[0u64..total_out], oc_chunk * out_len, { chunk_idx, mut out_chunk =>
+        let base_oc: u64 = chunk_idx * oc_chunk
+        let n_oc: u64 = out_chunk.len() / out_len
+        let loc: u64 = 0u64
+        while loc < n_oc {
+            let oc: u64 = base_oc + loc
+            let bv: f32 = if oc < b.len() { b[oc] } else { 0.0f32 }
+            let o_base: u64 = loc * out_len
+            let vb: simd<f32, 4> = std.simd.f32x4.splat(bv)
+            let ot: u64 = 0u64
+            while ot + 4u64 <= out_len {
+                std.simd.f32x4.store_slice(vb, mut out_chunk, o_base + ot)
+                ot = ot + 4u64
             }
-            it = it + 1u64
+            while ot < out_len {
+                out_chunk[o_base + ot] = bv
+                ot = ot + 1u64
+            }
+
+            let ic: u64 = 0u64
+            while ic < in_c {
+                let x_base: u64 = ic * in_len
+                let w_base: u64 = (ic * out_c + oc) * k_size
+                let it: u64 = 0u64
+                while it < in_len {
+                    let xv: f32 = x[x_base + it]
+                    let ot_base: u64 = it * stride
+                    if ot_base + k_size <= out_len {
+                        let vx: simd<f32, 4> = std.simd.f32x4.splat(xv)
+                        let k: u64 = 0u64
+                        while k + 4u64 <= k_size {
+                            let vw = std.simd.f32x4.load_slice(w, w_base + k)
+                            let vo = std.simd.f32x4.load_slice(out_chunk, o_base + ot_base + k)
+                            std.simd.f32x4.store_slice(std.simd.f32x4.fma(vx, vw, vo), mut out_chunk, o_base + ot_base + k)
+                            k = k + 4u64
+                        }
+                        while k < k_size {
+                            out_chunk[o_base + ot_base + k] = out_chunk[o_base + ot_base + k] + xv * w[w_base + k]
+                            k = k + 1u64
+                        }
+                    } else {
+                        let k: u64 = 0u64
+                        while k < k_size {
+                            let ot_i: u64 = ot_base + k
+                            if ot_i < out_len {
+                                out_chunk[o_base + ot_i] = out_chunk[o_base + ot_i] + xv * w[w_base + k]
+                            }
+                            k = k + 1u64
+                        }
+                    }
+                    it = it + 1u64
+                }
+                ic = ic + 1u64
+            }
+            loc = loc + 1u64
         }
-        ic = ic + 1u64
-    }
+    })
 }
 
-fn run_res_unit(mut x: [f32], ch: u64, seq_len: u64, ru: ResUnitWeights) {
-    let tmp1 = ztb_inferer.voxcpm_lm.zeros_f32(ch * seq_len)
-    let tmp2 = ztb_inferer.voxcpm_lm.zeros_f32(ch * seq_len)
+fn run_res_unit(
+    mut x: [f32],
+    ch: u64,
+    seq_len: u64,
+    ru: ResUnitWeights,
+    mut tmp1: [f32],
+    mut tmp2: [f32],
+) needs { std.tasks.Tasks } {
+    let total: u64 = ch * seq_len
     let i: u64 = 0u64
-    while i < ch * seq_len { tmp1[i] = x[i]; i = i + 1u64 }
+    while i < total { tmp1[i] = x[i]; i = i + 1u64 }
     ztb_inferer.codecs.snake1d_in_place(mut tmp1, ru.alpha0.view_of(), ch, seq_len)
-    causal_conv1d(tmp1.view_of(), ch, seq_len, ru.dw_w.view_of(), ru.dw_b.view_of(), ch, 7u64, ru.dilation, true, mut tmp2)
+    causal_conv1d(tmp1, ch, seq_len, ru.dw_w.view_of(), ru.dw_b.view_of(), ch, 7u64, ru.dilation, true, mut tmp2)
     ztb_inferer.codecs.snake1d_in_place(mut tmp2, ru.alpha1.view_of(), ch, seq_len)
-    causal_conv1d(tmp2.view_of(), ch, seq_len, ru.pw_w.view_of(), ru.pw_b.view_of(), ch, 1u64, 1u64, false, mut tmp1)
+    causal_conv1d(tmp2, ch, seq_len, ru.pw_w.view_of(), ru.pw_b.view_of(), ch, 1u64, 1u64, false, mut tmp1)
     i = 0u64
-    while i < ch * seq_len { x[i] = x[i] + tmp1[i]; i = i + 1u64 }
+    while i + 4u64 <= total {
+        let vx = std.simd.f32x4.load_slice(x, i)
+        let vt = std.simd.f32x4.load_slice(tmp1, i)
+        std.simd.f32x4.store_slice(std.simd.f32x4.add(vx, vt), mut x, i)
+        i = i + 4u64
+    }
+    while i < total { x[i] = x[i] + tmp1[i]; i = i + 1u64 }
 }
 
 // Decode continuous latents [t_frames, 64] -> 48 kHz mono PCM [t_frames * 1920]
-pub fn decode_latents_48k(dec: AudioVaeV2Decoder, latents_tc: [f32], t_frames: u64) -> Vec<f32> {
+pub fn decode_latents_48k(dec: AudioVaeV2Decoder, latents_tc: [f32], t_frames: u64) -> Vec<f32> needs { std.tasks.Tasks } {
     if t_frames == 0u64 { return ztb_inferer.voxcpm_lm.zeros_f32(0u64) }
     // Transpose [T, 64] -> [64, T]
     let x0 = ztb_inferer.voxcpm_lm.zeros_f32(64u64 * t_frames)
@@ -361,11 +463,14 @@ pub fn decode_latents_48k(dec: AudioVaeV2Decoder, latents_tc: [f32], t_frames: u
         }
         ztb_inferer.codecs.snake1d_in_place(mut cur, st.alpha_in.view_of(), st.in_c, cur_len)
         let next_len: u64 = cur_len * st.rate
-        let nxt = ztb_inferer.voxcpm_lm.zeros_f32(st.out_c * next_len)
+        let stage_elems: u64 = st.out_c * next_len
+        let nxt = ztb_inferer.voxcpm_lm.zeros_f32(stage_elems)
+        let tmp1 = ztb_inferer.voxcpm_lm.zeros_f32(stage_elems)
+        let tmp2 = ztb_inferer.voxcpm_lm.zeros_f32(stage_elems)
         causal_conv_transpose1d(cur.view_of(), st.in_c, cur_len, st.up_w.view_of(), st.up_b.view_of(), st.out_c, 2u64 * st.rate, st.rate, mut nxt)
-        run_res_unit(mut nxt, st.out_c, next_len, st.res0)
-        run_res_unit(mut nxt, st.out_c, next_len, st.res1)
-        run_res_unit(mut nxt, st.out_c, next_len, st.res2)
+        run_res_unit(mut nxt, st.out_c, next_len, st.res0, mut tmp1, mut tmp2)
+        run_res_unit(mut nxt, st.out_c, next_len, st.res1, mut tmp1, mut tmp2)
+        run_res_unit(mut nxt, st.out_c, next_len, st.res2, mut tmp1, mut tmp2)
         cur = nxt
         cur_len = next_len
         s = s + 1u64
@@ -383,20 +488,22 @@ pub fn decode_latents_48k(dec: AudioVaeV2Decoder, latents_tc: [f32], t_frames: u
 }
 
 test "voxcpm_vae weight_norm and causal_conv1d + conv_transpose1d" {
-    let g: [f32; 1] = [2.0f32]
-    let v: [f32; 2] = [3.0f32, 4.0f32] // norm = 5.0 -> w = [1.2, 1.6]
-    let w = compute_weight_norm_conv(g, v, 1u64, 1u64, 2u64)
-    assert (w[0u64] - 1.2f32).abs() < 1.0e-5f32
-    assert (w[1u64] - 1.6f32).abs() < 1.0e-5f32
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let g: [f32; 1] = [2.0f32]
+        let v: [f32; 2] = [3.0f32, 4.0f32] // norm = 5.0 -> w = [1.2, 1.6]
+        let w = compute_weight_norm_conv(g, v, 1u64, 1u64, 2u64)
+        assert (w[0u64] - 1.2f32).abs() < 1.0e-5f32
+        assert (w[1u64] - 1.6f32).abs() < 1.0e-5f32
 
-    let x: [f32; 2] = [1.0f32, 2.0f32]
-    let b: [f32; 1] = [0.0f32]
-    let out: Vec<f32> = Vec.with_capacity<f32>(4u64)
-    let i: u64 = 0u64
-    while i < 4u64 { out.push(0.0f32); i = i + 1u64 }
-    causal_conv_transpose1d(x, 1u64, 2u64, w.view_of(), b, 1u64, 2u64, 2u64, mut out)
-    assert (out[0u64] - 1.2f32).abs() < 1.0e-5f32
-    assert (out[1u64] - 1.6f32).abs() < 1.0e-5f32
-    assert (out[2u64] - 2.4f32).abs() < 1.0e-5f32
-    assert (out[3u64] - 3.2f32).abs() < 1.0e-5f32
+        let x: [f32; 2] = [1.0f32, 2.0f32]
+        let b: [f32; 1] = [0.0f32]
+        let out: Vec<f32> = Vec.with_capacity<f32>(4u64)
+        let i: u64 = 0u64
+        while i < 4u64 { out.push(0.0f32); i = i + 1u64 }
+        causal_conv_transpose1d(x, 1u64, 2u64, w.view_of(), b, 1u64, 2u64, 2u64, mut out)
+        assert (out[0u64] - 1.2f32).abs() < 1.0e-5f32
+        assert (out[1u64] - 1.6f32).abs() < 1.0e-5f32
+        assert (out[2u64] - 2.4f32).abs() < 1.0e-5f32
+        assert (out[3u64] - 3.2f32).abs() < 1.0e-5f32
+    }
 }

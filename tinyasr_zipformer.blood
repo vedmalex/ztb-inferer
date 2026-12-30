@@ -1,0 +1,1370 @@
+namespace ztb_inferer.tinyasr_zipformer
+
+// Native Blood End-to-End TinyASR Zipformer2 + Hybrid LSTM/Stateless Decoder + TDT Joiner
+// Supports TZF3 INT4/INT8/F32 models (e.g. en-ru-uk.tzf) with 0 C/C++/Rust/Python dependencies.
+
+pub struct TzfLinear {
+    pub w_idx: u64
+    pub rows: u64
+    pub cols: u64
+    pub bias: Vec<f32>
+}
+
+pub struct TzfBiasNorm {
+    pub bias: Vec<f32>
+    pub scale: f32
+}
+
+pub struct TzfFeedForward {
+    pub inp: TzfLinear
+    pub out: TzfLinear
+}
+
+pub struct TzfAttnWeights {
+    pub in_proj: TzfLinear
+    pub pos: TzfLinear
+    pub heads: u64
+    pub qd: u64
+    pub pd: u64
+}
+
+pub struct TzfSelfAttn {
+    pub inp: TzfLinear
+    pub out: TzfLinear
+    pub heads: u64
+}
+
+pub struct TzfNonlinAttn {
+    pub inp: TzfLinear
+    pub out: TzfLinear
+    pub hid: u64
+}
+
+pub struct TzfConv {
+    pub inp: TzfLinear
+    pub causal_w: Vec<f32> // (k/2 + 1) * dim (tap-major)
+    pub causal_b: Vec<f32>
+    pub chunk_w: Vec<f32>  // k * dim (tap-major)
+    pub chunk_b: Vec<f32>
+    pub scale: Vec<f32>    // 2 * k * dim
+    pub out: TzfLinear
+    pub dim: u64
+    pub kernel: u64
+}
+
+pub struct TzfLayer {
+    pub attn: TzfAttnWeights
+    pub ff1: TzfFeedForward
+    pub ff2: TzfFeedForward
+    pub ff3: TzfFeedForward
+    pub nonlin: TzfNonlinAttn
+    pub sa1: TzfSelfAttn
+    pub sa2: TzfSelfAttn
+    pub conv1: TzfConv
+    pub conv2: TzfConv
+    pub norm: TzfBiasNorm
+    pub bypass: Vec<f32>
+    pub bypass_mid: Vec<f32>
+}
+
+pub struct TzfStack {
+    pub layers: Vec<TzfLayer>
+    pub dim: u64
+    pub ds: u64
+    pub down: Vec<f32>
+    pub combine: Vec<f32>
+}
+
+pub struct TzfEmbed {
+    pub c0_w: Vec<f32> // [8, 9] tap-major
+    pub c0_b: Vec<f32>
+    pub c1_w: Vec<f32> // [32, 72] tap-major
+    pub c1_b: Vec<f32>
+    pub c2_w: Vec<f32> // [128, 288] tap-major
+    pub c2_b: Vec<f32>
+    pub dw_w: Vec<f32> // [49, 128] tap-major
+    pub dw_b: Vec<f32>
+    pub pw1: TzfLinear
+    pub pw2: TzfLinear
+    pub out_w: Vec<f32> // [192, 2432] permuted (f, c)
+    pub out_b: Vec<f32>
+    pub norm: TzfBiasNorm
+}
+
+pub struct TzfLstm {
+    pub ih: TzfLinear
+    pub hh: TzfLinear
+    pub proj: TzfLinear
+    pub gate: f32
+    pub hidden: u64
+}
+
+pub struct Zipformer2Engine {
+    pub mdl: ztb_inferer.tinyasr.TzfModel
+    pub embed: TzfEmbed
+    pub lang_embed: Vec<f32> // [n_rows, 192]
+    pub stacks: Vec<TzfStack>
+    pub out_down: Vec<f32>
+    pub dec_emb_idx: u64
+    pub dec_conv: Vec<f32> // [512, 4, 2]
+    pub lstm: TzfLstm
+    pub joiner_enc: TzfLinear
+    pub joiner_dec: TzfLinear
+    pub joiner_out: TzfLinear
+    pub joiner_dur: TzfLinear
+    pub pos_dim: u64
+    pub dec_dim: u64
+    pub joiner_dim: u64
+    pub vocab: u64
+    pub shared: u64
+    pub lang_size: u64
+}
+
+fn zeros(n: u64) -> Vec<f32> {
+    ztb_inferer.voxcpm_lm.zeros_f32(n)
+}
+
+@inline
+fn sigmoid(x: f32) -> f32 {
+    1.0f32 / (1.0f32 + (-x).exp())
+}
+
+fn find_tensor_idx(mdl: ztb_inferer.tinyasr.TzfModel, name: str) -> u64 fails { ztb_inferer.tinyasr.TzfError } {
+    let i: u64 = 0u64
+    while i < mdl.tensors.len() {
+        if mdl.tensors[i].name == name { return i }
+        i = i + 1u64
+    }
+    fail ztb_inferer.tinyasr.TzfError.MissingTensor(name.clone())
+}
+
+// Dequantize any TzfTensor (F32 / INT8 / INT4) to flat f32 Vec
+@overflow(wrap)
+pub fn dequant_tzf_tensor(data: [u8], t: ztb_inferer.tinyasr.TzfTensor) -> Vec<f32> {
+    let total: u64 = t.rows * t.cols
+    let out = zeros(total)
+    if !t.is_int {
+        let i: u64 = 0u64
+        while i < total {
+            out[i] = ztb_inferer.voxcpm_lm.read_f32_le(data, t.raw_off + i * 4u64)
+            i = i + 1u64
+        }
+        return out
+    }
+    let groups_per_row: u64 = t.row_padded / t.group
+    let scale_stride: u64 = if t.scale_is_f16 { 2u64 } else { 4u64 }
+    let r: u64 = 0u64
+    while r < t.rows {
+        let row_base: u64 = r * t.row_padded
+        let sc_row_base: u64 = t.scale_off + r * groups_per_row * scale_stride
+        let g: u64 = 0u64
+        while g < groups_per_row {
+            let sc_off: u64 = sc_row_base + g * scale_stride
+            let sc: f32 = if t.scale_is_f16 {
+                ztb_inferer.kernels.read_f16_le(data, sc_off)
+            } else {
+                ztb_inferer.voxcpm_lm.read_f32_le(data, sc_off)
+            }
+            let c0: u64 = g * t.group
+            let c_end: u64 = if c0 + t.group < t.cols { c0 + t.group } else { t.cols }
+            let c: u64 = c0
+            while c < c_end {
+                let idx: u64 = row_base + c
+                let q: i32 = if t.bits == 8u8 {
+                    let b: u8 = data[t.raw_off + idx]
+                    if b >= 128u8 { b.to_i32() - 256i32 } else { b.to_i32() }
+                } else {
+                    let byte: u8 = data[t.raw_off + idx / 2u64]
+                    let nib: u8 = if (idx & 1u64) == 0u64 { byte & 0x0Fu8 } else { byte >> 4u8 }
+                    nib.to_i32() - 8i32
+                }
+                out[r * t.cols + c] = q.to_f32() * sc
+                c = c + 1u64
+            }
+            g = g + 1u64
+        }
+        r = r + 1u64
+    }
+    out
+}
+
+@overflow(wrap)
+fn dequant_tzf_row(data: [u8], t: ztb_inferer.tinyasr.TzfTensor, row: u64, mut out: [f32]) {
+    if !t.is_int {
+        let base: u64 = t.raw_off + row * t.cols * 4u64
+        let c: u64 = 0u64
+        while c < t.cols {
+            out[c] = ztb_inferer.voxcpm_lm.read_f32_le(data, base + c * 4u64)
+            c = c + 1u64
+        }
+        return
+    }
+    let groups_per_row: u64 = t.row_padded / t.group
+    let scale_stride: u64 = if t.scale_is_f16 { 2u64 } else { 4u64 }
+    let row_base: u64 = row * t.row_padded
+    let sc_row_base: u64 = t.scale_off + row * groups_per_row * scale_stride
+    let g: u64 = 0u64
+    while g < groups_per_row {
+        let sc_off: u64 = sc_row_base + g * scale_stride
+        let sc: f32 = if t.scale_is_f16 {
+            ztb_inferer.kernels.read_f16_le(data, sc_off)
+        } else {
+            ztb_inferer.voxcpm_lm.read_f32_le(data, sc_off)
+        }
+        let c0: u64 = g * t.group
+        let c_end: u64 = if c0 + t.group < t.cols { c0 + t.group } else { t.cols }
+        let c: u64 = c0
+        while c < c_end {
+            let idx: u64 = row_base + c
+            let q: i32 = if t.bits == 8u8 {
+                let b: u8 = data[t.raw_off + idx]
+                if b >= 128u8 { b.to_i32() - 256i32 } else { b.to_i32() }
+            } else {
+                let byte: u8 = data[t.raw_off + idx / 2u64]
+                let nib: u8 = if (idx & 1u64) == 0u64 { byte & 0x0Fu8 } else { byte >> 4u8 }
+                nib.to_i32() - 8i32
+            }
+            out[c] = q.to_f32() * sc
+            c = c + 1u64
+        }
+        g = g + 1u64
+    }
+}
+
+fn load_vec(data: [u8], mdl: ztb_inferer.tinyasr.TzfModel, name: str) -> Vec<f32> fails { ztb_inferer.tinyasr.TzfError } {
+    let idx = find_tensor_idx(mdl, name)?
+    dequant_tzf_tensor(data, mdl.tensors[idx])
+}
+
+fn load_lin(data: [u8], mdl: ztb_inferer.tinyasr.TzfModel, prefix: str, has_bias: bool) -> TzfLinear fails { ztb_inferer.tinyasr.TzfError } {
+    let wi = find_tensor_idx(mdl, "${prefix}.weight")?
+    let t = mdl.tensors[wi]
+    let bias = if has_bias { load_vec(data, mdl, "${prefix}.bias")? } else { zeros(0u64) }
+    TzfLinear { w_idx: wi, rows: t.rows, cols: t.cols, bias: bias }
+}
+
+fn load_bn(data: [u8], mdl: ztb_inferer.tinyasr.TzfModel, prefix: str) -> TzfBiasNorm fails { ztb_inferer.tinyasr.TzfError } {
+    let b = load_vec(data, mdl, "${prefix}.bias")?
+    let ls = load_vec(data, mdl, "${prefix}.log_scale")?
+    TzfBiasNorm { bias: b, scale: ls[0u64].exp() }
+}
+
+fn load_ff(data: [u8], mdl: ztb_inferer.tinyasr.TzfModel, prefix: str) -> TzfFeedForward fails { ztb_inferer.tinyasr.TzfError } {
+    TzfFeedForward {
+        inp: load_lin(data, mdl, "${prefix}.in_proj", true)?,
+        out: load_lin(data, mdl, "${prefix}.out_proj", true)?,
+    }
+}
+
+fn transpose_2d(src: [f32], rows: u64, cols: u64) -> Vec<f32> {
+    let dst = zeros(rows * cols)
+    let r: u64 = 0u64
+    while r < rows {
+        let c: u64 = 0u64
+        while c < cols {
+            dst[c * rows + r] = src[r * cols + c]
+            c = c + 1u64
+        }
+        r = r + 1u64
+    }
+    dst
+}
+
+fn load_conv(data: [u8], mdl: ztb_inferer.tinyasr.TzfModel, prefix: str, dim: u64, kernel: u64) -> TzfConv fails { ztb_inferer.tinyasr.TzfError } {
+    let inp = load_lin(data, mdl, "${prefix}.in_proj", true)?
+    let out = load_lin(data, mdl, "${prefix}.out_proj", true)?
+    let half: u64 = kernel / 2u64 + 1u64
+    let cw_raw = load_vec(data, mdl, "${prefix}.depthwise_conv.causal_conv.weight")?
+    let cb = load_vec(data, mdl, "${prefix}.depthwise_conv.causal_conv.bias")?
+    let kw_raw = load_vec(data, mdl, "${prefix}.depthwise_conv.chunkwise_conv.weight")?
+    let kb = load_vec(data, mdl, "${prefix}.depthwise_conv.chunkwise_conv.bias")?
+    let sc_raw = load_vec(data, mdl, "${prefix}.depthwise_conv.chunkwise_conv_scale")?
+    // sc_raw is [2, dim, kernel] -> transpose each half [dim, kernel] -> [kernel, dim]
+    let sc = zeros(2u64 * kernel * dim)
+    let h: u64 = 0u64
+    while h < 2u64 {
+        let d: u64 = 0u64
+        while d < dim {
+            let k: u64 = 0u64
+            while k < kernel {
+                sc[(h * kernel + k) * dim + d] = sc_raw[(h * dim + d) * kernel + k]
+                k = k + 1u64
+            }
+            d = d + 1u64
+        }
+        h = h + 1u64
+    }
+    TzfConv {
+        inp: inp,
+        causal_w: transpose_2d(cw_raw.view_of(), dim, half),
+        causal_b: cb,
+        chunk_w: transpose_2d(kw_raw.view_of(), dim, kernel),
+        chunk_b: kb,
+        scale: sc,
+        out: out,
+        dim: dim,
+        kernel: kernel,
+    }
+}
+
+fn softmax_vec(src: [f32]) -> Vec<f32> {
+    let out = zeros(src.len())
+    let i: u64 = 0u64
+    while i < src.len() { out[i] = src[i]; i = i + 1u64 }
+    ztb_inferer.kernels.softmax_in_place(mut out)
+    out
+}
+
+fn permute_conv3_w(src: [f32], cout: u64, cin: u64) -> Vec<f32> {
+    let kk: u64 = 9u64 * cin
+    let dst = zeros(cout * kk)
+    let oc: u64 = 0u64
+    while oc < cout {
+        let p: u64 = 0u64
+        while p < kk {
+            let src_p: u64 = (p % cin) * 9u64 + p / cin
+            dst[oc * kk + p] = src[oc * kk + src_p]
+            p = p + 1u64
+        }
+        oc = oc + 1u64
+    }
+    dst
+}
+
+pub fn load_zipformer2(data: [u8], move mdl: ztb_inferer.tinyasr.TzfModel) -> Zipformer2Engine fails { ztb_inferer.tinyasr.TzfError } {
+    // 1. Front-end Embed
+    let c0_raw = load_vec(data, mdl, "encoder_embed.conv.0.weight")?
+    let c0_b = load_vec(data, mdl, "encoder_embed.conv.0.bias")?
+    let c1_raw = load_vec(data, mdl, "encoder_embed.conv.4.weight")?
+    let c1_b = load_vec(data, mdl, "encoder_embed.conv.4.bias")?
+    let c2_raw = load_vec(data, mdl, "encoder_embed.conv.7.weight")?
+    let c2_b = load_vec(data, mdl, "encoder_embed.conv.7.bias")?
+    let dw_raw = load_vec(data, mdl, "encoder_embed.convnext.depthwise_conv.weight")?
+    let dw_b = load_vec(data, mdl, "encoder_embed.convnext.depthwise_conv.bias")?
+    let pw1 = load_lin(data, mdl, "encoder_embed.convnext.pointwise_conv1", true)?
+    let pw2 = load_lin(data, mdl, "encoder_embed.convnext.pointwise_conv2", true)?
+    let eout_raw = load_vec(data, mdl, "encoder_embed.out.weight")?
+    let eout_b = load_vec(data, mdl, "encoder_embed.out.bias")?
+    // Permute encoder_embed.out.weight [192, 128*19] from (c, f) to (f, c)
+    let eout_w = zeros(192u64 * 2432u64)
+    let r: u64 = 0u64
+    while r < 192u64 {
+        let f: u64 = 0u64
+        while f < 19u64 {
+            let c: u64 = 0u64
+            while c < 128u64 {
+                eout_w[r * 2432u64 + f * 128u64 + c] = eout_raw[r * 2432u64 + c * 19u64 + f]
+                c = c + 1u64
+            }
+            f = f + 1u64
+        }
+        r = r + 1u64
+    }
+    let embed = TzfEmbed {
+        c0_w: permute_conv3_w(c0_raw.view_of(), 8u64, 1u64),
+        c0_b: c0_b,
+        c1_w: permute_conv3_w(c1_raw.view_of(), 32u64, 8u64),
+        c1_b: c1_b,
+        c2_w: permute_conv3_w(c2_raw.view_of(), 128u64, 32u64),
+        c2_b: c2_b,
+        dw_w: transpose_2d(dw_raw.view_of(), 128u64, 49u64),
+        dw_b: dw_b,
+        pw1: pw1,
+        pw2: pw2,
+        out_w: eout_w,
+        out_b: eout_b,
+        norm: load_bn(data, mdl, "encoder_embed.out_norm")?,
+    }
+
+    let lang_embed = load_vec(data, mdl, "lang_embed.weight")?
+
+    // 2. 6 Zipformer2 Stacks
+    let n_layers_arr: [u64; 6] = [2u64, 2u64, 3u64, 3u64, 3u64, 2u64]
+    let ds_arr: [u64; 6] = [1u64, 2u64, 4u64, 8u64, 4u64, 2u64]
+    let dim_arr: [u64; 6] = [192u64, 256u64, 384u64, 512u64, 384u64, 256u64]
+    let heads_arr: [u64; 6] = [4u64, 4u64, 4u64, 8u64, 4u64, 4u64]
+    let kern_arr: [u64; 6] = [31u64, 31u64, 15u64, 15u64, 15u64, 31u64]
+
+    let stacks: Vec<TzfStack> = Vec.with_capacity<TzfStack>(6u64)
+    let s: u64 = 0u64
+    while s < 6u64 {
+        let nl: u64 = n_layers_arr[s]
+        let dim: u64 = dim_arr[s]
+        let ds: u64 = ds_arr[s]
+        let heads: u64 = heads_arr[s]
+        let kern: u64 = kern_arr[s]
+        let layers: Vec<TzfLayer> = Vec.with_capacity<TzfLayer>(nl)
+        let l: u64 = 0u64
+        while l < nl {
+            let p = if ds == 1u64 {
+                "encoder.encoders.$s.layers.$l"
+            } else {
+                "encoder.encoders.$s.encoder.layers.$l"
+            }
+            let sa_w = TzfAttnWeights {
+                in_proj: load_lin(data, mdl, "${p}.self_attn_weights.in_proj", true)?,
+                pos: load_lin(data, mdl, "${p}.self_attn_weights.linear_pos", false)?,
+                heads: heads,
+                qd: 32u64,
+                pd: 4u64,
+            }
+            let nl_in = load_lin(data, mdl, "${p}.nonlin_attention.in_proj", true)?
+            let nl_hid: u64 = nl_in.rows / 3u64
+            layers.push(TzfLayer {
+                attn: sa_w,
+                ff1: load_ff(data, mdl, "${p}.feed_forward1")?,
+                ff2: load_ff(data, mdl, "${p}.feed_forward2")?,
+                ff3: load_ff(data, mdl, "${p}.feed_forward3")?,
+                nonlin: TzfNonlinAttn {
+                    inp: nl_in,
+                    out: load_lin(data, mdl, "${p}.nonlin_attention.out_proj", true)?,
+                    hid: nl_hid,
+                },
+                sa1: TzfSelfAttn {
+                    inp: load_lin(data, mdl, "${p}.self_attn1.in_proj", true)?,
+                    out: load_lin(data, mdl, "${p}.self_attn1.out_proj", true)?,
+                    heads: heads,
+                },
+                sa2: TzfSelfAttn {
+                    inp: load_lin(data, mdl, "${p}.self_attn2.in_proj", true)?,
+                    out: load_lin(data, mdl, "${p}.self_attn2.out_proj", true)?,
+                    heads: heads,
+                },
+                conv1: load_conv(data, mdl, "${p}.conv_module1", dim, kern)?,
+                conv2: load_conv(data, mdl, "${p}.conv_module2", dim, kern)?,
+                norm: load_bn(data, mdl, "${p}.norm")?,
+                bypass: load_vec(data, mdl, "${p}.bypass.bypass_scale")?,
+                bypass_mid: load_vec(data, mdl, "${p}.bypass_mid.bypass_scale")?,
+            })
+            l = l + 1u64
+        }
+        let down = if ds > 1u64 {
+            let db = load_vec(data, mdl, "encoder.encoders.$s.downsample.bias")?
+            softmax_vec(db.view_of())
+        } else {
+            zeros(0u64)
+        }
+        let combine = if ds > 1u64 {
+            load_vec(data, mdl, "encoder.encoders.$s.out_combiner.bypass_scale")?
+        } else {
+            zeros(0u64)
+        }
+        stacks.push(TzfStack {
+            layers: layers,
+            dim: dim,
+            ds: ds,
+            down: down,
+            combine: combine,
+        })
+        s = s + 1u64
+    }
+
+    let out_down_b = load_vec(data, mdl, "encoder.downsample_output.bias")?
+    let out_down = softmax_vec(out_down_b.view_of())
+
+    // 3. Decoder + LSTM + Joiner
+    let dec_emb_idx = find_tensor_idx(mdl, "decoder.embedding.weight")?
+    let dec_conv = load_vec(data, mdl, "decoder.conv.weight")?
+
+    let ih_w = find_tensor_idx(mdl, "decoder.lstm.weight_ih_l0")?
+    let hh_w = find_tensor_idx(mdl, "decoder.lstm.weight_hh_l0")?
+    let ih_b = load_vec(data, mdl, "decoder.lstm.bias_ih_l0")?
+    let hh_b = load_vec(data, mdl, "decoder.lstm.bias_hh_l0")?
+    let i: u64 = 0u64
+    while i < ih_b.len() { ih_b[i] = ih_b[i] + hh_b[i]; i = i + 1u64 }
+    let lstm_proj = load_lin(data, mdl, "decoder.lstm_proj", false)?
+    let gate_v = load_vec(data, mdl, "decoder.lstm_gate_m.g")?
+    let lstm = TzfLstm {
+        ih: TzfLinear { w_idx: ih_w, rows: mdl.tensors[ih_w].rows, cols: mdl.tensors[ih_w].cols, bias: ih_b },
+        hh: TzfLinear { w_idx: hh_w, rows: mdl.tensors[hh_w].rows, cols: mdl.tensors[hh_w].cols, bias: zeros(0u64) },
+        proj: lstm_proj,
+        gate: gate_v[0u64],
+        hidden: mdl.tensors[hh_w].cols,
+    }
+
+    let joiner_enc = load_lin(data, mdl, "joiner.encoder_proj", true)?
+    let joiner_dec = load_lin(data, mdl, "joiner.decoder_proj", true)?
+    let joiner_out = load_lin(data, mdl, "joiner.output_linear", true)?
+    let joiner_dur = load_lin(data, mdl, "joiner.duration_linear", true)?
+
+    Zipformer2Engine {
+        mdl: mdl,
+        embed: embed,
+        lang_embed: lang_embed,
+        stacks: stacks,
+        out_down: out_down,
+        dec_emb_idx: dec_emb_idx,
+        dec_conv: dec_conv,
+        lstm: lstm,
+        joiner_enc: joiner_enc,
+        joiner_dec: joiner_dec,
+        joiner_out: joiner_out,
+        joiner_dur: joiner_dur,
+        pos_dim: 48u64,
+        dec_dim: 512u64,
+        joiner_dim: 512u64,
+        vocab: 3104u64,
+        shared: 32u64,
+        lang_size: 1024u64,
+    }
+}
+
+// Batched linear projection: x [t, cols] -> out [t, rows] using direct INT4/INT8/F32 + PoolTasks
+@overflow(wrap)
+fn apply_linear_batch(
+    data: [u8],
+    mdl: ztb_inferer.tinyasr.TzfModel,
+    lin: TzfLinear,
+    x: [f32],
+    t_rows: u64,
+) -> Vec<f32> needs { std.tasks.Tasks } {
+    let rows: u64 = lin.rows
+    let cols: u64 = lin.cols
+    let out = zeros(t_rows * rows)
+    let ten = mdl.tensors[lin.w_idx]
+    let has_b: bool = lin.bias.len() >= rows
+
+    let use_sdot: bool = ten.is_int && ten.bits == 4u8 && ten.group >= 32u64 && (ten.group % 32u64) == 0u64 && (cols % 32u64) == 0u64 && (ten.row_padded % 2u64) == 0u64
+
+    if t_rows == 1u64 {
+        if use_sdot {
+            let nb: u64 = cols / 32u64
+            let xd = zeros(nb)
+            let xq: Vec<i8> = Vec.with_capacity<i8>(cols)
+            let xsum: Vec<i32> = Vec.with_capacity<i32>(nb)
+            let qi: u64 = 0u64
+            while qi < cols { xq.push(0i8); qi = qi + 1u64 }
+            qi = 0u64
+            while qi < nb { xsum.push(0i32); qi = qi + 1u64 }
+            ztb_inferer.tinyasr.quantize_x_i8_32(x[0u64..cols], cols, mut xd, mut xq, mut xsum)
+            ztb_inferer.tinyasr.matvec_tzf_int4_sdot(data, ten, xd.view_of(), xq.view_of(), xsum.view_of(), mut out)
+        } else if ten.is_int && ten.bits == 4u8 {
+            ztb_inferer.tinyasr.matvec_tzf_int4(data, ten, x[0u64..cols], mut out)
+        } else {
+            let wf = dequant_tzf_tensor(data, ten)
+            let r: u64 = 0u64
+            while r < rows {
+                out[r] = ztb_inferer.kernels.dot_f32(wf.view_of()[r * cols..(r + 1u64) * cols], x[0u64..cols])
+                r = r + 1u64
+            }
+        }
+        if has_b {
+            let r: u64 = 0u64
+            while r < rows { out[r] = out[r] + lin.bias[r]; r = r + 1u64 }
+        }
+        return out
+    }
+
+    let chunk_t: u64 = if t_rows >= 32u64 { 8u64 } else if t_rows >= 8u64 { 2u64 } else { 1u64 }
+    if use_sdot {
+        let nb: u64 = cols / 32u64
+        std.tasks.par_for_chunks_mut(mut out[0u64..t_rows * rows], chunk_t * rows, { c_idx, mut o_chunk =>
+            let base_t: u64 = c_idx * chunk_t
+            let nt: u64 = o_chunk.len() / rows
+            let xd = zeros(nb)
+            let xq: Vec<i8> = Vec.with_capacity<i8>(cols)
+            let xsum: Vec<i32> = Vec.with_capacity<i32>(nb)
+            let qi: u64 = 0u64
+            while qi < cols { xq.push(0i8); qi = qi + 1u64 }
+            qi = 0u64
+            while qi < nb { xsum.push(0i32); qi = qi + 1u64 }
+            let ti: u64 = 0u64
+            while ti < nt {
+                let x_row = x[(base_t + ti) * cols..(base_t + ti + 1u64) * cols]
+                ztb_inferer.tinyasr.quantize_x_i8_32(x_row, cols, mut xd, mut xq, mut xsum)
+                ztb_inferer.tinyasr.matvec_tzf_int4_sdot(data, ten, xd.view_of(), xq.view_of(), xsum.view_of(), mut o_chunk[ti * rows..(ti + 1u64) * rows])
+                if has_b {
+                    let r: u64 = 0u64
+                    while r < rows {
+                        o_chunk[ti * rows + r] = o_chunk[ti * rows + r] + lin.bias[r]
+                        r = r + 1u64
+                    }
+                }
+                ti = ti + 1u64
+            }
+        })
+    } else if ten.is_int && ten.bits == 4u8 {
+        std.tasks.par_for_chunks_mut(mut out[0u64..t_rows * rows], chunk_t * rows, { c_idx, mut o_chunk =>
+            let base_t: u64 = c_idx * chunk_t
+            let nt: u64 = o_chunk.len() / rows
+            let ti: u64 = 0u64
+            while ti < nt {
+                let x_row = x[(base_t + ti) * cols..(base_t + ti + 1u64) * cols]
+                ztb_inferer.tinyasr.matvec_tzf_int4(data, ten, x_row, mut o_chunk[ti * rows..(ti + 1u64) * rows])
+                if has_b {
+                    let r: u64 = 0u64
+                    while r < rows {
+                        o_chunk[ti * rows + r] = o_chunk[ti * rows + r] + lin.bias[r]
+                        r = r + 1u64
+                    }
+                }
+                ti = ti + 1u64
+            }
+        })
+    } else {
+        let wf = dequant_tzf_tensor(data, ten)
+        std.tasks.par_for_chunks_mut(mut out[0u64..t_rows * rows], chunk_t * rows, { c_idx, mut o_chunk =>
+            let base_t: u64 = c_idx * chunk_t
+            let nt: u64 = o_chunk.len() / rows
+            let ti: u64 = 0u64
+            while ti < nt {
+                let x_row = x[(base_t + ti) * cols..(base_t + ti + 1u64) * cols]
+                let r: u64 = 0u64
+                while r < rows {
+                    let v: f32 = ztb_inferer.kernels.dot_f32(wf.view_of()[r * cols..(r + 1u64) * cols], x_row)
+                    o_chunk[ti * rows + r] = if has_b { v + lin.bias[r] } else { v }
+                    r = r + 1u64
+                }
+                ti = ti + 1u64
+            }
+        })
+    }
+    out
+}
+
+@overflow(wrap)
+fn apply_dense_batch(w: [f32], b: [f32], rows: u64, cols: u64, x: [f32], t_rows: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+    let out = zeros(t_rows * rows)
+    let chunk_t: u64 = if t_rows >= 32u64 { 8u64 } else if t_rows >= 8u64 { 2u64 } else { 1u64 }
+    std.tasks.par_for_chunks_mut(mut out[0u64..t_rows * rows], chunk_t * rows, { c_idx, mut o_chunk =>
+        let base_t: u64 = c_idx * chunk_t
+        let nt: u64 = o_chunk.len() / rows
+        let ti: u64 = 0u64
+        while ti < nt {
+            let x_row = x[(base_t + ti) * cols..(base_t + ti + 1u64) * cols]
+            let r: u64 = 0u64
+            while r < rows {
+                o_chunk[ti * rows + r] = b[r] + ztb_inferer.kernels.dot_f32(w[r * cols..(r + 1u64) * cols], x_row)
+                r = r + 1u64
+            }
+            ti = ti + 1u64
+        }
+    })
+    out
+}
+
+@overflow(wrap)
+fn apply_bn_in_place(bn: TzfBiasNorm, mut x: [f32], t_rows: u64) {
+    let d: u64 = bn.bias.len()
+    let inv_d: f32 = 1.0f32 / d.to_f32()
+    let ti: u64 = 0u64
+    while ti < t_rows {
+        let base: u64 = ti * d
+        let ss: f32 = 0.0f32
+        let c: u64 = 0u64
+        while c < d {
+            let diff: f32 = x[base + c] - bn.bias[c]
+            ss = ss + diff * diff
+            c = c + 1u64
+        }
+        let s: f32 = bn.scale / (ss * inv_d + 1.0e-12f32).sqrt()
+        c = 0u64
+        while c < d {
+            x[base + c] = x[base + c] * s
+            c = c + 1u64
+        }
+        ti = ti + 1u64
+    }
+}
+
+@overflow(wrap)
+fn apply_bypass(orig: [f32], mut x: [f32], scale: [f32], t_rows: u64) {
+    let d: u64 = scale.len()
+    let ti: u64 = 0u64
+    while ti < t_rows {
+        let base: u64 = ti * d
+        let c: u64 = 0u64
+        while c < d {
+            x[base + c] = orig[base + c] + (x[base + c] - orig[base + c]) * scale[c]
+            c = c + 1u64
+        }
+        ti = ti + 1u64
+    }
+}
+
+@overflow(wrap)
+fn conv3_run(
+    x: [f32], t: u64, f: u64, cin: u64,
+    w: [f32], b: [f32], cout: u64,
+    st: u64, sf: u64, pf: u64, pad_t: u64,
+) -> (Vec<f32>, u64, u64) needs { std.tasks.Tasks } {
+    let to: u64 = (t - 3u64) / st + 1u64
+    let fo: u64 = (f + 2u64 * pf - 3u64) / sf + 1u64
+    let kk: u64 = 9u64 * cin
+    let col = zeros(to * fo * kk)
+    let i: u64 = 0u64
+    while i < to {
+        let j: u64 = 0u64
+        while j < fo {
+            let dst_base: u64 = (i * fo + j) * kk
+            let a: u64 = 0u64
+            while a < 3u64 {
+                let bb: u64 = 0u64
+                while bb < 3u64 {
+                    let tt: u64 = i * st + a
+                    let ff_i: i64 = (j * sf + bb).to_i64() - pf.to_i64()
+                    if ff_i >= 0i64 && ff_i.to_u64() < f {
+                        let s0: u64 = (tt * f + ff_i.to_u64()) * cin
+                        let tap_off: u64 = dst_base + (a * 3u64 + bb) * cin
+                        let ci: u64 = 0u64
+                        while ci < cin {
+                            col[tap_off + ci] = x[s0 + ci]
+                            ci = ci + 1u64
+                        }
+                    }
+                    bb = bb + 1u64
+                }
+                a = a + 1u64
+            }
+            j = j + 1u64
+        }
+        i = i + 1u64
+    }
+    let yb = apply_dense_batch(w, b, cout, kk, col.view_of(), to * fo)
+    let k: u64 = 0u64
+    while k < yb.len() { yb[k] = ztb_inferer.tinyasr.swoosh_r(yb[k]); k = k + 1u64 }
+    if pad_t == 0u64 {
+        return (yb, to, fo)
+    }
+    let out = zeros((to + 2u64 * pad_t) * fo * cout)
+    let off: u64 = pad_t * fo * cout
+    k = 0u64
+    while k < yb.len() { out[off + k] = yb[k]; k = k + 1u64 }
+    (out, to, fo)
+}
+
+@overflow(wrap)
+fn run_embed(data: [u8], mdl: ztb_inferer.tinyasr.TzfModel, emb: TzfEmbed, feats: [f32], t: u64) -> (Vec<f32>, u64) needs { std.tasks.Tasks } {
+    let (x0, t0, f0) = conv3_run(feats, t, 80u64, 1u64, emb.c0_w.view_of(), emb.c0_b.view_of(), 8u64, 1u64, 1u64, 1u64, 0u64)
+    let (x1, t1, f1) = conv3_run(x0.view_of(), t0, f0, 8u64, emb.c1_w.view_of(), emb.c1_b.view_of(), 32u64, 2u64, 2u64, 0u64, 0u64)
+    let (rows, tc, _) = conv3_run(x1.view_of(), t1, f1, 32u64, emb.c2_w.view_of(), emb.c2_b.view_of(), 128u64, 1u64, 2u64, 0u64, 3u64)
+
+    // ConvNeXt: 7x7 depthwise + pw1 (SwooshL) + pw2 + residual
+    let fw: u64 = 19u64
+    let c3: u64 = 128u64
+    let row_sz: u64 = fw * c3
+    let y = zeros(tc * row_sz)
+    let i: u64 = 0u64
+    while i < tc {
+        let f: u64 = 0u64
+        while f < fw {
+            let o_off: u64 = i * row_sz + f * c3
+            let c: u64 = 0u64
+            while c < c3 { y[o_off + c] = emb.dw_b[c]; c = c + 1u64 }
+            let dt: u64 = 0u64
+            while dt < 7u64 {
+                let df: u64 = 0u64
+                while df < 7u64 {
+                    let ff_i: i64 = f.to_i64() + df.to_i64() - 3i64
+                    if ff_i >= 0i64 && ff_i.to_u64() < fw {
+                        let w_off: u64 = (dt * 7u64 + df) * c3
+                        let r_off: u64 = (i + dt) * row_sz + ff_i.to_u64() * c3
+                        c = 0u64
+                        while c + 4u64 <= c3 {
+                            let vw = std.simd.f32x4.load_slice(emb.dw_w.view_of(), w_off + c)
+                            let vr = std.simd.f32x4.load_slice(rows.view_of(), r_off + c)
+                            let vy = std.simd.f32x4.load_slice(y.view_of(), o_off + c)
+                            std.simd.f32x4.store_slice(std.simd.f32x4.fma(vw, vr, vy), mut y, o_off + c)
+                            c = c + 4u64
+                        }
+                    }
+                    df = df + 1u64
+                }
+                dt = dt + 1u64
+            }
+            f = f + 1u64
+        }
+        i = i + 1u64
+    }
+    let h = apply_linear_batch(data, mdl, emb.pw1, y.view_of(), tc * fw)
+    let k: u64 = 0u64
+    while k < h.len() { h[k] = ztb_inferer.tinyasr.swoosh_l(h[k]); k = k + 1u64 }
+    let z = apply_linear_batch(data, mdl, emb.pw2, h.view_of(), tc * fw)
+    let r_start: u64 = 3u64 * row_sz
+    k = 0u64
+    while k < z.len() { z[k] = z[k] + rows[r_start + k]; k = k + 1u64 }
+
+    let out = apply_dense_batch(emb.out_w.view_of(), emb.out_b.view_of(), 192u64, 2432u64, z.view_of(), tc)
+    apply_bn_in_place(emb.norm, mut out, tc)
+    (out, tc)
+}
+
+@overflow(wrap)
+fn rel_pe(v: f32, dim: u64, mut out: [f32]) {
+    let cl: f32 = dim.to_f32().sqrt()
+    let sgn: f32 = if v > 0.0f32 { 1.0f32 } else if v < 0.0f32 { -1.0f32 } else { 0.0f32 }
+    let xc: f32 = cl * sgn * ((v.abs() + cl).ln() - cl.ln())
+    let ls: f32 = dim.to_f32() / 6.283185307179586f32
+    let a: f64 = (xc / ls).to_f64().atan()
+    let f: u64 = 0u64
+    while f < dim / 2u64 {
+        let (s, c) = (a * (f + 1u64).to_f64()).sin_cos()
+        out[2u64 * f] = c.to_f32()
+        out[2u64 * f + 1u64] = s.to_f32()
+        f = f + 1u64
+    }
+    out[dim - 1u64] = 1.0f32
+}
+
+@overflow(wrap)
+fn run_attn_weights(
+    data: [u8],
+    mdl: ztb_inferer.tinyasr.TzfModel,
+    aw: TzfAttnWeights,
+    x: [f32],
+    t: u64,
+    pe: [f32],
+) -> Vec<f32> needs { std.tasks.Tasks } {
+    let h: u64 = aw.heads
+    let qd: u64 = aw.qd
+    let pd: u64 = aw.pd
+    let y = apply_linear_batch(data, mdl, aw.in_proj, x, t)
+    let w_col: u64 = aw.in_proj.rows
+    let qdim: u64 = h * qd
+    let np: u64 = 2u64 * t - 1u64
+    let p = apply_linear_batch(data, mdl, aw.pos, pe, np)
+
+    let out = zeros(h * t * t)
+    std.tasks.par_for_chunks_mut(mut out[0u64..h * t * t], t * t, { hh, mut h_out =>
+        let i: u64 = 0u64
+        while i < t {
+            let qi = y.view_of()[i * w_col + hh * qd..i * w_col + (hh + 1u64) * qd]
+            let n0: u64 = t - 1u64 - i
+            let j: u64 = 0u64
+            while j < t {
+                let kj = y.view_of()[j * w_col + qdim + hh * qd..j * w_col + qdim + (hh + 1u64) * qd]
+                let sc: f32 = ztb_inferer.kernels.dot_f32(qi, kj)
+                let p_off: u64 = (n0 + j) * h * pd + hh * pd
+                let pq_off: u64 = i * w_col + 2u64 * qdim + hh * pd
+                let c: u64 = 0u64
+                while c < pd {
+                    sc = sc + y[pq_off + c] * p[p_off + c]
+                    c = c + 1u64
+                }
+                h_out[i * t + j] = sc
+                j = j + 1u64
+            }
+            ztb_inferer.kernels.softmax_in_place(mut h_out[i * t..(i + 1u64) * t])
+            i = i + 1u64
+        }
+    })
+    out
+}
+
+@overflow(wrap)
+fn weighted_sum(wts: [f32], heads: u64, t: u64, v: [f32], d: u64) -> Vec<f32> {
+    let vd: u64 = heads * d
+    let out = zeros(t * vd)
+    let hh: u64 = 0u64
+    while hh < heads {
+        let w_base: u64 = hh * t * t
+        let i: u64 = 0u64
+        while i < t {
+            let o_off: u64 = i * vd + hh * d
+            let j: u64 = 0u64
+            while j < t {
+                let wv: f32 = wts[w_base + i * t + j]
+                let v_off: u64 = j * vd + hh * d
+                let c: u64 = 0u64
+                let vw: simd<f32, 4> = std.simd.f32x4.splat(wv)
+                while c + 4u64 <= d {
+                    let vv = std.simd.f32x4.load_slice(v, v_off + c)
+                    let vo = std.simd.f32x4.load_slice(out.view_of(), o_off + c)
+                    std.simd.f32x4.store_slice(std.simd.f32x4.fma(vv, vw, vo), mut out, o_off + c)
+                    c = c + 4u64
+                }
+                while c < d {
+                    out[o_off + c] = out[o_off + c] + wv * v[v_off + c]
+                    c = c + 1u64
+                }
+                j = j + 1u64
+            }
+            i = i + 1u64
+        }
+        hh = hh + 1u64
+    }
+    out
+}
+
+@overflow(wrap)
+fn add_ff(data: [u8], mdl: ztb_inferer.tinyasr.TzfModel, ff: TzfFeedForward, mut x: [f32], t: u64) needs { std.tasks.Tasks } {
+    let h = apply_linear_batch(data, mdl, ff.inp, x, t)
+    let i: u64 = 0u64
+    while i < h.len() { h[i] = ztb_inferer.tinyasr.swoosh_l(h[i]); i = i + 1u64 }
+    let o = apply_linear_batch(data, mdl, ff.out, h.view_of(), t)
+    i = 0u64
+    while i < x.len() { x[i] = x[i] + o[i]; i = i + 1u64 }
+}
+
+@overflow(wrap)
+fn add_self_attn(data: [u8], mdl: ztb_inferer.tinyasr.TzfModel, sa: TzfSelfAttn, mut x: [f32], t: u64, wts: [f32]) needs { std.tasks.Tasks } {
+    let v = apply_linear_batch(data, mdl, sa.inp, x, t)
+    let d: u64 = sa.inp.rows / sa.heads
+    let o = weighted_sum(wts, sa.heads, t, v.view_of(), d)
+    let y = apply_linear_batch(data, mdl, sa.out, o.view_of(), t)
+    let i: u64 = 0u64
+    while i < x.len() { x[i] = x[i] + y[i]; i = i + 1u64 }
+}
+
+@overflow(wrap)
+fn add_nonlin_attn(data: [u8], mdl: ztb_inferer.tinyasr.TzfModel, na: TzfNonlinAttn, mut x: [f32], t: u64, wts: [f32]) needs { std.tasks.Tasks } {
+    let hid: u64 = na.hid
+    let z = apply_linear_batch(data, mdl, na.inp, x, t)
+    let xs = zeros(t * hid)
+    let i: u64 = 0u64
+    while i < t {
+        let zb: u64 = i * 3u64 * hid
+        let c: u64 = 0u64
+        while c < hid {
+            xs[i * hid + c] = z[zb + hid + c] * z[zb + c].tanh()
+            c = c + 1u64
+        }
+        i = i + 1u64
+    }
+    let o = weighted_sum(wts[0u64..t * t], 1u64, t, xs.view_of(), hid)
+    i = 0u64
+    while i < t {
+        let zb: u64 = i * 3u64 * hid + 2u64 * hid
+        let c: u64 = 0u64
+        while c < hid {
+            o[i * hid + c] = o[i * hid + c] * z[zb + c]
+            c = c + 1u64
+        }
+        i = i + 1u64
+    }
+    let y = apply_linear_batch(data, mdl, na.out, o.view_of(), t)
+    i = 0u64
+    while i < x.len() { x[i] = x[i] + y[i]; i = i + 1u64 }
+}
+
+@overflow(wrap)
+fn add_conv(data: [u8], mdl: ztb_inferer.tinyasr.TzfModel, cv: TzfConv, mut x: [f32], t: u64) needs { std.tasks.Tasks } {
+    let d: u64 = cv.dim
+    let k: u64 = cv.kernel
+    let lp: u64 = k / 2u64
+    let half: u64 = lp + 1u64
+    let z = apply_linear_batch(data, mdl, cv.inp, x, t)
+    let g = zeros(t * d)
+    let i: u64 = 0u64
+    while i < t {
+        let c: u64 = 0u64
+        while c < d {
+            g[i * d + c] = z[i * 2u64 * d + c] * sigmoid(z[i * 2u64 * d + d + c])
+            c = c + 1u64
+        }
+        i = i + 1u64
+    }
+
+    let yo = zeros(t * d)
+    let chunk_t: u64 = if t >= 32u64 { 8u64 } else if t >= 8u64 { 2u64 } else { 1u64 }
+    std.tasks.par_for_chunks_mut(mut yo[0u64..t * d], chunk_t * d, { c_idx, mut y_chunk =>
+        let base_t: u64 = c_idx * chunk_t
+        let nt: u64 = y_chunk.len() / d
+        let b_tmp = zeros(d)
+        let ti: u64 = 0u64
+        while ti < nt {
+            let row_i: u64 = base_t + ti
+            let o_off: u64 = ti * d
+            let c: u64 = 0u64
+            while c < d {
+                y_chunk[o_off + c] = cv.causal_b[c]
+                b_tmp[c] = cv.chunk_b[c]
+                c = c + 1u64
+            }
+            // Causal taps (u in 0..half, input at row_i + u - lp)
+            let u: u64 = 0u64
+            while u < half {
+                let src_i: i64 = row_i.to_i64() + u.to_i64() - lp.to_i64()
+                if src_i >= 0i64 && src_i.to_u64() < t {
+                    let s_off: u64 = src_i.to_u64() * d
+                    let w_off: u64 = u * d
+                    c = 0u64
+                    while c + 4u64 <= d {
+                        let vw = std.simd.f32x4.load_slice(cv.causal_w.view_of(), w_off + c)
+                        let vg = std.simd.f32x4.load_slice(g.view_of(), s_off + c)
+                        let vy = std.simd.f32x4.load_slice(y_chunk, o_off + c)
+                        std.simd.f32x4.store_slice(std.simd.f32x4.fma(vw, vg, vy), mut y_chunk, o_off + c)
+                        c = c + 4u64
+                    }
+                }
+                u = u + 1u64
+            }
+            // Chunkwise taps (u in 0..k, input at row_i + u - lp)
+            u = 0u64
+            while u < k {
+                let src_i: i64 = row_i.to_i64() + u.to_i64() - lp.to_i64()
+                if src_i >= 0i64 && src_i.to_u64() < t {
+                    let s_off: u64 = src_i.to_u64() * d
+                    let w_off: u64 = u * d
+                    c = 0u64
+                    while c + 4u64 <= d {
+                        let vw = std.simd.f32x4.load_slice(cv.chunk_w.view_of(), w_off + c)
+                        let vg = std.simd.f32x4.load_slice(g.view_of(), s_off + c)
+                        let vb = std.simd.f32x4.load_slice(b_tmp.view_of(), c)
+                        std.simd.f32x4.store_slice(std.simd.f32x4.fma(vw, vg, vb), mut b_tmp, c)
+                        c = c + 4u64
+                    }
+                }
+                u = u + 1u64
+            }
+            // Edge scale
+            let has_l: bool = row_i < k
+            let has_r: bool = if t < k { true } else { row_i >= t - k }
+            let l_off: u64 = if has_l { row_i * d } else { 0u64 }
+            let r_off: u64 = if has_r {
+                let rj: u64 = if t < k { k - t + row_i } else { row_i - (t - k) }
+                (k + rj) * d
+            } else { 0u64 }
+            c = 0u64
+            while c < d {
+                let sc: f32 = 1.0f32
+                if has_l { sc = sc + cv.scale[l_off + c] }
+                if has_r { sc = sc + cv.scale[r_off + c] }
+                y_chunk[o_off + c] = ztb_inferer.tinyasr.swoosh_r(y_chunk[o_off + c] + b_tmp[c] * sc)
+                c = c + 1u64
+            }
+            ti = ti + 1u64
+        }
+    })
+    let y = apply_linear_batch(data, mdl, cv.out, yo.view_of(), t)
+    i = 0u64
+    while i < x.len() { x[i] = x[i] + y[i]; i = i + 1u64 }
+}
+
+@overflow(wrap)
+fn downsample_rows(x: [f32], t: u64, d: u64, w: [f32]) -> (Vec<f32>, u64) {
+    let ds: u64 = w.len()
+    let dt: u64 = (t + ds - 1u64) / ds
+    let out = zeros(dt * d)
+    let i: u64 = 0u64
+    while i < dt {
+        let k: u64 = 0u64
+        while k < ds {
+            let s: u64 = if i * ds + k < t { i * ds + k } else { t - 1u64 }
+            let wk: f32 = w[k]
+            let c: u64 = 0u64
+            while c < d {
+                out[i * d + c] = out[i * d + c] + wk * x[s * d + c]
+                c = c + 1u64
+            }
+            k = k + 1u64
+        }
+        i = i + 1u64
+    }
+    (out, dt)
+}
+
+@overflow(wrap)
+fn run_stack_layers(
+    data: [u8],
+    mdl: ztb_inferer.tinyasr.TzfModel,
+    layers: [TzfLayer],
+    mut x: [f32],
+    t: u64,
+    pos_dim: u64,
+) needs { std.tasks.Tasks } {
+    let np: u64 = 2u64 * t - 1u64
+    let pe = zeros(np * pos_dim)
+    let p_i: u64 = 0u64
+    while p_i < np {
+        rel_pe(p_i.to_f32() - (t - 1u64).to_f32(), pos_dim, mut pe.slice_mut(p_i * pos_dim, (p_i + 1u64) * pos_dim))
+        p_i = p_i + 1u64
+    }
+    let orig = zeros(x.len())
+    let l: u64 = 0u64
+    while l < layers.len() {
+        let ly = layers[l]
+        let i: u64 = 0u64
+        while i < x.len() { orig[i] = x[i]; i = i + 1u64 }
+        let w = run_attn_weights(data, mdl, ly.attn, x, t, pe.view_of())
+        add_ff(data, mdl, ly.ff1, mut x, t)
+        add_nonlin_attn(data, mdl, ly.nonlin, mut x, t, w.view_of())
+        add_self_attn(data, mdl, ly.sa1, mut x, t, w.view_of())
+        add_conv(data, mdl, ly.conv1, mut x, t)
+        add_ff(data, mdl, ly.ff2, mut x, t)
+        apply_bypass(orig.view_of(), mut x, ly.bypass_mid.view_of(), t)
+        add_self_attn(data, mdl, ly.sa2, mut x, t, w.view_of())
+        add_conv(data, mdl, ly.conv2, mut x, t)
+        add_ff(data, mdl, ly.ff3, mut x, t)
+        apply_bn_in_place(ly.norm, mut x, t)
+        apply_bypass(orig.view_of(), mut x, ly.bypass.view_of(), t)
+        l = l + 1u64
+    }
+}
+
+// Full-context Zipformer2 encode: fbank [t_frames, 80] -> [te_frames, 512]
+@overflow(wrap)
+pub fn encode_full(
+    eng: Zipformer2Engine,
+    data: [u8],
+    feats: [f32],
+    t_frames: u64,
+    lang: u64,
+) -> (Vec<f32>, u64) needs { std.tasks.Tasks } {
+    let (cur, tc) = run_embed(data, eng.mdl, eng.embed, feats, t_frames)
+    // Add lang_embed[lang]
+    let lv_off: u64 = lang * 192u64
+    let ti: u64 = 0u64
+    while ti < tc {
+        let c: u64 = 0u64
+        while c < 192u64 {
+            cur[ti * 192u64 + c] = cur[ti * 192u64 + c] + eng.lang_embed[lv_off + c]
+            c = c + 1u64
+        }
+        ti = ti + 1u64
+    }
+
+    let outs: Vec<Vec<f32>> = Vec.with_capacity<Vec<f32>>(6u64)
+    let cd: u64 = 192u64
+    let s: u64 = 0u64
+    while s < eng.stacks.len() {
+        let st = eng.stacks[s]
+        if st.dim != cd {
+            let nxt = zeros(tc * st.dim)
+            let m: u64 = if st.dim < cd { st.dim } else { cd }
+            let i: u64 = 0u64
+            while i < tc {
+                let c: u64 = 0u64
+                while c < m {
+                    nxt[i * st.dim + c] = cur[i * cd + c]
+                    c = c + 1u64
+                }
+                i = i + 1u64
+            }
+            cur = nxt
+            cd = st.dim
+        }
+        if st.ds == 1u64 {
+            run_stack_layers(data, eng.mdl, st.layers.view_of(), mut cur, tc, eng.pos_dim)
+        } else {
+            let orig = zeros(cur.len())
+            let k: u64 = 0u64
+            while k < cur.len() { orig[k] = cur[k]; k = k + 1u64 }
+            let (y, dt) = downsample_rows(cur.view_of(), tc, st.dim, st.down.view_of())
+            run_stack_layers(data, eng.mdl, st.layers.view_of(), mut y, dt, eng.pos_dim)
+            let up = zeros(tc * st.dim)
+            let i: u64 = 0u64
+            while i < tc {
+                let src_r: u64 = i / st.ds
+                let c: u64 = 0u64
+                while c < st.dim {
+                    up[i * st.dim + c] = y[src_r * st.dim + c]
+                    c = c + 1u64
+                }
+                i = i + 1u64
+            }
+            apply_bypass(orig.view_of(), mut up, st.combine.view_of(), tc)
+            cur = up
+        }
+        let cp = zeros(cur.len())
+        let k: u64 = 0u64
+        while k < cur.len() { cp[k] = cur[k]; k = k + 1u64 }
+        outs.push(cp)
+        s = s + 1u64
+    }
+
+    // Combine outputs: stack 5 (0..256), stack 4 (256..384), stack 3 (384..512) -> 512 dims
+    let od: u64 = 512u64
+    let full = zeros(tc * od)
+    let i: u64 = 0u64
+    while i < tc {
+        let c: u64 = 0u64
+        while c < 256u64 { full[i * od + c] = outs[5u64][i * 256u64 + c]; c = c + 1u64 }
+        c = 256u64
+        while c < 384u64 { full[i * od + c] = outs[4u64][i * 384u64 + c]; c = c + 1u64 }
+        c = 384u64
+        while c < 512u64 { full[i * od + c] = outs[3u64][i * 512u64 + c]; c = c + 1u64 }
+        i = i + 1u64
+    }
+    downsample_rows(full.view_of(), tc, od, eng.out_down.view_of())
+}
+
+// Hybrid Stateless + LSTM decoder output -> joiner_dec projection [512]
+@overflow(wrap)
+fn compute_dec_out(
+    eng: Zipformer2Engine,
+    data: [u8],
+    ctx0: u32,
+    ctx1: u32,
+    h: [f32],
+) -> Vec<f32> needs { std.tasks.Tasks } {
+    let d: u64 = eng.dec_dim
+    let rows = zeros(2u64 * d)
+    let emb_t = eng.mdl.tensors[eng.dec_emb_idx]
+    dequant_tzf_row(data, emb_t, ctx0.to_u64(), mut rows.slice_mut(0u64, d))
+    dequant_tzf_row(data, emb_t, ctx1.to_u64(), mut rows.slice_mut(d, 2u64 * d))
+
+    let y = zeros(d)
+    let o: u64 = 0u64
+    while o < d {
+        let g: u64 = o / 4u64
+        let a: f32 = 0.0f32
+        let ii: u64 = 0u64
+        while ii < 4u64 {
+            a = a + eng.dec_conv[(o * 4u64 + ii) * 2u64] * rows[g * 4u64 + ii]
+            a = a + eng.dec_conv[(o * 4u64 + ii) * 2u64 + 1u64] * rows[d + g * 4u64 + ii]
+            ii = ii + 1u64
+        }
+        y[o] = if a > 0.0f32 { a } else { 0.0f32 }
+        o = o + 1u64
+    }
+    let lp = apply_linear_batch(data, eng.mdl, eng.lstm.proj, h, 1u64)
+    o = 0u64
+    while o < d {
+        y[o] = y[o] + eng.lstm.gate * lp[o]
+        o = o + 1u64
+    }
+    apply_linear_batch(data, eng.mdl, eng.joiner_dec, y.view_of(), 1u64)
+}
+
+@overflow(wrap)
+fn step_lstm(
+    eng: Zipformer2Engine,
+    data: [u8],
+    tok_id: u32,
+    mut h: [f32],
+    mut c: [f32],
+) needs { std.tasks.Tasks } {
+    let d: u64 = eng.dec_dim
+    let hn: u64 = eng.lstm.hidden
+    let x = zeros(d)
+    dequant_tzf_row(data, eng.mdl.tensors[eng.dec_emb_idx], tok_id.to_u64(), mut x)
+    let g = apply_linear_batch(data, eng.mdl, eng.lstm.ih, x.view_of(), 1u64)
+    let r = apply_linear_batch(data, eng.mdl, eng.lstm.hh, h, 1u64)
+    let j: u64 = 0u64
+    while j < hn {
+        let ig: f32 = sigmoid(g[j] + r[j])
+        let fg: f32 = sigmoid(g[hn + j] + r[hn + j])
+        let gg: f32 = (g[2u64 * hn + j] + r[2u64 * hn + j]).tanh()
+        let og: f32 = sigmoid(g[3u64 * hn + j] + r[3u64 * hn + j])
+        c[j] = fg * c[j] + ig * gg
+        h[j] = og * c[j].tanh()
+        j = j + 1u64
+    }
+}
+
+// Greedy TDT decoding on full encoder output [te, 512] -> token IDs
+@overflow(wrap)
+pub fn greedy_tdt(
+    eng: Zipformer2Engine,
+    data: [u8],
+    enc: [f32],
+    te: u64,
+    lang: u64,
+) -> Vec<u32> needs { std.tasks.Tasks } {
+    let ep = apply_linear_batch(data, eng.mdl, eng.joiner_enc, enc, te)
+    let jd: u64 = eng.joiner_dim
+    let ctx0: u32 = 0u32
+    let ctx1: u32 = 0u32
+    let h = zeros(eng.lstm.hidden)
+    let c = zeros(eng.lstm.hidden)
+    let dec_out = compute_dec_out(eng, data, ctx0, ctx1, h.view_of())
+
+    let toks: Vec<u32> = Vec.with_capacity<u32>(te)
+    let jh = zeros(jd)
+    let lang_lo: u64 = eng.shared + lang * eng.lang_size
+    let lang_hi: u64 = lang_lo + eng.lang_size
+    let en_lo: u64 = eng.shared
+    let en_hi: u64 = eng.shared + eng.lang_size
+
+    let i: u64 = 0u64
+    let run_zero: u64 = 0u64
+    while i < te {
+        let e_off: u64 = i * jd
+        let k: u64 = 0u64
+        while k < jd {
+            jh[k] = (ep[e_off + k] + dec_out[k]).tanh()
+            k = k + 1u64
+        }
+        let logit = apply_linear_batch(data, eng.mdl, eng.joiner_out, jh.view_of(), 1u64)
+        let dl = apply_linear_batch(data, eng.mdl, eng.joiner_dur, jh.view_of(), 1u64)
+
+        // Mask to allowed tokens: [0..shared) U [en_lo..en_hi) U [lang_lo..lang_hi)
+        let best_id: u32 = 0u32
+        let best_v: f32 = logit[0u64]
+        let v: u64 = 1u64
+        while v < eng.vocab {
+            let allowed: bool = v < eng.shared || (v >= en_lo && v < en_hi) || (v >= lang_lo && v < lang_hi)
+            if allowed && logit[v] > best_v {
+                best_v = logit[v]
+                best_id = v.to_u32()
+            }
+            v = v + 1u64
+        }
+
+        let dur: u64 = 1u64
+        if best_id == 0u32 {
+            // Blank: argmax over dl[1..5]
+            let best_d: u64 = 1u64
+            let best_dv: f32 = dl[1u64]
+            let di: u64 = 2u64
+            while di < dl.len() {
+                if dl[di] > best_dv { best_dv = dl[di]; best_d = di }
+                di = di + 1u64
+            }
+            dur = best_d
+            run_zero = 0u64
+        } else {
+            let best_d: u64 = 0u64
+            let best_dv: f32 = dl[0u64]
+            let di: u64 = 1u64
+            while di < dl.len() {
+                if dl[di] > best_dv { best_dv = dl[di]; best_d = di }
+                di = di + 1u64
+            }
+            dur = best_d
+            toks.push(best_id)
+            ctx0 = ctx1
+            ctx1 = best_id
+            step_lstm(eng, data, best_id, mut h, mut c)
+            dec_out = compute_dec_out(eng, data, ctx0, ctx1, h.view_of())
+            if dur == 0u64 {
+                run_zero = run_zero + 1u64
+                if run_zero >= 10u64 { dur = 1u64; run_zero = 0u64 }
+            } else {
+                run_zero = 0u64
+            }
+        }
+        i = i + dur
+    }
+    toks
+}
+
+// End-to-end transcription of 16 kHz mono PCM [-1, 1] -> text
+pub fn transcribe_pcm_16k(
+    eng: Zipformer2Engine,
+    data: [u8],
+    pcm: [f32],
+    lang: u64,
+) -> str needs { std.tasks.Tasks } {
+    let fb = ztb_inferer.tinyasr_fbank.init_fbank()
+    let (feats, n_frames) = ztb_inferer.tinyasr_fbank.compute_frames_par(fb, pcm)
+    if n_frames < 16u64 { return "" }
+    let (enc, te) = encode_full(eng, data, feats.view_of(), n_frames, lang)
+    let toks = greedy_tdt(eng, data, enc.view_of(), te, lang)
+    ztb_inferer.tinyasr.decode_pieces(eng.mdl, toks.view_of())
+}
+
+test "tinyasr_zipformer loads real 36MB en-ru-uk.tzf and encodes silence" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let map = match try ztb_inferer.weights.load_mmap_ro(
+            "/Users/vedmalex/work/ztb-inferer/models/tinyasr/en-ru-uk.tzf",
+            1024u64,
+        ) {
+            .Ok(m) => m
+            .Err(_) => return
+        }
+        let mdl = match try ztb_inferer.tinyasr.parse_tzf(map.view_of()) {
+            .Ok(v) => v
+            .Err(_) => { let _ = try map.close(); assert false; return }
+        }
+        let eng = match try load_zipformer2(map.view_of(), move mdl) {
+            .Ok(e) => e
+            .Err(_) => { let _ = try map.close(); assert false; return }
+        }
+        let silence = zeros(4000u64) // 0.25 s at 16 kHz
+        let txt = transcribe_pcm_16k(eng, map.view_of(), silence.view_of(), 0u64)
+        let _ = txt.len()
+        let _ = try map.close()
+    }
+}

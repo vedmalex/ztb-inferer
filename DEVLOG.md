@@ -2,6 +2,25 @@
 
 Журнал волн разработки, baseline-замеров, коммитов и вердиктов DA/LV (Rule 4).
 
+## 2026-12-30 — Full 100% Native Blood VoxCPM2 (5.2× VAE Speedup + BPE + RU/EN ASR Parity) & TinyASR Zipformer2 (`7.3× RT`)
+
+- **VoxCPM2 качество и оптимизация (`voxcpm.blood`, `voxcpm_lm.blood`, `voxcpm_vae.blood`, `kernels.blood`, `hf_tokenizer.blood`):**
+  - Исправлена точная математика `OpenBMB/VoxCPM2`: удалён лишний `BOS=1` (точная последовательность `[...tokens, 101]`), стандартный Гауссов шум `N(0, 1)` (Box-Muller), расписание `sway_sampling_coef = 1.0`, `CFG-Zero-Star` (`zero_init_steps` + `st_star`).
+  - Распараллелены `causal_conv1d` и `causal_conv_transpose1d` в `voxcpm_vae.blood` через `std.tasks.par_for_chunks_mut` + SIMD `f32x4` FMA с переиспользованием scratch-буферов: **`vae_ms` ускорился в 5.2×** (`318 ms/frame → 61 ms/frame`).
+  - В `voxcpm_lm.blood` и `kernels.blood` вынесены precomputed `rope_inv_freq`, `LmScratch` (0 heap-аллокаций в шаге), общая пре-квантизация `Q8_K` и `Q8_0` (`matvec_q4_k_q8_k_preq_par`, `Q8KInput`).
+  - Реализован нативный Blood BPE-токенайзер `hf_tokenizer.blood` (`load_bpe_tokenizer_json`, `encode_bpe` с FNV-1a хэш-таблицами и SentencePiece Metaspace normalizer) и CLI `ztb_inferer voxcpm2-text` (0 Python).
+  - **Полные прогоны на 100% Blood (`BLOOD_THREADS=8`, `dit_steps=10`, `Q4_K`) + двойная ASR-валидация (`Blood TinyASR` + `z-infer Qwen3-ASR 0.6B`):**
+    - RU (`~/Downloads/blood_voxcpm2_q4k_ru.wav`, `19.04 s`, 48 kHz, `load=577 ms`, `latents=425.4 s`, `vae=33.1 s`): **100% разборчивая русская речь**, подтверждена Blood TinyASR (`4.26 s`).
+    - EN1 (`~/Downloads/blood_voxcpm2_q4k_en1.wav`, `17.76 s`, 48 kHz, `load=480 ms`, `latents=642.8 s`, `vae=43.3 s`): все 10 разделов *Śrīmad-Bhāgavatam* распознаны обоими ASR.
+    - EN2 (`~/Downloads/blood_voxcpm2_q4k_en2.wav`, `13.44 s`, 48 kHz, `load=840 ms`, `latents=367.8 s`, `vae=22.4 s`): полный текст распознан обоими ASR.
+- **TinyASR Zipformer2 End-to-End (`tinyasr_zipformer.blood`, `tinyasr.blood`, `main.blood`):**
+  - Реализован полный нативный Zipformer2 encoder (6 стеков, `Conv2d` + `ConvNeXt` + `RelPos` + `NonlinAttn` + `SelfAttn` + `Causal/Chunkwise Conv` + `BiasNorm`) + гибридный Stateless/LSTM декодер + TDT greedy joiner + CLI `ztb_inferer tinyasr <model.tzf> <audio.wav> <lang>`.
+  - Ускорен INT4 matvec через аппаратный `std.simd.i8x32.sdot` (`quantize_x_i8_32` + `matvec_tzf_int4_sdot`): **`4.8 s` RU за `632 ms` (`7.6× realtime`)**, **`30.0 s` EN (`mns-1.mp4`) за `4.12 s` (`7.3× realtime`)**.
+- **Quality Gates:** `blood check` PASS, `blood test --release` **36/36 PASS** (0 fail).
+- **Cleanup:** `$TMPDIR/ztb_inferer_target` и `$TMPDIR/ztb_voxcpm_venv` очищены (Rule 7).
+
+---
+
 ## 2026-12-30 — Native Blood VoxCPM2 End-to-End 48 kHz WAV + Q4_K SDOT (3× Speedup)
 
 - **Оптимизация `Q4_K` (`kernels.blood`):** добавлены `quantize_q8_k_block`, `dot_q4_k_q8_k` на аппаратном ARM64 NEON `std.simd.i8x32.sdot` и многопоточный `matvec_q4_k_q8_k_par`. Тест 60-слойного `VoxCPM2` ускорился почти в **3×** (`18.66 s → 6.54 s`).

@@ -481,6 +481,75 @@ pub fn dot_q4_k_q8_k(w_blocks: [u8], x_d: [f32], x_q: [i8], x_bsums: [i32], n_bl
     sum
 }
 
+pub struct Q8KInput {
+    pub d: Vec<f32>
+    pub q: Vec<i8>
+    pub bsums: Vec<i32>
+    pub max_blocks: u64
+}
+
+pub fn init_q8_k_input(max_cols: u64) -> Q8KInput {
+    let max_blocks: u64 = (max_cols + Q4_K_BLOCK_ELEMS - 1u64) / Q4_K_BLOCK_ELEMS
+    let d: Vec<f32> = Vec.with_capacity<f32>(max_blocks)
+    let q: Vec<i8> = Vec.with_capacity<i8>(max_blocks * Q4_K_BLOCK_ELEMS)
+    let bsums: Vec<i32> = Vec.with_capacity<i32>(max_blocks * 16u64)
+    let i: u64 = 0u64
+    while i < max_blocks { d.push(0.0f32); i = i + 1u64 }
+    i = 0u64
+    while i < max_blocks * Q4_K_BLOCK_ELEMS { q.push(0i8); i = i + 1u64 }
+    i = 0u64
+    while i < max_blocks * 16u64 { bsums.push(0i32); i = i + 1u64 }
+    Q8KInput { d: d, q: q, bsums: bsums, max_blocks: max_blocks }
+}
+
+@overflow(wrap)
+pub fn quantize_row_q8_k_into(x: [f32], cols: u64, mut q8: Q8KInput) {
+    let blocks_per_row: u64 = cols / Q4_K_BLOCK_ELEMS
+    if blocks_per_row > q8.max_blocks || x.len() < cols { return }
+    let b: u64 = 0u64
+    while b < blocks_per_row {
+        q8.d[b] = quantize_q8_k_block(
+            x[b * 256u64..(b + 1u64) * 256u64],
+            mut q8.q.slice_mut(b * 256u64, (b + 1u64) * 256u64),
+            mut q8.bsums.slice_mut(b * 16u64, (b + 1u64) * 16u64),
+        )
+        b = b + 1u64
+    }
+}
+
+@overflow(wrap)
+pub fn matvec_q4_k_q8_k_preq_par(
+    w_blocks: [u8],
+    q8: Q8KInput,
+    mut out: [f32],
+    rows: u64,
+    cols: u64,
+) needs { std.tasks.Tasks } {
+    if rows == 0u64 || cols == 0u64 { return }
+    let blocks_per_row: u64 = cols / Q4_K_BLOCK_ELEMS
+    let row_bytes: u64 = blocks_per_row * Q4_K_BLOCK_BYTES
+    if out.len() < rows || blocks_per_row > q8.max_blocks || w_blocks.len() < rows * row_bytes { return }
+    if rows < 128u64 {
+        let r: u64 = 0u64
+        while r < rows {
+            let off: u64 = r * row_bytes
+            out[r] = dot_q4_k_q8_k(w_blocks[off..off + row_bytes], q8.d.view_of(), q8.q.view_of(), q8.bsums.view_of(), blocks_per_row)
+            r = r + 1u64
+        }
+        return
+    }
+    let chunk: u64 = if rows >= 1024u64 { 256u64 } else { 128u64 }
+    std.tasks.par_for_chunks_mut(mut out[0u64..rows], chunk, { chunk_idx, mut out_chunk =>
+        let base_row: u64 = chunk_idx * chunk
+        let r: u64 = 0u64
+        while r < out_chunk.len() {
+            let off: u64 = (base_row + r) * row_bytes
+            out_chunk[r] = dot_q4_k_q8_k(w_blocks[off..off + row_bytes], q8.d.view_of(), q8.q.view_of(), q8.bsums.view_of(), blocks_per_row)
+            r = r + 1u64
+        }
+    })
+}
+
 @overflow(wrap)
 pub fn matvec_q4_k_q8_k_par(
     w_blocks: [u8],
@@ -494,45 +563,9 @@ pub fn matvec_q4_k_q8_k_par(
     let row_bytes: u64 = blocks_per_row * Q4_K_BLOCK_BYTES
     if out.len() < rows || x.len() < cols || w_blocks.len() < rows * row_bytes { return }
 
-    let x_d: Vec<f32> = Vec.with_capacity<f32>(blocks_per_row)
-    let x_q: Vec<i8> = Vec.with_capacity<i8>(cols)
-    let x_bsums: Vec<i32> = Vec.with_capacity<i32>(blocks_per_row * 16u64)
-    let i: u64 = 0u64
-    while i < blocks_per_row { x_d.push(0.0f32); i = i + 1u64 }
-    i = 0u64
-    while i < cols { x_q.push(0i8); i = i + 1u64 }
-    i = 0u64
-    while i < blocks_per_row * 16u64 { x_bsums.push(0i32); i = i + 1u64 }
-
-    let b: u64 = 0u64
-    while b < blocks_per_row {
-        x_d[b] = quantize_q8_k_block(
-            x[b * 256u64..(b + 1u64) * 256u64],
-            mut x_q.slice_mut(b * 256u64, (b + 1u64) * 256u64),
-            mut x_bsums.slice_mut(b * 16u64, (b + 1u64) * 16u64),
-        )
-        b = b + 1u64
-    }
-
-    if rows < 128u64 {
-        let r: u64 = 0u64
-        while r < rows {
-            let off: u64 = r * row_bytes
-            out[r] = dot_q4_k_q8_k(w_blocks[off..off + row_bytes], x_d.view_of(), x_q.view_of(), x_bsums.view_of(), blocks_per_row)
-            r = r + 1u64
-        }
-        return
-    }
-    let chunk: u64 = if rows >= 1024u64 { 256u64 } else { 128u64 }
-    std.tasks.par_for_chunks_mut(mut out[0u64..rows], chunk, { chunk_idx, mut out_chunk =>
-        let base_row: u64 = chunk_idx * chunk
-        let r: u64 = 0u64
-        while r < out_chunk.len() {
-            let off: u64 = (base_row + r) * row_bytes
-            out_chunk[r] = dot_q4_k_q8_k(w_blocks[off..off + row_bytes], x_d.view_of(), x_q.view_of(), x_bsums.view_of(), blocks_per_row)
-            r = r + 1u64
-        }
-    })
+    let q8 = init_q8_k_input(cols)
+    quantize_row_q8_k_into(x, cols, mut q8)
+    matvec_q4_k_q8_k_preq_par(w_blocks, q8, mut out, rows, cols)
 }
 
 @overflow(wrap)

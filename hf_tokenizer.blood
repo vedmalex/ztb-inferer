@@ -4,9 +4,136 @@ pub enum HfTokError {
     InvalidJson
 }
 
+const HT_SIZE: u64 = 262144u64
+const HT_MASK: u64 = 262143u64
+const HT_EMPTY: u32 = 0xFFFFFFFFu32
+
 pub struct HfVocab {
     pub size: u64
     pub unk_id: u32
+}
+
+pub struct HfBpeTokenizer {
+    pub vocab_size: u64
+    pub merges_count: u64
+    pub unk_id: u32
+    pub bos_id: u32
+    pub v_keys: Vec<str>
+    pub v_vals: Vec<u32>
+    pub m_keys: Vec<str>
+    pub m_ranks: Vec<u32>
+}
+
+@overflow(wrap)
+fn fnv1a_bytes(b: [u8]) -> u64 {
+    let h: u64 = 14695981039346656037u64
+    let i: u64 = 0u64
+    while i < b.len() {
+        h = (h ^ b[i].to_u64()) * 1099511628211u64
+        i = i + 1u64
+    }
+    h
+}
+
+@overflow(wrap)
+fn fnv1a_pair(a: [u8], b: [u8]) -> u64 {
+    let h: u64 = 14695981039346656037u64
+    let i: u64 = 0u64
+    while i < a.len() {
+        h = (h ^ a[i].to_u64()) * 1099511628211u64
+        i = i + 1u64
+    }
+    h = (h ^ 32u64) * 1099511628211u64
+    i = 0u64
+    while i < b.len() {
+        h = (h ^ b[i].to_u64()) * 1099511628211u64
+        i = i + 1u64
+    }
+    h
+}
+
+fn parse_u32_str(s: str) -> u32 {
+    let b: [u8] = s
+    let v: u32 = 0u32
+    let i: u64 = 0u64
+    while i < b.len() {
+        let ch: u8 = b[i]
+        if ch >= 48u8 && ch <= 57u8 {
+            v = v * 10u32 + (ch - 48u8).to_u32()
+        } else {
+            break
+        }
+        i = i + 1u64
+    }
+    v
+}
+
+fn ht_insert(mut keys: [str], mut vals: [u32], k: str, v: u32) {
+    let kb: [u8] = k
+    let slot: u64 = fnv1a_bytes(kb) & HT_MASK
+    let probes: u64 = 0u64
+    while probes < HT_SIZE {
+        if vals[slot] == HT_EMPTY {
+            keys[slot] = k.clone()
+            vals[slot] = v
+            return
+        }
+        if keys[slot] == k {
+            vals[slot] = v
+            return
+        }
+        slot = (slot + 1u64) & HT_MASK
+        probes = probes + 1u64
+    }
+}
+
+fn ht_get(keys: [str], vals: [u32], k: str) -> u32 {
+    let kb: [u8] = k
+    let slot: u64 = fnv1a_bytes(kb) & HT_MASK
+    let probes: u64 = 0u64
+    while probes < HT_SIZE {
+        let v: u32 = vals[slot]
+        if v == HT_EMPTY { return HT_EMPTY }
+        if keys[slot] == k { return v }
+        slot = (slot + 1u64) & HT_MASK
+        probes = probes + 1u64
+    }
+    HT_EMPTY
+}
+
+fn pair_equals(stored: str, a: str, b: str) -> bool {
+    let sb: [u8] = stored
+    let ab: [u8] = a
+    let bb: [u8] = b
+    if sb.len() != ab.len() + 1u64 + bb.len() { return false }
+    if sb[ab.len()] != 32u8 { return false }
+    let i: u64 = 0u64
+    while i < ab.len() {
+        if sb[i] != ab[i] { return false }
+        i = i + 1u64
+    }
+    let off: u64 = ab.len() + 1u64
+    i = 0u64
+    while i < bb.len() {
+        if sb[off + i] != bb[i] { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+fn ht_get_pair(keys: [str], vals: [u32], a: str, b: str) -> u32 {
+    let ab: [u8] = a
+    let bb: [u8] = b
+    let slot: u64 = fnv1a_pair(ab, bb) & HT_MASK
+    let probes: u64 = 0u64
+    while probes < HT_SIZE {
+        let v: u32 = vals[slot]
+        if v == HT_EMPTY { return HT_EMPTY }
+        if pair_equals(keys[slot], a, b) { return v }
+        slot = (slot + 1u64) & HT_MASK
+        probes = probes + 1u64
+    }
+    HT_EMPTY
 }
 
 pub fn parse_hf_tokenizer_json(text: str) -> HfVocab fails { HfTokError } {
@@ -30,11 +157,188 @@ pub fn parse_hf_tokenizer_json(text: str) -> HfVocab fails { HfTokError } {
     HfVocab { size: vocab_sz, unk_id: 0u32 }
 }
 
-test "hf_tokenizer parses minimal tokenizer.json" {
-    let sample = "{\"model\":{\"vocab\":{\"<unk>\":0,\"hello\":1,\"world\":2}}}"
+pub fn load_bpe_tokenizer_json(text: str) -> HfBpeTokenizer fails { HfTokError } {
+    let root = match try std.json.Value.parse(text) {
+        .Ok(v) => v
+        .Err(_) => fail HfTokError.InvalidJson
+    }
+    let v_keys: Vec<str> = Vec.with_capacity<str>(HT_SIZE)
+    let v_vals: Vec<u32> = Vec.with_capacity<u32>(HT_SIZE)
+    let m_keys: Vec<str> = Vec.with_capacity<str>(HT_SIZE)
+    let m_ranks: Vec<u32> = Vec.with_capacity<u32>(HT_SIZE)
+    let i: u64 = 0u64
+    while i < HT_SIZE {
+        v_keys.push("")
+        v_vals.push(HT_EMPTY)
+        m_keys.push("")
+        m_ranks.push(HT_EMPTY)
+        i = i + 1u64
+    }
+
+    let vocab_sz: u64 = 0u64
+    let merges_cnt: u64 = 0u64
+    match try root.get("model") {
+        .Ok(mdl) => {
+            match try mdl.get("vocab") {
+                .Ok(.Object { keys, values }) => {
+                    vocab_sz = keys.len()
+                    let k: u64 = 0u64
+                    while k < keys.len() {
+                        match values[k] {
+                            .Number { value } => {
+                                ht_insert(mut v_keys, mut v_vals, keys[k], parse_u32_str(value.text))
+                            }
+                            _ => {}
+                        }
+                        k = k + 1u64
+                    }
+                }
+                _ => fail HfTokError.InvalidJson
+            }
+            match try mdl.get("merges") {
+                .Ok(.List { items }) => {
+                    merges_cnt = items.len()
+                    let m: u64 = 0u64
+                    while m < items.len() {
+                        match items[m] {
+                            .Str { value } => {
+                                ht_insert(mut m_keys, mut m_ranks, value, m.to_u32())
+                            }
+                            _ => {}
+                        }
+                        m = m + 1u64
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => fail HfTokError.InvalidJson
+    }
+
+    HfBpeTokenizer {
+        vocab_size: vocab_sz,
+        merges_count: merges_cnt,
+        unk_id: 0u32,
+        bos_id: 1u32,
+        v_keys: v_keys,
+        v_vals: v_vals,
+        m_keys: m_keys,
+        m_ranks: m_ranks,
+    }
+}
+
+fn utf8_char_len(b0: u8) -> u64 {
+    if (b0 & 0x80u8) == 0u8 { 1u64 }
+    else if (b0 & 0xE0u8) == 0xC0u8 { 2u64 }
+    else if (b0 & 0xF0u8) == 0xE0u8 { 3u64 }
+    else { 4u64 }
+}
+
+fn hex_byte_token(b: u8) -> str {
+    let hex: [u8; 16] = [48u8, 49u8, 50u8, 51u8, 52u8, 53u8, 54u8, 55u8, 56u8, 57u8, 65u8, 66u8, 67u8, 68u8, 69u8, 70u8]
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<0x")
+    buf.push_byte(hex[(b >> 4u8).to_u64()])
+    buf.push_byte(hex[(b & 0x0Fu8).to_u64()])
+    buf.push_str(">")
+    match try buf.to_str() {
+        .Ok(s) => s
+        .Err(_) => ""
+    }
+}
+
+// Encode UTF-8 text with SentencePiece Metaspace normalizer (Prepend '▁' + Replace ' ' -> '▁') and BPE merges
+pub fn encode_bpe(tok: HfBpeTokenizer, text: str, add_bos: bool) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(text.len() + 4u64)
+    if add_bos {
+        out.push(tok.bos_id)
+    }
+    let tb: [u8] = text
+    if tb.len() == 0u64 { return out }
+
+    // 1. Split normalized text into initial UTF-8 codepoint strings
+    let syms: Vec<str> = Vec.with_capacity<str>(tb.len() + 1u64)
+    syms.push("▁")
+    let i: u64 = 0u64
+    while i < tb.len() {
+        if tb[i] == 32u8 {
+            syms.push("▁")
+            i = i + 1u64
+        } else {
+            let clen: u64 = utf8_char_len(tb[i])
+            let end_i: u64 = if i + clen <= tb.len() { i + clen } else { tb.len() }
+            let cs = match try std.bytes.to_str(tb[i..end_i]) {
+                .Ok(s) => s
+                .Err(_) => ""
+            }
+            if cs.len() > 0u64 { syms.push(cs) }
+            i = end_i
+        }
+    }
+
+    // 2. Iteratively merge best-ranked pair
+    while syms.len() >= 2u64 {
+        let best_rank: u32 = HT_EMPTY
+        let best_idx: u64 = 0u64
+        let j: u64 = 0u64
+        while j + 1u64 < syms.len() {
+            let r: u32 = ht_get_pair(tok.m_keys.view_of(), tok.m_ranks.view_of(), syms[j], syms[j + 1u64])
+            if r < best_rank {
+                best_rank = r
+                best_idx = j
+            }
+            j = j + 1u64
+        }
+        if best_rank == HT_EMPTY { break }
+        let merged = "${syms[best_idx]}${syms[best_idx + 1u64]}"
+        let next_syms: Vec<str> = Vec.with_capacity<str>(syms.len() - 1u64)
+        j = 0u64
+        while j < syms.len() {
+            if j == best_idx {
+                next_syms.push(merged.clone())
+                j = j + 2u64
+            } else {
+                next_syms.push(syms[j].clone())
+                j = j + 1u64
+            }
+        }
+        syms = next_syms
+    }
+
+    // 3. Map merged symbols to vocab IDs (with <0xXX> byte fallback)
+    let k: u64 = 0u64
+    while k < syms.len() {
+        let id: u32 = ht_get(tok.v_keys.view_of(), tok.v_vals.view_of(), syms[k])
+        if id != HT_EMPTY {
+            out.push(id)
+        } else {
+            let sb: [u8] = syms[k]
+            let bi: u64 = 0u64
+            while bi < sb.len() {
+                let bid: u32 = ht_get(tok.v_keys.view_of(), tok.v_vals.view_of(), hex_byte_token(sb[bi]))
+                if bid != HT_EMPTY { out.push(bid) } else { out.push(tok.unk_id) }
+                bi = bi + 1u64
+            }
+        }
+        k = k + 1u64
+    }
+    out
+}
+
+test "hf_tokenizer parses minimal tokenizer.json and encodes BPE" {
+    let sample = "{\"model\":{\"vocab\":{\"<unk>\":0,\"<s>\":1,\"▁\":2,\"h\":3,\"i\":4,\"▁h\":5,\"▁hi\":6},\"merges\":[\"▁ h\",\"▁h i\"]}}"
     let v = match try parse_hf_tokenizer_json(sample) {
         .Ok(x) => x
         .Err(_) => { assert false; return }
     }
-    assert v.size == 3u64
+    assert v.size == 7u64
+
+    let bpe = match try load_bpe_tokenizer_json(sample) {
+        .Ok(x) => x
+        .Err(_) => { assert false; return }
+    }
+    let ids = encode_bpe(bpe, "hi", true)
+    assert ids.len() == 2u64
+    assert ids[0u64] == 1u32
+    assert ids[1u64] == 6u32
 }

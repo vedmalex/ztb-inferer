@@ -214,6 +214,95 @@ pub fn parse_tzf(data: [u8]) -> TzfModel fails { TzfError } {
     }
 }
 
+// Hardware-accelerated INT4 grouped matvec using ARM64 NEON i8x32.sdot (32-elem blocks)
+@overflow(wrap)
+pub fn quantize_x_i8_32(x: [f32], cols: u64, mut xd: [f32], mut xq: [i8], mut xsum: [i32]) {
+    let nb: u64 = cols / 32u64
+    let b: u64 = 0u64
+    while b < nb {
+        let base: u64 = b * 32u64
+        let amax: f32 = 0.0f32
+        let j: u64 = 0u64
+        while j < 32u64 {
+            let av: f32 = x[base + j].abs()
+            if av > amax { amax = av }
+            j = j + 1u64
+        }
+        let d: f32 = amax / 127.0f32
+        let inv_d: f32 = if d > 0.0f32 { 127.0f32 / amax } else { 0.0f32 }
+        xd[b] = d
+        let s: i32 = 0i32
+        j = 0u64
+        while j < 32u64 {
+            let v: f32 = x[base + j] * inv_d
+            let qi: i32 = if v >= 0.0f32 { (v + 0.5f32).to_i32() } else { (v - 0.5f32).to_i32() }
+            let qc: i32 = if qi > 127i32 { 127i32 } else if qi < -127i32 { -127i32 } else { qi }
+            xq[base + j] = qc.to_i8()
+            s = s + qc
+            j = j + 1u64
+        }
+        xsum[b] = s
+        b = b + 1u64
+    }
+}
+
+@overflow(wrap)
+pub fn matvec_tzf_int4_sdot(
+    data: [u8],
+    t: TzfTensor,
+    xd: [f32],
+    xq: [i8],
+    xsum: [i32],
+    mut out: [f32],
+) {
+    let groups_per_row: u64 = t.row_padded / t.group
+    let blocks_per_group: u64 = t.group / 32u64
+    let scale_stride: u64 = if t.scale_is_f16 { 2u64 } else { 4u64 }
+    let r: u64 = 0u64
+    while r < t.rows {
+        let sum: f32 = 0.0f32
+        let row_byte_base: u64 = t.raw_off + (r * t.row_padded) / 2u64
+        let sc_row_base: u64 = t.scale_off + r * groups_per_row * scale_stride
+        let g: u64 = 0u64
+        while g < groups_per_row {
+            let sc_off: u64 = sc_row_base + g * scale_stride
+            let sc: f32 = if t.scale_is_f16 {
+                ztb_inferer.kernels.read_f16_le(data, sc_off)
+            } else {
+                ztb_inferer.voxcpm_lm.read_f32_le(data, sc_off)
+            }
+            let g_sum: f32 = 0.0f32
+            let bg: u64 = 0u64
+            while bg < blocks_per_group {
+                let blk: u64 = g * blocks_per_group + bg
+                let col0: u64 = blk * 32u64
+                if col0 + 32u64 <= t.cols {
+                    let boff: u64 = row_byte_base + blk * 16u64
+                    let w_lo: [i8; 32] = [0i8; 32]
+                    let k: u64 = 0u64
+                    while k < 16u64 {
+                        let byte: u8 = data[boff + k]
+                        w_lo[k * 2u64] = (byte & 0x0Fu8).to_i8()
+                        w_lo[k * 2u64 + 1u64] = (byte >> 4u8).to_i8()
+                        k = k + 1u64
+                    }
+                    let vw = std.simd.i8x32.load_slice(w_lo, 0u64)
+                    let vx = std.simd.i8x32.load_slice(xq, col0)
+                    let acc0: simd<i32, 8> = std.simd.i32x8.splat(0i32)
+                    let acc = std.simd.i8x32.sdot(acc0, vw, vx)
+                    let dot_i: i32 = std.simd.i32x8.reduce_add(acc) - 8i32 * xsum[blk]
+                    g_sum = g_sum + dot_i.to_f32() * xd[blk]
+                }
+                bg = bg + 1u64
+            }
+            sum = sum + g_sum * sc
+            g = g + 1u64
+        }
+        out[r] = sum
+        r = r + 1u64
+    }
+}
+
 // Direct INT4 grouped matvec (zero dequantization to F32, stays quantized in RAM)
 @overflow(wrap)
 pub fn matvec_tzf_int4(

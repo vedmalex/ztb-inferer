@@ -30,9 +30,50 @@ pub struct MiniCpmStack {
     pub rms_eps: f32
     pub rope_theta: f32
     pub use_rope: bool
-    pub rope_factors: Vec<f32>
+    pub rope_inv_freq: Vec<f64>
     pub output_norm: Vec<f32>
     pub layers: Vec<MiniCpmLayer>
+}
+
+pub struct LmScratch {
+    pub x: Vec<f32>
+    pub norm_buf: Vec<f32>
+    pub q_buf: Vec<f32>
+    pub k_buf: Vec<f32>
+    pub v_buf: Vec<f32>
+    pub attn_out: Vec<f32>
+    pub proj_out: Vec<f32>
+    pub gate_buf: Vec<f32>
+    pub up_buf: Vec<f32>
+    pub scores: Vec<f32>
+    pub cos_buf: Vec<f32>
+    pub sin_buf: Vec<f32>
+    pub q8_in: ztb_inferer.kernels.Q8KInput
+    pub q8_0_in: Vec<u8>
+}
+
+pub fn init_lm_scratch(max_d: u64, max_ffn: u64, max_q: u64, max_kv: u64, max_seq: u64, max_hd: u64) -> LmScratch {
+    let max_cols: u64 = if max_ffn > max_d { max_ffn } else { max_d }
+    let q8_0_bytes: u64 = (max_cols / ztb_inferer.kernels.Q8_0_BLOCK_ELEMS) * ztb_inferer.kernels.Q8_0_BLOCK_BYTES
+    let q8_0_in: Vec<u8> = Vec.with_capacity<u8>(q8_0_bytes)
+    let qi: u64 = 0u64
+    while qi < q8_0_bytes { q8_0_in.push(0u8); qi = qi + 1u64 }
+    LmScratch {
+        x: zeros_f32(max_d),
+        norm_buf: zeros_f32(max_d),
+        q_buf: zeros_f32(max_q),
+        k_buf: zeros_f32(max_kv),
+        v_buf: zeros_f32(max_kv),
+        attn_out: zeros_f32(max_q),
+        proj_out: zeros_f32(max_d),
+        gate_buf: zeros_f32(max_ffn),
+        up_buf: zeros_f32(max_ffn),
+        scores: zeros_f32(max_seq),
+        cos_buf: zeros_f32(max_hd / 2u64),
+        sin_buf: zeros_f32(max_hd / 2u64),
+        q8_in: ztb_inferer.kernels.init_q8_k_input(max_cols),
+        q8_0_in: q8_0_in,
+    }
 }
 
 pub struct KvCache {
@@ -87,6 +128,13 @@ pub fn linear_par(data: [u8], w: QTensor, bias: [f32], x: [f32], mut out: [f32])
     let ws = data[w.off..w.off + w.len]
     if w.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_K {
         ztb_inferer.kernels.matvec_q4_k_q8_k_par(ws, x, mut out, w.rows, w.cols)
+    } else if w.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
+        let nb: u64 = w.cols / ztb_inferer.kernels.Q8_0_BLOCK_ELEMS
+        let xq: Vec<u8> = Vec.with_capacity<u8>(nb * ztb_inferer.kernels.Q8_0_BLOCK_BYTES)
+        let i: u64 = 0u64
+        while i < nb * ztb_inferer.kernels.Q8_0_BLOCK_BYTES { xq.push(0u8); i = i + 1u64 }
+        ztb_inferer.kernels.quantize_q8_0(x[0u64..w.cols], mut xq)
+        ztb_inferer.kernels.matvec_q8_0_par(ws, xq.view_of(), mut out, w.rows, w.cols)
     } else if w.dtype == ztb_inferer.gguf.GGUF_TYPE_F16 {
         ztb_inferer.kernels.matvec_f16_f32(ws, x, mut out, w.rows, w.cols)
     } else if w.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_0 {
@@ -111,6 +159,38 @@ pub fn linear_par(data: [u8], w: QTensor, bias: [f32], x: [f32], mut out: [f32])
             out[i] = out[i] + bias[i]
             i = i + 1u64
         }
+    }
+}
+
+@overflow(wrap)
+fn prequant_input(dtype: u32, x: [f32], cols: u64, mut sc: LmScratch) {
+    if dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_K {
+        ztb_inferer.kernels.quantize_row_q8_k_into(x[0u64..cols], cols, mut sc.q8_in)
+    } else if dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
+        let nb: u64 = cols / ztb_inferer.kernels.Q8_0_BLOCK_ELEMS
+        ztb_inferer.kernels.quantize_q8_0(x[0u64..cols], mut sc.q8_0_in.slice_mut(0u64, nb * ztb_inferer.kernels.Q8_0_BLOCK_BYTES))
+    }
+}
+
+@overflow(wrap)
+fn linear_with_q8_par(
+    data: [u8],
+    w: QTensor,
+    x: [f32],
+    q8: ztb_inferer.kernels.Q8KInput,
+    q8_0: [u8],
+    mut out: [f32],
+) needs { std.tasks.Tasks } {
+    if w.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_K {
+        let ws = data[w.off..w.off + w.len]
+        ztb_inferer.kernels.matvec_q4_k_q8_k_preq_par(ws, q8, mut out, w.rows, w.cols)
+    } else if w.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
+        let ws = data[w.off..w.off + w.len]
+        let nb: u64 = w.cols / ztb_inferer.kernels.Q8_0_BLOCK_ELEMS
+        ztb_inferer.kernels.matvec_q8_0_par(ws, q8_0[0u64..nb * ztb_inferer.kernels.Q8_0_BLOCK_BYTES], mut out, w.rows, w.cols)
+    } else {
+        let empty_b: [f32; 0] = []
+        linear_par(data, w, empty_b, x, mut out)
     }
 }
 
@@ -145,6 +225,16 @@ pub fn load_stack(
         l = l + 1u64
     }
     let out_norm = load_f32_vec(data, idx, "${prefix}.output_norm.weight")?
+    let half: u64 = head_dim / 2u64
+    let inv_freq: Vec<f64> = Vec.with_capacity<f64>(half)
+    let base: f64 = 10000.0f64
+    let hd_f: f64 = head_dim.to_f64()
+    let fi: u64 = 0u64
+    while fi < half {
+        let ext: f64 = if fi < rope_factors.len() { rope_factors[fi].to_f64() } else { 1.0f64 }
+        inv_freq.push(1.0f64 / (base.pow((2u64 * fi).to_f64() / hd_f) * ext))
+        fi = fi + 1u64
+    }
     MiniCpmStack {
         n_layers: n_layers,
         d_model: d_model,
@@ -155,7 +245,7 @@ pub fn load_stack(
         rms_eps: 1.0e-5f32,
         rope_theta: 10000.0f32,
         use_rope: use_rope,
-        rope_factors: rope_factors,
+        rope_inv_freq: inv_freq,
         output_norm: out_norm,
         layers: layers,
     }
@@ -175,19 +265,35 @@ pub fn init_kv(n_layers: u64, n_kv_heads: u64, max_seq: u64, head_dim: u64) -> K
 }
 
 @overflow(wrap)
-fn apply_long_rope(mut v: [f32], pos: u64, theta_base: f32, factors: [f32]) {
-    let hd: u64 = v.len()
-    let half: u64 = hd / 2u64
+fn compute_rope_cos_sin(pos: u64, inv_freq: [f64], mut cos_buf: [f32], mut sin_buf: [f32]) {
+    let half: u64 = inv_freq.len()
     let p: f64 = pos.to_f64()
-    let base: f64 = theta_base.to_f64()
-    let hd_f: f64 = hd.to_f64()
     let i: u64 = 0u64
     while i < half {
-        let ext: f64 = if i < factors.len() { factors[i].to_f64() } else { 1.0f64 }
-        let inv_freq: f64 = 1.0f64 / (base.pow((2u64 * i).to_f64() / hd_f) * ext)
-        let (s64, c64) = (p * inv_freq).sin_cos()
-        let c: f32 = c64.to_f32()
-        let s: f32 = s64.to_f32()
+        let (s64, c64) = (p * inv_freq[i]).sin_cos()
+        cos_buf[i] = c64.to_f32()
+        sin_buf[i] = s64.to_f32()
+        i = i + 1u64
+    }
+}
+
+@overflow(wrap)
+fn apply_rope_cached(mut v: [f32], cos_buf: [f32], sin_buf: [f32], half: u64) {
+    let i: u64 = 0u64
+    while i + 4u64 <= half {
+        let x0 = std.simd.f32x4.load_slice(v, i)
+        let x1 = std.simd.f32x4.load_slice(v, i + half)
+        let vc = std.simd.f32x4.load_slice(cos_buf, i)
+        let vs = std.simd.f32x4.load_slice(sin_buf, i)
+        let r0 = std.simd.f32x4.sub(std.simd.f32x4.mul(x0, vc), std.simd.f32x4.mul(x1, vs))
+        let r1 = std.simd.f32x4.add(std.simd.f32x4.mul(x1, vc), std.simd.f32x4.mul(x0, vs))
+        std.simd.f32x4.store_slice(r0, mut v, i)
+        std.simd.f32x4.store_slice(r1, mut v, i + half)
+        i = i + 4u64
+    }
+    while i < half {
+        let c: f32 = cos_buf[i]
+        let s: f32 = sin_buf[i]
         let x0: f32 = v[i]
         let x1: f32 = v[i + half]
         v[i] = x0 * c - x1 * s
@@ -202,16 +308,19 @@ fn silu(x: f32) -> f32 {
     x / (1.0f32 + (-x).exp())
 }
 
-// Single-token causal step with KV-cache (used by TSLM and RALM)
-pub fn forward_causal_step(
+// Zero-alloc single-token causal step with KV-cache & reusable LmScratch
+@overflow(wrap)
+pub fn forward_causal_step_scratch(
     stack: MiniCpmStack,
     mut kv: KvCache,
+    mut sc: LmScratch,
     data: [u8],
     inp: [f32],
     mut out: [f32],
 ) needs { std.tasks.Tasks } {
     let d: u64 = stack.d_model
     let hd: u64 = stack.head_dim
+    let half: u64 = hd / 2u64
     let q_dim: u64 = stack.n_heads * hd
     let kv_dim: u64 = stack.n_kv_heads * hd
     let kv_group: u64 = stack.n_heads / stack.n_kv_heads
@@ -219,38 +328,31 @@ pub fn forward_causal_step(
     let pos: u64 = kv.pos
     if pos >= kv.max_seq { return }
 
-    let x = zeros_f32(d)
     let i: u64 = 0u64
-    while i < d { x[i] = inp[i]; i = i + 1u64 }
+    while i < d { sc.x[i] = inp[i]; i = i + 1u64 }
 
-    let norm_buf = zeros_f32(d)
-    let q_buf = zeros_f32(q_dim)
-    let k_buf = zeros_f32(kv_dim)
-    let v_buf = zeros_f32(kv_dim)
-    let attn_out = zeros_f32(q_dim)
-    let proj_out = zeros_f32(d)
-    let gate_buf = zeros_f32(stack.ffn_dim)
-    let up_buf = zeros_f32(stack.ffn_dim)
-    let scores = zeros_f32(pos + 1u64)
-    let empty_b: [f32; 0] = []
+    if stack.use_rope {
+        compute_rope_cos_sin(pos, stack.rope_inv_freq.view_of(), mut sc.cos_buf, mut sc.sin_buf)
+    }
 
     let l: u64 = 0u64
     while l < stack.n_layers {
         let layer = stack.layers[l]
-        ztb_inferer.kernels.rms_norm(x.view_of(), layer.attn_norm.view_of(), mut norm_buf, stack.rms_eps)
-        linear_par(data, layer.wq, empty_b, norm_buf.view_of(), mut q_buf)
-        linear_par(data, layer.wk, empty_b, norm_buf.view_of(), mut k_buf)
-        linear_par(data, layer.wv, empty_b, norm_buf.view_of(), mut v_buf)
+        ztb_inferer.kernels.rms_norm(sc.x.view_of()[0u64..d], layer.attn_norm.view_of(), mut sc.norm_buf.slice_mut(0u64, d), stack.rms_eps)
+        prequant_input(layer.wq.dtype, sc.norm_buf.view_of(), d, mut sc)
+        linear_with_q8_par(data, layer.wq, sc.norm_buf.view_of()[0u64..d], sc.q8_in, sc.q8_0_in.view_of(), mut sc.q_buf.slice_mut(0u64, q_dim))
+        linear_with_q8_par(data, layer.wk, sc.norm_buf.view_of()[0u64..d], sc.q8_in, sc.q8_0_in.view_of(), mut sc.k_buf.slice_mut(0u64, kv_dim))
+        linear_with_q8_par(data, layer.wv, sc.norm_buf.view_of()[0u64..d], sc.q8_in, sc.q8_0_in.view_of(), mut sc.v_buf.slice_mut(0u64, kv_dim))
 
         if stack.use_rope {
             let hi: u64 = 0u64
             while hi < stack.n_heads {
-                apply_long_rope(mut q_buf.slice_mut(hi * hd, (hi + 1u64) * hd), pos, stack.rope_theta, stack.rope_factors.view_of())
+                apply_rope_cached(mut sc.q_buf.slice_mut(hi * hd, (hi + 1u64) * hd), sc.cos_buf.view_of(), sc.sin_buf.view_of(), half)
                 hi = hi + 1u64
             }
             let hk: u64 = 0u64
             while hk < stack.n_kv_heads {
-                apply_long_rope(mut k_buf.slice_mut(hk * hd, (hk + 1u64) * hd), pos, stack.rope_theta, stack.rope_factors.view_of())
+                apply_rope_cached(mut sc.k_buf.slice_mut(hk * hd, (hk + 1u64) * hd), sc.cos_buf.view_of(), sc.sin_buf.view_of(), half)
                 hk = hk + 1u64
             }
         }
@@ -261,8 +363,8 @@ pub fn forward_causal_step(
             let src: u64 = hk * hd
             let c: u64 = 0u64
             while c < hd {
-                kv.k_buf[dst + c] = k_buf[src + c]
-                kv.v_buf[dst + c] = v_buf[src + c]
+                kv.k_buf[dst + c] = sc.k_buf[src + c]
+                kv.v_buf[dst + c] = sc.v_buf[src + c]
                 c = c + 1u64
             }
             hk = hk + 1u64
@@ -271,25 +373,32 @@ pub fn forward_causal_step(
         let hi: u64 = 0u64
         while hi < stack.n_heads {
             let kh: u64 = hi / kv_group
-            let qi = q_buf.view_of()[hi * hd..(hi + 1u64) * hd]
+            let qi = sc.q_buf.view_of()[hi * hd..(hi + 1u64) * hd]
             let kv_base: u64 = (l * stack.n_kv_heads + kh) * kv.max_seq * hd
             let p: u64 = 0u64
             while p <= pos {
                 let kj = kv.k_buf.view_of()[kv_base + p * hd..kv_base + (p + 1u64) * hd]
-                scores[p] = ztb_inferer.kernels.dot_f32(qi, kj) * attn_scale
+                sc.scores[p] = ztb_inferer.kernels.dot_f32(qi, kj) * attn_scale
                 p = p + 1u64
             }
-            ztb_inferer.kernels.softmax_in_place(mut scores)
+            ztb_inferer.kernels.softmax_in_place(mut sc.scores.slice_mut(0u64, pos + 1u64))
             let o_off: u64 = hi * hd
             let c: u64 = 0u64
-            while c < hd { attn_out[o_off + c] = 0.0f32; c = c + 1u64 }
+            while c < hd { sc.attn_out[o_off + c] = 0.0f32; c = c + 1u64 }
             p = 0u64
             while p <= pos {
-                let wp: f32 = scores[p]
+                let wp: f32 = sc.scores[p]
+                let vw: simd<f32, 4> = std.simd.f32x4.splat(wp)
                 let v_off: u64 = kv_base + p * hd
                 c = 0u64
+                while c + 4u64 <= hd {
+                    let vv = std.simd.f32x4.load_slice(kv.v_buf.view_of(), v_off + c)
+                    let vo = std.simd.f32x4.load_slice(sc.attn_out.view_of(), o_off + c)
+                    std.simd.f32x4.store_slice(std.simd.f32x4.fma(vv, vw, vo), mut sc.attn_out, o_off + c)
+                    c = c + 4u64
+                }
                 while c < hd {
-                    attn_out[o_off + c] = attn_out[o_off + c] + wp * kv.v_buf[v_off + c]
+                    sc.attn_out[o_off + c] = sc.attn_out[o_off + c] + wp * kv.v_buf[v_off + c]
                     c = c + 1u64
                 }
                 p = p + 1u64
@@ -297,69 +406,106 @@ pub fn forward_causal_step(
             hi = hi + 1u64
         }
 
-        linear_par(data, layer.wo, empty_b, attn_out.view_of(), mut proj_out)
+        prequant_input(layer.wo.dtype, sc.attn_out.view_of(), q_dim, mut sc)
+        linear_with_q8_par(data, layer.wo, sc.attn_out.view_of()[0u64..q_dim], sc.q8_in, sc.q8_0_in.view_of(), mut sc.proj_out.slice_mut(0u64, d))
         let c: u64 = 0u64
-        while c < d { x[c] = x[c] + proj_out[c]; c = c + 1u64 }
+        while c + 4u64 <= d {
+            let vx = std.simd.f32x4.load_slice(sc.x.view_of(), c)
+            let vp = std.simd.f32x4.load_slice(sc.proj_out.view_of(), c)
+            std.simd.f32x4.store_slice(std.simd.f32x4.add(vx, vp), mut sc.x, c)
+            c = c + 4u64
+        }
+        while c < d { sc.x[c] = sc.x[c] + sc.proj_out[c]; c = c + 1u64 }
 
-        ztb_inferer.kernels.rms_norm(x.view_of(), layer.ffn_norm.view_of(), mut norm_buf, stack.rms_eps)
-        linear_par(data, layer.wgate, empty_b, norm_buf.view_of(), mut gate_buf)
-        linear_par(data, layer.wup, empty_b, norm_buf.view_of(), mut up_buf)
+        ztb_inferer.kernels.rms_norm(sc.x.view_of()[0u64..d], layer.ffn_norm.view_of(), mut sc.norm_buf.slice_mut(0u64, d), stack.rms_eps)
+        prequant_input(layer.wgate.dtype, sc.norm_buf.view_of(), d, mut sc)
+        linear_with_q8_par(data, layer.wgate, sc.norm_buf.view_of()[0u64..d], sc.q8_in, sc.q8_0_in.view_of(), mut sc.gate_buf.slice_mut(0u64, stack.ffn_dim))
+        linear_with_q8_par(data, layer.wup, sc.norm_buf.view_of()[0u64..d], sc.q8_in, sc.q8_0_in.view_of(), mut sc.up_buf.slice_mut(0u64, stack.ffn_dim))
         c = 0u64
-        while c < stack.ffn_dim { gate_buf[c] = silu(gate_buf[c]) * up_buf[c]; c = c + 1u64 }
-        linear_par(data, layer.wdown, empty_b, gate_buf.view_of(), mut proj_out)
+        while c < stack.ffn_dim { sc.gate_buf[c] = silu(sc.gate_buf[c]) * sc.up_buf[c]; c = c + 1u64 }
+        prequant_input(layer.wdown.dtype, sc.gate_buf.view_of(), stack.ffn_dim, mut sc)
+        linear_with_q8_par(data, layer.wdown, sc.gate_buf.view_of()[0u64..stack.ffn_dim], sc.q8_in, sc.q8_0_in.view_of(), mut sc.proj_out.slice_mut(0u64, d))
         c = 0u64
-        while c < d { x[c] = x[c] + proj_out[c]; c = c + 1u64 }
+        while c + 4u64 <= d {
+            let vx = std.simd.f32x4.load_slice(sc.x.view_of(), c)
+            let vp = std.simd.f32x4.load_slice(sc.proj_out.view_of(), c)
+            std.simd.f32x4.store_slice(std.simd.f32x4.add(vx, vp), mut sc.x, c)
+            c = c + 4u64
+        }
+        while c < d { sc.x[c] = sc.x[c] + sc.proj_out[c]; c = c + 1u64 }
 
         l = l + 1u64
     }
 
     kv.pos = pos + 1u64
-    ztb_inferer.kernels.rms_norm(x.view_of(), stack.output_norm.view_of(), mut out, stack.rms_eps)
+    ztb_inferer.kernels.rms_norm(sc.x.view_of()[0u64..d], stack.output_norm.view_of(), mut out[0u64..d], stack.rms_eps)
 }
 
-// Bidirectional sequence forward (used by LocEnc [seq=5] and LocDiT [seq=11])
-pub fn forward_bidir(
+// Single-token causal step with KV-cache (convenience wrapper)
+pub fn forward_causal_step(
     stack: MiniCpmStack,
+    mut kv: KvCache,
+    data: [u8],
+    inp: [f32],
+    mut out: [f32],
+) needs { std.tasks.Tasks } {
+    let sc = init_lm_scratch(stack.d_model, stack.ffn_dim, stack.n_heads * stack.head_dim, stack.n_kv_heads * stack.head_dim, kv.max_seq, stack.head_dim)
+    forward_causal_step_scratch(stack, mut kv, mut sc, data, inp, mut out)
+}
+
+// Bidirectional sequence forward with reusable LmScratch (LocEnc [seq=5] and LocDiT [seq=11])
+@overflow(wrap)
+pub fn forward_bidir_scratch(
+    stack: MiniCpmStack,
+    mut sc: LmScratch,
     data: [u8],
     mut x: [f32],
     seq_len: u64,
 ) needs { std.tasks.Tasks } {
     let d: u64 = stack.d_model
     let hd: u64 = stack.head_dim
+    let half: u64 = hd / 2u64
     let q_dim: u64 = stack.n_heads * hd
     let kv_dim: u64 = stack.n_kv_heads * hd
     let kv_group: u64 = stack.n_heads / stack.n_kv_heads
     let attn_scale: f32 = 1.0f32 / hd.to_f32().sqrt()
 
-    let norm_buf = zeros_f32(d)
+    // Precompute cos/sin for all positions [0..seq_len) once
+    let cos_all = zeros_f32(seq_len * half)
+    let sin_all = zeros_f32(seq_len * half)
+    if stack.use_rope {
+        let t: u64 = 0u64
+        while t < seq_len {
+            compute_rope_cos_sin(t, stack.rope_inv_freq.view_of(), mut cos_all.slice_mut(t * half, (t + 1u64) * half), mut sin_all.slice_mut(t * half, (t + 1u64) * half))
+            t = t + 1u64
+        }
+    }
+
     let q_all = zeros_f32(seq_len * q_dim)
     let k_all = zeros_f32(seq_len * kv_dim)
     let v_all = zeros_f32(seq_len * kv_dim)
-    let attn_out = zeros_f32(q_dim)
-    let proj_out = zeros_f32(d)
-    let gate_buf = zeros_f32(stack.ffn_dim)
-    let up_buf = zeros_f32(stack.ffn_dim)
-    let scores = zeros_f32(seq_len)
-    let empty_b: [f32; 0] = []
 
     let l: u64 = 0u64
     while l < stack.n_layers {
         let layer = stack.layers[l]
         let t: u64 = 0u64
         while t < seq_len {
-            ztb_inferer.kernels.rms_norm(x[t * d..(t + 1u64) * d], layer.attn_norm.view_of(), mut norm_buf, stack.rms_eps)
-            linear_par(data, layer.wq, empty_b, norm_buf.view_of(), mut q_all.slice_mut(t * q_dim, (t + 1u64) * q_dim))
-            linear_par(data, layer.wk, empty_b, norm_buf.view_of(), mut k_all.slice_mut(t * kv_dim, (t + 1u64) * kv_dim))
-            linear_par(data, layer.wv, empty_b, norm_buf.view_of(), mut v_all.slice_mut(t * kv_dim, (t + 1u64) * kv_dim))
+            ztb_inferer.kernels.rms_norm(x[t * d..(t + 1u64) * d], layer.attn_norm.view_of(), mut sc.norm_buf.slice_mut(0u64, d), stack.rms_eps)
+            prequant_input(layer.wq.dtype, sc.norm_buf.view_of(), d, mut sc)
+            linear_with_q8_par(data, layer.wq, sc.norm_buf.view_of()[0u64..d], sc.q8_in, sc.q8_0_in.view_of(), mut q_all.slice_mut(t * q_dim, (t + 1u64) * q_dim))
+            linear_with_q8_par(data, layer.wk, sc.norm_buf.view_of()[0u64..d], sc.q8_in, sc.q8_0_in.view_of(), mut k_all.slice_mut(t * kv_dim, (t + 1u64) * kv_dim))
+            linear_with_q8_par(data, layer.wv, sc.norm_buf.view_of()[0u64..d], sc.q8_in, sc.q8_0_in.view_of(), mut v_all.slice_mut(t * kv_dim, (t + 1u64) * kv_dim))
             if stack.use_rope {
+                let c_sl = cos_all.view_of()[t * half..(t + 1u64) * half]
+                let s_sl = sin_all.view_of()[t * half..(t + 1u64) * half]
                 let hi: u64 = 0u64
                 while hi < stack.n_heads {
-                    apply_long_rope(mut q_all.slice_mut(t * q_dim + hi * hd, t * q_dim + (hi + 1u64) * hd), t, stack.rope_theta, stack.rope_factors.view_of())
+                    apply_rope_cached(mut q_all.slice_mut(t * q_dim + hi * hd, t * q_dim + (hi + 1u64) * hd), c_sl, s_sl, half)
                     hi = hi + 1u64
                 }
                 let hk: u64 = 0u64
                 while hk < stack.n_kv_heads {
-                    apply_long_rope(mut k_all.slice_mut(t * kv_dim + hk * hd, t * kv_dim + (hk + 1u64) * hd), t, stack.rope_theta, stack.rope_factors.view_of())
+                    apply_rope_cached(mut k_all.slice_mut(t * kv_dim + hk * hd, t * kv_dim + (hk + 1u64) * hd), c_sl, s_sl, half)
                     hk = hk + 1u64
                 }
             }
@@ -375,38 +521,48 @@ pub fn forward_bidir(
                 let j: u64 = 0u64
                 while j < seq_len {
                     let kj = k_all.view_of()[j * kv_dim + kh * hd..j * kv_dim + (kh + 1u64) * hd]
-                    scores[j] = ztb_inferer.kernels.dot_f32(qi, kj) * attn_scale
+                    sc.scores[j] = ztb_inferer.kernels.dot_f32(qi, kj) * attn_scale
                     j = j + 1u64
                 }
-                ztb_inferer.kernels.softmax_in_place(mut scores)
+                ztb_inferer.kernels.softmax_in_place(mut sc.scores.slice_mut(0u64, seq_len))
                 let o_off: u64 = hi * hd
                 let c: u64 = 0u64
-                while c < hd { attn_out[o_off + c] = 0.0f32; c = c + 1u64 }
+                while c < hd { sc.attn_out[o_off + c] = 0.0f32; c = c + 1u64 }
                 j = 0u64
                 while j < seq_len {
-                    let wp: f32 = scores[j]
+                    let wp: f32 = sc.scores[j]
+                    let vw: simd<f32, 4> = std.simd.f32x4.splat(wp)
                     let v_off: u64 = j * kv_dim + kh * hd
                     c = 0u64
+                    while c + 4u64 <= hd {
+                        let vv = std.simd.f32x4.load_slice(v_all.view_of(), v_off + c)
+                        let vo = std.simd.f32x4.load_slice(sc.attn_out.view_of(), o_off + c)
+                        std.simd.f32x4.store_slice(std.simd.f32x4.fma(vv, vw, vo), mut sc.attn_out, o_off + c)
+                        c = c + 4u64
+                    }
                     while c < hd {
-                        attn_out[o_off + c] = attn_out[o_off + c] + wp * v_all[v_off + c]
+                        sc.attn_out[o_off + c] = sc.attn_out[o_off + c] + wp * v_all[v_off + c]
                         c = c + 1u64
                     }
                     j = j + 1u64
                 }
                 hi = hi + 1u64
             }
-            linear_par(data, layer.wo, empty_b, attn_out.view_of(), mut proj_out)
+            prequant_input(layer.wo.dtype, sc.attn_out.view_of(), q_dim, mut sc)
+            linear_with_q8_par(data, layer.wo, sc.attn_out.view_of()[0u64..q_dim], sc.q8_in, sc.q8_0_in.view_of(), mut sc.proj_out.slice_mut(0u64, d))
             let c: u64 = 0u64
-            while c < d { x[t * d + c] = x[t * d + c] + proj_out[c]; c = c + 1u64 }
+            while c < d { x[t * d + c] = x[t * d + c] + sc.proj_out[c]; c = c + 1u64 }
 
-            ztb_inferer.kernels.rms_norm(x[t * d..(t + 1u64) * d], layer.ffn_norm.view_of(), mut norm_buf, stack.rms_eps)
-            linear_par(data, layer.wgate, empty_b, norm_buf.view_of(), mut gate_buf)
-            linear_par(data, layer.wup, empty_b, norm_buf.view_of(), mut up_buf)
+            ztb_inferer.kernels.rms_norm(x[t * d..(t + 1u64) * d], layer.ffn_norm.view_of(), mut sc.norm_buf.slice_mut(0u64, d), stack.rms_eps)
+            prequant_input(layer.wgate.dtype, sc.norm_buf.view_of(), d, mut sc)
+            linear_with_q8_par(data, layer.wgate, sc.norm_buf.view_of()[0u64..d], sc.q8_in, sc.q8_0_in.view_of(), mut sc.gate_buf.slice_mut(0u64, stack.ffn_dim))
+            linear_with_q8_par(data, layer.wup, sc.norm_buf.view_of()[0u64..d], sc.q8_in, sc.q8_0_in.view_of(), mut sc.up_buf.slice_mut(0u64, stack.ffn_dim))
             c = 0u64
-            while c < stack.ffn_dim { gate_buf[c] = silu(gate_buf[c]) * up_buf[c]; c = c + 1u64 }
-            linear_par(data, layer.wdown, empty_b, gate_buf.view_of(), mut proj_out)
+            while c < stack.ffn_dim { sc.gate_buf[c] = silu(sc.gate_buf[c]) * sc.up_buf[c]; c = c + 1u64 }
+            prequant_input(layer.wdown.dtype, sc.gate_buf.view_of(), stack.ffn_dim, mut sc)
+            linear_with_q8_par(data, layer.wdown, sc.gate_buf.view_of()[0u64..stack.ffn_dim], sc.q8_in, sc.q8_0_in.view_of(), mut sc.proj_out.slice_mut(0u64, d))
             c = 0u64
-            while c < d { x[t * d + c] = x[t * d + c] + proj_out[c]; c = c + 1u64 }
+            while c < d { x[t * d + c] = x[t * d + c] + sc.proj_out[c]; c = c + 1u64 }
             t = t + 1u64
         }
         l = l + 1u64
@@ -414,9 +570,20 @@ pub fn forward_bidir(
 
     let t: u64 = 0u64
     while t < seq_len {
-        ztb_inferer.kernels.rms_norm(x[t * d..(t + 1u64) * d], stack.output_norm.view_of(), mut norm_buf, stack.rms_eps)
+        ztb_inferer.kernels.rms_norm(x[t * d..(t + 1u64) * d], stack.output_norm.view_of(), mut sc.norm_buf.slice_mut(0u64, d), stack.rms_eps)
         let c: u64 = 0u64
-        while c < d { x[t * d + c] = norm_buf[c]; c = c + 1u64 }
+        while c < d { x[t * d + c] = sc.norm_buf[c]; c = c + 1u64 }
         t = t + 1u64
     }
+}
+
+// Bidirectional sequence forward (convenience wrapper)
+pub fn forward_bidir(
+    stack: MiniCpmStack,
+    data: [u8],
+    mut x: [f32],
+    seq_len: u64,
+) needs { std.tasks.Tasks } {
+    let sc = init_lm_scratch(stack.d_model, stack.ffn_dim, stack.n_heads * stack.head_dim, stack.n_kv_heads * stack.head_dim, seq_len, stack.head_dim)
+    forward_bidir_scratch(stack, mut sc, data, mut x, seq_len)
 }

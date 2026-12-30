@@ -58,17 +58,13 @@ fn parse_u64_simple(s: str, fallback: u64) -> u64 {
     v
 }
 
-fn run_voxcpm2_cli(args: [str], base: u64) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
-    if args.len() < base + 6u64 {
-        std.sys.Stdio.write_err_bytes("usage: ztb_inferer voxcpm2 <model.gguf> <out.wav> <max_patches> <dit_steps> <tok_csv>\n")?
-        return
-    }
-    let model_path = args[base + 1u64]
-    let out_wav = args[base + 2u64]
-    let max_patches: u64 = parse_u64_simple(args[base + 3u64], 20u64)
-    let dit_steps: u64 = parse_u64_simple(args[base + 4u64], 5u64)
-    let tokens = parse_csv_u32(args[base + 5u64])
-
+fn run_voxcpm2_with_tokens(
+    model_path: str,
+    out_wav: str,
+    max_patches: u64,
+    dit_steps: u64,
+    tokens: [u32],
+) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
     let t0: u64 = std.perf.now_ns()
     let map = match try ztb_inferer.weights.load_mmap_ro(model_path, 1024u64) {
         .Ok(m) => m
@@ -104,7 +100,7 @@ fn run_voxcpm2_cli(args: [str], base: u64) needs { std.sys.Stdio, std.sys.Fs, st
     let load_ms: u64 = (std.perf.now_ns() - t0) / 1000000u64
 
     let t1: u64 = std.perf.now_ns()
-    let latents = ztb_inferer.voxcpm.synthesize_latents(mut eng, map.view_of(), tokens.view_of(), max_patches, dit_steps, 2.0f32)
+    let latents = ztb_inferer.voxcpm.synthesize_latents(mut eng, map.view_of(), tokens, max_patches, dit_steps, 2.0f32)
     let latents_ms: u64 = (std.perf.now_ns() - t1) / 1000000u64
     let _ = try map.close()
 
@@ -122,8 +118,157 @@ fn run_voxcpm2_cli(args: [str], base: u64) needs { std.sys.Stdio, std.sys.Fs, st
     std.sys.Stdio.write_out(msg)?
 }
 
+fn run_voxcpm2_cli(args: [str], base: u64) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    if args.len() < base + 6u64 {
+        std.sys.Stdio.write_err_bytes("usage: ztb_inferer voxcpm2 <model.gguf> <out.wav> <max_patches> <dit_steps> <tok_csv>\n")?
+        return
+    }
+    let model_path = args[base + 1u64]
+    let out_wav = args[base + 2u64]
+    let max_patches: u64 = parse_u64_simple(args[base + 3u64], 20u64)
+    let dit_steps: u64 = parse_u64_simple(args[base + 4u64], 8u64)
+    let tokens = parse_csv_u32(args[base + 5u64])
+    run_voxcpm2_with_tokens(model_path, out_wav, max_patches, dit_steps, tokens.view_of())?
+}
+
+fn run_voxcpm2_text_cli(args: [str], base: u64) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    if args.len() < base + 7u64 {
+        std.sys.Stdio.write_err_bytes("usage: ztb_inferer voxcpm2-text <model.gguf> <tokenizer.json> <out.wav> <max_patches> <dit_steps> <text>\n")?
+        return
+    }
+    let model_path = args[base + 1u64]
+    let tok_path = args[base + 2u64]
+    let out_wav = args[base + 3u64]
+    let max_patches: u64 = parse_u64_simple(args[base + 4u64], 120u64)
+    let dit_steps: u64 = parse_u64_simple(args[base + 5u64], 8u64)
+    let text = args[base + 6u64]
+
+    let tok_bytes = std.sys.Fs.read(tok_path)?
+    let tok_str = match try std.bytes.to_str(tok_bytes) {
+        .Ok(s) => s
+        .Err(_) => {
+            std.sys.Stdio.write_err_bytes("error: invalid UTF-8 in tokenizer.json\n")?
+            return
+        }
+    }
+    let bpe = match try ztb_inferer.hf_tokenizer.load_bpe_tokenizer_json(tok_str) {
+        .Ok(t) => t
+        .Err(_) => {
+            std.sys.Stdio.write_err_bytes("error: failed to parse tokenizer.json\n")?
+            return
+        }
+    }
+    let tokens = ztb_inferer.hf_tokenizer.encode_bpe(bpe, text, false)
+    run_voxcpm2_with_tokens(model_path, out_wav, max_patches, dit_steps, tokens.view_of())?
+}
+
+fn run_tinyasr_cli(args: [str], base: u64) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    if args.len() < base + 4u64 {
+        std.sys.Stdio.write_err_bytes("usage: ztb_inferer tinyasr <model.tzf> <audio.wav> <lang:en|ru|uk>\n")?
+        return
+    }
+    let model_path = args[base + 1u64]
+    let wav_path = args[base + 2u64]
+    let lang_s = args[base + 3u64]
+    let lang: u64 = if lang_s == "ru" { 1u64 } else if lang_s == "uk" { 2u64 } else { 0u64 }
+
+    let wav_bytes = std.sys.Fs.read(wav_path)?
+    let wav = match try ztb_inferer.audio.decode_wav(wav_bytes) {
+        .Ok(w) => w
+        .Err(_) => {
+            std.sys.Stdio.write_err_bytes("error: failed to decode wav\n")?
+            return
+        }
+    }
+
+    let t0: u64 = std.perf.now_ns()
+    let map = match try ztb_inferer.weights.load_mmap_ro(model_path, 1024u64) {
+        .Ok(m) => m
+        .Err(_) => {
+            std.sys.Stdio.write_err_bytes("error: failed to mmap tinyasr tzf\n")?
+            return
+        }
+    }
+    let mdl = match try ztb_inferer.tinyasr.parse_tzf(map.view_of()) {
+        .Ok(v) => v
+        .Err(_) => {
+            let _ = try map.close()
+            std.sys.Stdio.write_err_bytes("error: failed to parse tinyasr tzf\n")?
+            return
+        }
+    }
+    let eng = match try ztb_inferer.tinyasr_zipformer.load_zipformer2(map.view_of(), move mdl) {
+        .Ok(e) => e
+        .Err(_) => {
+            let _ = try map.close()
+            std.sys.Stdio.write_err_bytes("error: failed to load zipformer2 engine\n")?
+            return
+        }
+    }
+    let load_ms: u64 = (std.perf.now_ns() - t0) / 1000000u64
+    // Resample to 16 kHz mono if needed (simple box filter for 48k -> 16k or linear for other rates)
+    let pcm16: Vec<f32> = if wav.sample_rate == 16000u32 {
+        wav.samples
+    } else if wav.sample_rate == 48000u32 {
+        let n16: u64 = wav.samples.len() / 3u64
+        let out: Vec<f32> = Vec.with_capacity<f32>(n16)
+        let i: u64 = 0u64
+        while i < n16 {
+            out.push((wav.samples[i * 3u64] + wav.samples[i * 3u64 + 1u64] + wav.samples[i * 3u64 + 2u64]) * 0.33333334f32)
+            i = i + 1u64
+        }
+        out
+    } else {
+        let ratio: f64 = wav.sample_rate.to_f64() / 16000.0f64
+        let n16: u64 = (wav.samples.len().to_f64() / ratio).to_u64()
+        let out: Vec<f32> = Vec.with_capacity<f32>(n16)
+        let i: u64 = 0u64
+        while i < n16 {
+            let idx: u64 = (i.to_f64() * ratio).to_u64()
+            let v: f32 = if idx < wav.samples.len() { wav.samples[idx] } else { 0.0f32 }
+            out.push(v)
+            i = i + 1u64
+        }
+        out
+    }
+
+    let t1: u64 = std.perf.now_ns()
+    let text = ztb_inferer.tinyasr_zipformer.transcribe_pcm_16k(eng, map.view_of(), pcm16.view_of(), lang)
+    let asr_ms: u64 = (std.perf.now_ns() - t1) / 1000000u64
+    let _ = try map.close()
+
+    let audio_ms: u64 = (pcm16.len() * 1000u64) / 16000u64
+    let stats = "blood_tinyasr lang=$lang_s audio_ms=$audio_ms load_ms=$load_ms asr_ms=$asr_ms\n"
+    std.sys.Stdio.write_err_bytes(stats)?
+    std.sys.Stdio.write_out("${text}\n")?
+}
+
 pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let args = std.os.args()
+    if args.len() >= 1u64 && args[0u64] == "tinyasr" {
+        provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+            run_tinyasr_cli(args.view_of(), 0u64)?
+        }
+        return
+    }
+    if args.len() >= 2u64 && args[1u64] == "tinyasr" {
+        provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+            run_tinyasr_cli(args.view_of(), 1u64)?
+        }
+        return
+    }
+    if args.len() >= 1u64 && args[0u64] == "voxcpm2-text" {
+        provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+            run_voxcpm2_text_cli(args.view_of(), 0u64)?
+        }
+        return
+    }
+    if args.len() >= 2u64 && args[1u64] == "voxcpm2-text" {
+        provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+            run_voxcpm2_text_cli(args.view_of(), 1u64)?
+        }
+        return
+    }
     if args.len() >= 1u64 && args[0u64] == "voxcpm2" {
         provide { std.tasks.Tasks = std.tasks.PoolTasks } {
             run_voxcpm2_cli(args.view_of(), 0u64)?
