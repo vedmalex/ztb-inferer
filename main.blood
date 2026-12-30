@@ -103,9 +103,9 @@ fn run_voxcpm2_with_tokens(
         .Some(v) => { if v == "0" { use_gpu_dit = false } }
         .None => {}
     }
-    let use_gpu_lm: bool = false
+    let use_gpu_lm: bool = true
     match std.sys.Env.var("ZTB_GPU_LM") {
-        .Some(v) => { if v == "1" { use_gpu_lm = true } }
+        .Some(v) => { if v == "0" { use_gpu_lm = false } }
         .None => {}
     }
     let dit_gpu_ctx: u64 = 0u64
@@ -142,7 +142,7 @@ fn run_voxcpm2_with_tokens(
     let enc_ms: u64 = ph[2u64]
     let lms_ms: u64 = ph[3u64]
     let backend = if lm_gpu_ctx != 0u64 && dit_gpu_ctx != 0u64 {
-        "metal_full"
+        "metal_fullgraph"
     } else if dit_gpu_ctx != 0u64 {
         "hybrid_metal_dit_vae+cpu_lm"
     } else if gpu_ctx != 0u64 {

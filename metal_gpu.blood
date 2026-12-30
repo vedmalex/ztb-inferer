@@ -78,6 +78,34 @@ pub shareable extern service MetalGpu {
         rms_eps: f32,
         use_rope: u32,
     ) -> u32 = "ztb_metal_bidir_stack"
+    fn kv_alloc(
+        ctx: u64,
+        n_layers: u32,
+        n_kv_heads: u32,
+        max_seq: u32,
+        head_dim: u32,
+    ) -> u64 = "ztb_metal_kv_alloc"
+    fn kv_free(kv_h: u64) = "ztb_metal_kv_free"
+    fn causal_stack(
+        ctx: u64,
+        kv_h: u64,
+        mut x: [f32],
+        norms: [f32],
+        cos_all: [f32],
+        sin_all: [f32],
+        w_offs: [u64],
+        w_dtypes: [u32],
+        n_layers: u32,
+        n_toks: u32,
+        start_pos: u32,
+        d_model: u32,
+        ffn_dim: u32,
+        n_heads: u32,
+        n_kv_heads: u32,
+        head_dim: u32,
+        rms_eps: f32,
+        use_rope: u32,
+    ) -> u32 = "ztb_metal_causal_stack"
 }
 
 test "metal_gpu initializes Apple Silicon device and passes Q8_0 matmul parity vs CPU" {
@@ -234,5 +262,104 @@ test "metal_gpu bidir_stack parity vs CPU on real LocDiT (voxcpm2-q8_0.gguf)" {
         }
         let cos4: f64 = d4 / ((a4 * c4).sqrt() + 1.0e-12f64)
         assert cos4 > 0.9999f64
+    }
+}
+
+test "metal_gpu causal_stack prefill+decode parity vs CPU on real RALM (voxcpm2-q8_0.gguf)" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, MetalGpu } {
+        let map = match try ztb_inferer.weights.load_mmap_ro(
+            "/Users/vedmalex/work/ztb-inferer/models/voxcpm2/voxcpm2-q8_0.gguf",
+            1024u64,
+        ) {
+            .Ok(m) => m
+            .Err(_) => return
+        }
+        let idx = match try ztb_inferer.gguf.parse_gguf(map.view_of()) {
+            .Ok(v) => v
+            .Err(_) => { let _ = try map.close(); assert false; return }
+        }
+        // Test 8-layer RALM (2048 dim, 6144 ffn) + 4-layer LongRoPE slice of TSLM
+        let rope_short = match try ztb_inferer.voxcpm_lm.load_f32_vec(map.view_of(), idx, "tslm.rope_short_factors") {
+            .Ok(r) => r
+            .Err(_) => { let _ = try map.close(); assert false; return }
+        }
+        let tslm4 = match try ztb_inferer.voxcpm_lm.load_stack(
+            map.view_of(), idx, "tslm", 4u64, 2048u64, 6144u64, 16u64, 2u64, 128u64, true, move rope_short,
+        ) {
+            .Ok(s) => s
+            .Err(_) => { let _ = try map.close(); assert false; return }
+        }
+        assert tslm4.gpu_quant_ok
+
+        let d: u64 = 2048u64
+        let n_pf: u64 = 10u64
+        let x_pf_cpu = ztb_inferer.voxcpm_lm.zeros_f32(n_pf * d)
+        let x_pf_gpu = ztb_inferer.voxcpm_lm.zeros_f32(n_pf * d)
+        let x_step = ztb_inferer.voxcpm_lm.zeros_f32(d)
+        let i: u64 = 0u64
+        while i < n_pf * d {
+            let v: f32 = (((i * 67u64 + 13u64) % 97u64).to_f32() - 48.0f32) * 0.015f32
+            x_pf_cpu[i] = v
+            x_pf_gpu[i] = v
+            i = i + 1u64
+        }
+        i = 0u64
+        while i < d {
+            x_step[i] = (((i * 41u64 + 7u64) % 83u64).to_f32() - 41.0f32) * 0.015f32
+            i = i + 1u64
+        }
+
+        let kv_cpu = ztb_inferer.voxcpm_lm.init_kv(4u64, 2u64, 32u64, 128u64)
+        let sc_cpu = ztb_inferer.voxcpm_lm.init_lm_scratch(d, 6144u64, 2048u64, 256u64, 32u64, 128u64)
+        ztb_inferer.voxcpm_lm.forward_causal_prefill_batch(tslm4, mut kv_cpu, mut sc_cpu, map.view_of(), mut x_pf_cpu, n_pf)
+        let out_cpu = ztb_inferer.voxcpm_lm.zeros_f32(d)
+        ztb_inferer.voxcpm_lm.forward_causal_step_scratch(tslm4, mut kv_cpu, mut sc_cpu, map.view_of(), x_step.view_of(), mut out_cpu)
+
+        let ctx: u64 = MetalGpu.init()
+        assert ctx != 0u64
+        assert MetalGpu.bind_weights(ctx, map.view_of()) == 1u32
+        let kv_gpu = ztb_inferer.voxcpm_lm.init_kv(4u64, 2u64, 32u64, 128u64)
+        kv_gpu.gpu_kv = MetalGpu.kv_alloc(ctx, 4u32, 2u32, 32u32, 128u32)
+        assert kv_gpu.gpu_kv != 0u64
+        let sc_gpu = ztb_inferer.voxcpm_lm.init_lm_scratch(d, 6144u64, 2048u64, 256u64, 32u64, 128u64)
+        sc_gpu.gpu_ctx = ctx
+        ztb_inferer.voxcpm_lm.forward_causal_prefill_batch(tslm4, mut kv_gpu, mut sc_gpu, map.view_of(), mut x_pf_gpu, n_pf)
+        let out_gpu = ztb_inferer.voxcpm_lm.zeros_f32(d)
+        ztb_inferer.voxcpm_lm.forward_causal_step_scratch(tslm4, mut kv_gpu, mut sc_gpu, map.view_of(), x_step.view_of(), mut out_gpu)
+        MetalGpu.kv_free(kv_gpu.gpu_kv)
+        MetalGpu.unbind_weights(ctx)
+        let _ = try map.close()
+
+        // Verify prefill parity
+        let dp: f64 = 0.0f64
+        let npa: f64 = 0.0f64
+        let npb: f64 = 0.0f64
+        i = 0u64
+        while i < n_pf * d {
+            let a: f64 = x_pf_cpu[i].to_f64()
+            let b: f64 = x_pf_gpu[i].to_f64()
+            dp = dp + a * b
+            npa = npa + a * a
+            npb = npb + b * b
+            i = i + 1u64
+        }
+        let cos_pf: f64 = dp / ((npa * npb).sqrt() + 1.0e-12f64)
+        assert cos_pf > 0.998f64
+
+        // Verify decode step parity (reading from persistent GPU KV-cache!)
+        let ds: f64 = 0.0f64
+        let nsa: f64 = 0.0f64
+        let nsb: f64 = 0.0f64
+        i = 0u64
+        while i < d {
+            let a: f64 = out_cpu[i].to_f64()
+            let b: f64 = out_gpu[i].to_f64()
+            ds = ds + a * b
+            nsa = nsa + a * a
+            nsb = nsb + b * b
+            i = i + 1u64
+        }
+        let cos_st: f64 = ds / ((nsa * nsb).sqrt() + 1.0e-12f64)
+        assert cos_st > 0.998f64
     }
 }

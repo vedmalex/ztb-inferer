@@ -115,6 +115,7 @@ pub struct KvCache {
     pub pos: u64
     pub k_buf: Vec<f32>
     pub v_buf: Vec<f32>
+    pub gpu_kv: u64
 }
 
 @inline
@@ -339,6 +340,7 @@ pub fn init_kv(n_layers: u64, n_kv_heads: u64, max_seq: u64, head_dim: u64) -> K
         pos: 0u64,
         k_buf: zeros_f32(total),
         v_buf: zeros_f32(total),
+        gpu_kv: 0u64,
     }
 }
 
@@ -411,6 +413,36 @@ pub fn forward_causal_step_scratch(
 
     if stack.use_rope {
         compute_rope_cos_sin(pos, stack.rope_inv_freq.view_of(), mut sc.cos_buf, mut sc.sin_buf)
+    }
+
+    // Full-stack Apple Metal GPU causal decode fast path: ALL layers + persistent GPU KV-cache in ONE MTLCommandBuffer!
+    if sc.gpu_ctx != 0u64 && kv.gpu_kv != 0u64 && stack.gpu_quant_ok {
+        let j: u64 = 0u64
+        while j < d { out[j] = inp[j]; j = j + 1u64 }
+        let ok: u32 = ztb_inferer.metal_gpu.MetalGpu.causal_stack(
+            sc.gpu_ctx,
+            kv.gpu_kv,
+            mut out[0u64..d],
+            stack.gpu_norms.view_of(),
+            sc.cos_buf.view_of(),
+            sc.sin_buf.view_of(),
+            stack.gpu_w_offs.view_of(),
+            stack.gpu_w_dtypes.view_of(),
+            stack.n_layers.to_u32(),
+            1u32,
+            pos.to_u32(),
+            d.to_u32(),
+            stack.ffn_dim.to_u32(),
+            stack.n_heads.to_u32(),
+            stack.n_kv_heads.to_u32(),
+            hd.to_u32(),
+            stack.rms_eps,
+            if stack.use_rope { 1u32 } else { 0u32 },
+        )
+        if ok == 1u32 {
+            kv.pos = pos + 1u64
+            return
+        }
     }
 
     let l: u64 = 0u64
@@ -1018,6 +1050,34 @@ pub fn forward_causal_prefill_batch(
         while t < n_toks {
             compute_rope_cos_sin(start_pos + t, stack.rope_inv_freq.view_of(), mut cos_all.slice_mut(t * half, (t + 1u64) * half), mut sin_all.slice_mut(t * half, (t + 1u64) * half))
             t = t + 1u64
+        }
+    }
+
+    // Full-stack Apple Metal GPU causal prefill fast path: ALL layers + persistent GPU KV-cache in ONE MTLCommandBuffer!
+    if sc.gpu_ctx != 0u64 && kv.gpu_kv != 0u64 && stack.gpu_quant_ok {
+        let ok: u32 = ztb_inferer.metal_gpu.MetalGpu.causal_stack(
+            sc.gpu_ctx,
+            kv.gpu_kv,
+            mut x,
+            stack.gpu_norms.view_of(),
+            cos_all.view_of(),
+            sin_all.view_of(),
+            stack.gpu_w_offs.view_of(),
+            stack.gpu_w_dtypes.view_of(),
+            stack.n_layers.to_u32(),
+            n_toks.to_u32(),
+            start_pos.to_u32(),
+            d.to_u32(),
+            ffn.to_u32(),
+            stack.n_heads.to_u32(),
+            stack.n_kv_heads.to_u32(),
+            hd.to_u32(),
+            stack.rms_eps,
+            if stack.use_rope { 1u32 } else { 0u32 },
+        )
+        if ok == 1u32 {
+            kv.pos = start_pos + n_toks
+            return
         }
     }
 

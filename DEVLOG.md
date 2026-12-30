@@ -2,6 +2,19 @@
 
 Журнал волн разработки, baseline-замеров, коммитов и вердиктов DA/LV (Rule 4).
 
+## 2026-12-30 — 100% Apple Metal GPU Pipeline (`ztb_metal_causal_stack` + Persistent GPU KV-Cache: `2.39×–3.33× RTF`)
+
+- **Полный causal-граф `TSLM (28L) + RALM (8L)` в одном `MTLCommandBuffer` (`metal_bridge.c`, `metal_gpu.blood`, `voxcpm_lm.blood`, `voxcpm.blood`, `main.blood`):**
+  - Добавлен персистентный GPU-резидентный KV-кэш (`ztb_metal_kv_alloc` / `ztb_metal_kv_free`, `MTLResourceStorageModePrivate`, 0 копирований KV между CPU и GPU).
+  - Добавлены MSL-ядра `causal_rope_kv_write` (LongRoPE на Q/K + прямая запись K/V в GPU KV-кэш за 1 dispatch), `causal_gqa_attn` (prefill `n_toks > 1` + decode `n_toks == 1`, онлайн-softmax в регистрах для `hd=128`), `q8_0_matvec_r4` / `q4_k_matvec_r4` (4 строки/simdgroup для `batch=1`) и `ztb_metal_causal_stack` (все 28 слоёв `TSLM` или 8 слоёв `RALM` + `output_norm` за 1 `commit+waitUntilCompleted`).
+  - В `voxcpm.blood` батч prefill расширен до 64 токенов и `fusion_w` перенесён на GPU; в `main.blood` режим **`metal_fullgraph`** (100% GPU: `TSLM`, `RALM`, `LocDiT`, `LocEnc`, `AudioVAE V2`) стал дефолтным на macOS (`ZTB_GPU_LM=0` для fallback LM на CPU).
+- **Бенчмарк на фиксированном RU-промпте (`voxcpm2-q8_0.gguf`, `max_patches=45`, `BLOOD_THREADS=6`) + верификация native Blood `TinyASR`:**
+  - **`dit=10` (lossless, `~/Downloads/blood_metal_allgpu_q8_0_dit10_ru.wav`):** `audio_ms=4000`, `latents_ms=11872` (`prefill=3537` [из них ~`240 ms` GPU-вычисления + ~`2.8 s` однократный cold `mmap` page-in], **`dit=6027`**, **`enc=448`**, **`lm_step=1672`**), `vae_ms=1446` → **`3.33× RTF`** (`~2.63×` warm; **3.65× быстрее** baseline `12.17×` и **2.79× быстрее** лучшего CPU `9.29×`). TinyASR RU (`510 ms`): *«Все различные отмарамы, особенно те из них, кто утвердился на пути самосознания.»* — **PASS**.
+  - **`dit=5` (fast, `~/Downloads/blood_metal_allgpu_q8_0_dit5_ru.wav`):** `audio_ms=3680`, `latents_ms=7471` (`prefill=3026`, **`dit=2497`**, **`enc=385`**, **`lm_step=1460`**), `vae_ms=1306` → **`2.39× RTF`** (`~1.62×` warm; **5.09× быстрее** baseline `12.17×`, **2.60× быстрее** лучшего CPU `6.21×` и **3.13× быстрее** пред. GPU `7.48×`). TinyASR RU (`454 ms`): *«Все различные отмаром, и особенно те из них, кто утвердился на пути самосознания.»* — **PASS**.
+- **Quality Gates:** `blood check` PASS, `blood test --release` **39/39 PASS** (включая новый `causal_stack` prefill+decode parity test `cos > 0.998` vs CPU на реальном `TSLM` с LongRoPE и GPU KV-кэшем); `$TMPDIR/ztb_inferer_target` очищен (Rule 7).
+
+---
+
 ## 2026-12-30 — Apple Metal Full-Stack GPU Graph (`ztb_metal_bidir_stack`) & Hardware `simdgroup_half8x8→float8x8` MMA (`3.33×–3.68× RTF`)
 
 - **Полный граф трансформера в одном `MTLCommandBuffer` (`metal_bridge.c`, `metal_gpu.blood`, `voxcpm_lm.blood`, `voxcpm.blood`, `main.blood`):**

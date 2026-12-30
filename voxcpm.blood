@@ -422,16 +422,30 @@ pub fn synthesize_latents_hybrid(
     )
     dit_sc.gpu_ctx = dit_gpu_ctx
 
+    // Allocate persistent GPU-resident KV-caches for TSLM (28L) and RALM (8L) when Metal LM is active
+    if lm_gpu_ctx != 0u64 {
+        eng.tslm_kv.gpu_kv = ztb_inferer.metal_gpu.MetalGpu.kv_alloc(
+            lm_gpu_ctx,
+            eng.tslm_kv.n_layers.to_u32(), eng.tslm_kv.n_kv_heads.to_u32(),
+            eng.tslm_kv.max_seq.to_u32(), eng.tslm_kv.head_dim.to_u32(),
+        )
+        eng.ralm_kv.gpu_kv = ztb_inferer.metal_gpu.MetalGpu.kv_alloc(
+            lm_gpu_ctx,
+            eng.ralm_kv.n_layers.to_u32(), eng.ralm_kv.n_kv_heads.to_u32(),
+            eng.ralm_kv.max_seq.to_u32(), eng.ralm_kv.head_dim.to_u32(),
+        )
+    }
+
     let tok_emb = ztb_inferer.voxcpm_lm.zeros_f32(h_dim)
     let lm_h = ztb_inferer.voxcpm_lm.zeros_f32(h_dim)
     let res_h = ztb_inferer.voxcpm_lm.zeros_f32(h_dim)
     let fusion_in = ztb_inferer.voxcpm_lm.zeros_f32(h_dim * 2u64)
     let res_in = ztb_inferer.voxcpm_lm.zeros_f32(h_dim)
 
-    // 1. Batched prefill of all text tokens + audio_start_token (101) through TSLM + RALM (chunks of 32)
+    // 1. Batched prefill of all text tokens + audio_start_token (101) through TSLM + RALM
     let tp0: u64 = std.perf.now_ns()
     let n_prefill: u64 = seq_toks.len()
-    let pf_chunk: u64 = 16u64
+    let pf_chunk: u64 = if lm_gpu_ctx != 0u64 { 64u64 } else { 16u64 }
     let t_off: u64 = 0u64
     while t_off < n_prefill {
         let cur_n: u64 = if t_off + pf_chunk <= n_prefill { pf_chunk } else { n_prefill - t_off }
@@ -444,16 +458,44 @@ pub fn synthesize_latents_hybrid(
         ztb_inferer.voxcpm_lm.forward_causal_prefill_batch(eng.tslm, mut eng.tslm_kv, mut lm_sc, data, mut pf_x, cur_n)
 
         let pf_res = ztb_inferer.voxcpm_lm.zeros_f32(cur_n * h_dim)
-        k = 0u64
-        while k < cur_n {
-            let i: u64 = 0u64
-            while i < h_dim {
-                fusion_in[i] = pf_x[k * h_dim + i]
-                fusion_in[h_dim + i] = 0.0f32
-                i = i + 1u64
+        let fusion_gpu_ok: bool = false
+        if lm_gpu_ctx != 0u64 && (eng.fusion_w.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 || eng.fusion_w.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_K) {
+            let pf_fus = ztb_inferer.voxcpm_lm.zeros_f32(cur_n * h_dim * 2u64)
+            k = 0u64
+            while k < cur_n {
+                let i: u64 = 0u64
+                while i < h_dim {
+                    pf_fus[k * h_dim * 2u64 + i] = pf_x[k * h_dim + i]
+                    i = i + 1u64
+                }
+                k = k + 1u64
             }
-            ztb_inferer.voxcpm_lm.linear_par(data, eng.fusion_w, eng.fusion_b.view_of(), fusion_in.view_of(), mut pf_res.slice_mut(k * h_dim, (k + 1u64) * h_dim))
-            k = k + 1u64
+            if eng.fusion_w.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
+                fusion_gpu_ok = ztb_inferer.metal_gpu.MetalGpu.q8_0_matmul(
+                    lm_gpu_ctx, eng.fusion_w.off,
+                    pf_fus.view_of(), eng.fusion_b.view_of(), mut pf_res,
+                    cur_n.to_u32(), eng.fusion_w.rows.to_u32(), eng.fusion_w.cols.to_u32(),
+                ) == 1u32
+            } else {
+                fusion_gpu_ok = ztb_inferer.metal_gpu.MetalGpu.q4_k_matmul(
+                    lm_gpu_ctx, eng.fusion_w.off,
+                    pf_fus.view_of(), eng.fusion_b.view_of(), mut pf_res,
+                    cur_n.to_u32(), eng.fusion_w.rows.to_u32(), eng.fusion_w.cols.to_u32(),
+                ) == 1u32
+            }
+        }
+        if !fusion_gpu_ok {
+            k = 0u64
+            while k < cur_n {
+                let i: u64 = 0u64
+                while i < h_dim {
+                    fusion_in[i] = pf_x[k * h_dim + i]
+                    fusion_in[h_dim + i] = 0.0f32
+                    i = i + 1u64
+                }
+                ztb_inferer.voxcpm_lm.linear_par(data, eng.fusion_w, eng.fusion_b.view_of(), fusion_in.view_of(), mut pf_res.slice_mut(k * h_dim, (k + 1u64) * h_dim))
+                k = k + 1u64
+            }
         }
         ztb_inferer.voxcpm_lm.forward_causal_prefill_batch(eng.ralm, mut eng.ralm_kv, mut lm_sc, data, mut pf_res, cur_n)
 
@@ -579,6 +621,14 @@ pub fn synthesize_latents_hybrid(
         lm_step_ns = lm_step_ns + (std.perf.now_ns() - tl0)
 
         step_idx = step_idx + 1u64
+    }
+    if eng.tslm_kv.gpu_kv != 0u64 {
+        ztb_inferer.metal_gpu.MetalGpu.kv_free(eng.tslm_kv.gpu_kv)
+        eng.tslm_kv.gpu_kv = 0u64
+    }
+    if eng.ralm_kv.gpu_kv != 0u64 {
+        ztb_inferer.metal_gpu.MetalGpu.kv_free(eng.ralm_kv.gpu_kv)
+        eng.ralm_kv.gpu_kv = 0u64
     }
     if stats_ms.len() >= 4u64 {
         stats_ms[0u64] = prefill_ns / 1000000u64
