@@ -18,5 +18,10 @@ Package {
             name: "ui.tokens",
             source: .Blood,
         },
+        Dep {
+            name: "bsqlite",
+            source: .Blood,
+            caps: [.Clock, .Fs, .Random, .Stdio],
+        },
     ],
 }

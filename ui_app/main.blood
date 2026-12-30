@@ -13,8 +13,17 @@ pub enum ServerStatus {
 pub enum Tab {
     Overview
     Models
+    Sandbox
     Settings
     Logs
+}
+
+pub struct JobEntry {
+    pub id: u64
+    pub kind: str
+    pub target: str
+    pub status: str
+    pub duration_ms: u64
 }
 
 @derive(Copy, Eq)
@@ -68,6 +77,13 @@ pub enum Msg {
     RescanModels
     SelectModel(u64)
     UnpinModel(ModelRole)
+    SetSandboxSttIn(str)
+    SetSandboxTtsText(str)
+    SetSandboxTtsOut(str)
+    SetSandboxEmbedText(str)
+    RunSandboxStt
+    RunSandboxTts
+    RunSandboxEmbed
     ClearLogs
     Tick
 }
@@ -100,6 +116,13 @@ pub struct AppState {
     pub err_4xx: u64
     pub err_5xx: u64
     pub avg_latency_ms: u64
+    pub sandbox_stt_in: str
+    pub sandbox_tts_text: str
+    pub sandbox_tts_out: str
+    pub sandbox_embed_text: str
+    pub sandbox_output: str
+    pub next_job_id: u64
+    pub jobs: Vec<JobEntry>
     pub logs: Vec<LogLine>
 }
 
@@ -296,6 +319,13 @@ pub fn initial_state_offline() -> AppState {
         err_4xx: 0u64,
         err_5xx: 0u64,
         avg_latency_ms: 0u64,
+        sandbox_stt_in: "/Users/vedmalex/Downloads/blood_metal_allgpu_q8_0_dit10_ru.wav",
+        sandbox_tts_text: "Привет! Проверка синтеза речи.",
+        sandbox_tts_out: "/Users/vedmalex/Downloads/sandbox_tts.wav",
+        sandbox_embed_text: "hello world",
+        sandbox_output: "Ready. Start server and click Run STT / Run TTS / Run Embed.",
+        next_job_id: 1u64,
+        jobs: Vec.with_capacity<JobEntry>(32u64),
         logs: logs,
     }
 }
@@ -518,6 +548,13 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                 push_log(mut s, "INFO", "Reset model slot to Auto (last-declared)")
             }
         }
+        Msg.SetSandboxSttIn(v) => { s.sandbox_stt_in = v }
+        Msg.SetSandboxTtsText(v) => { s.sandbox_tts_text = v }
+        Msg.SetSandboxTtsOut(v) => { s.sandbox_tts_out = v }
+        Msg.SetSandboxEmbedText(v) => { s.sandbox_embed_text = v }
+        Msg.RunSandboxStt => {}
+        Msg.RunSandboxTts => {}
+        Msg.RunSandboxEmbed => {}
         Msg.ClearLogs => {
             s.logs = Vec.with_capacity<LogLine>(32u64)
         }
@@ -534,6 +571,148 @@ fn is_dark_active(s: AppState) -> bool {
         ThemeMode.System => s.system_dark
         ThemeMode.Light => false
         ThemeMode.Dark => true
+    }
+}
+
+fn is_port_in_use(port: u16) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("lsof")
+    std.sys.arg(mut cmd, "-iTCP:$port")
+    std.sys.arg(mut cmd, "-sTCP:LISTEN")
+    let out: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    match out {
+        .Some(_) => true
+        .None => false
+    }
+}
+
+fn spawn_real_server(port: u16, use_gpu: bool) -> bool needs { std.sys.Process } {
+    let dev_flag = if use_gpu { "--gpu" } else { "--cpu" }
+    let sh_cmd = "/Users/vedmalex/work/ztb-inferer/bin/ztb_inferer $dev_flag serve --port $port --language ru >/tmp/ztb_inferer_ui_srv.log 2>&1 & echo $! > /tmp/ztb_inferer_ui.pid; sleep 1; curl -sf http://127.0.0.1:$port/health >/dev/null"
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, sh_cmd)
+    let out: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    match out {
+        .Some(_) => true
+        .None => false
+    }
+}
+
+fn stop_real_server() needs { std.sys.Process } {
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "if [ -f /tmp/ztb_inferer_ui.pid ]; then kill $(cat /tmp/ztb_inferer_ui.pid) 2>/dev/null || true; rm -f /tmp/ztb_inferer_ui.pid; fi")
+    let _ : Option<std.sys.Output> = try std.sys.Process.run(cmd)
+}
+
+fn run_curl_capture(sh_cmd: str) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, sh_cmd)
+    let out: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    match out {
+        .Some(o) => {
+            match try std.bytes.to_str(o.stdout) {
+                .Ok(txt) => .Some(txt)
+                .Err(_) => .Some("(binary output)")
+            }
+        }
+        .None => .None
+    }
+}
+
+fn sql_escape(s: str) -> str {
+    let b: [u8] = s
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < b.len() {
+        let c: u8 = b[i]
+        if c == 39u8 {
+            out.push_byte(39u8)
+            out.push_byte(39u8)
+        } else {
+            out.push_byte(c)
+        }
+        i = i + 1u64
+    }
+    match try out.to_str() { .Ok(r) => r, .Err(_) => "" }
+}
+
+fn owned_val_str(v: bsqlite.OwnedVal) -> str {
+    match v {
+        .Text(bytes) => {
+            match try std.bytes.to_str(bytes.view_of()) { .Ok(s) => s, .Err(_) => "" }
+        }
+        .Int(n) => "$n"
+        _ => ""
+    }
+}
+
+fn owned_val_u64(v: bsqlite.OwnedVal) -> u64 {
+    match v {
+        .Int(n) => if n >= 0i64 { n.to_u64() } else { 0u64 }
+        _ => 0u64
+    }
+}
+
+fn save_job_db(jid: u64, kind: str, target: str, status: str, dur_ms: u64) needs { std.sys.Fs } {
+    let db_path = "/Users/vedmalex/.cache/z-infer/ztb_ui_jobs.db"
+    match try bsqlite.Database.open(db_path) {
+        .Ok(db) => {
+            let _ = try db.exec("CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY, kind TEXT, target TEXT, status TEXT, duration_ms INTEGER)")
+            let ek = sql_escape(kind)
+            let et = sql_escape(target)
+            let es = sql_escape(status)
+            let _ = try db.exec("INSERT OR REPLACE INTO jobs (id, kind, target, status, duration_ms) VALUES ($jid, '$ek', '$et', '$es', $dur_ms)")
+            db.close()
+        }
+        .Err(_) => {}
+    }
+}
+
+fn load_jobs_db(mut s: AppState) needs { std.sys.Fs } {
+    let db_path = "/Users/vedmalex/.cache/z-infer/ztb_ui_jobs.db"
+    match try bsqlite.Database.open(db_path) {
+        .Ok(db) => {
+            let _ = try db.exec("CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY, kind TEXT, target TEXT, status TEXT, duration_ms INTEGER)")
+            match try db.query("SELECT id, kind, target, status, duration_ms FROM jobs ORDER BY id ASC LIMIT 50") {
+                .Ok(rs) => {
+                    let i: u64 = 0u64
+                    while i < rs.rows.len() {
+                        let row = rs.rows[i]
+                        if row.vals.len() >= 5u64 {
+                            let jid: u64 = owned_val_u64(row.vals[0u64])
+                            let jk = owned_val_str(row.vals[1u64])
+                            let jt = owned_val_str(row.vals[2u64])
+                            let js = owned_val_str(row.vals[3u64])
+                            let jd: u64 = owned_val_u64(row.vals[4u64])
+                            s.jobs.push(JobEntry { id: jid, kind: jk, target: jt, status: js.clone(), duration_ms: jd })
+                            if jid >= s.next_job_id { s.next_job_id = jid + 1u64 }
+                            s.total_req = s.total_req + 1u64
+                            if js == "DONE" { s.ok_2xx = s.ok_2xx + 1u64 } else { s.err_5xx = s.err_5xx + 1u64 }
+                        }
+                        i = i + 1u64
+                    }
+                }
+                .Err(_) => {}
+            }
+            db.close()
+        }
+        .Err(_) => {}
+    }
+}
+
+fn push_job(mut s: AppState, kind: str, target: str, status: str, dur_ms: u64) needs { std.sys.Fs } {
+    let jid = s.next_job_id
+    s.next_job_id = s.next_job_id + 1u64
+    s.jobs.push(JobEntry { id: jid, kind: kind.clone(), target: target.clone(), status: status.clone(), duration_ms: dur_ms })
+    save_job_db(jid, kind, target, status, dur_ms)
+    s.total_req = s.total_req + 1u64
+    if status == "DONE" {
+        s.ok_2xx = s.ok_2xx + 1u64
+        s.avg_latency_ms = if s.ok_2xx == 1u64 { dur_ms } else { (s.avg_latency_ms + dur_ms) / 2u64 }
+    } else {
+        s.err_5xx = s.err_5xx + 1u64
     }
 }
 
@@ -647,12 +826,14 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
         v.row("tabs", ui.Box { gap: 8.0f32 }) { mut v =>
             let t1 = if s.tab == Tab.Overview { "● Overview" } else { "Overview" }
             let t2 = if s.tab == Tab.Models { "● Models & Paths" } else { "Models & Paths" }
-            let t3 = if s.tab == Tab.Settings { "● Settings & Auth" } else { "Settings & Auth" }
-            let t4 = if s.tab == Tab.Logs { "● Logs" } else { "Logs" }
+            let t3 = if s.tab == Tab.Sandbox { "● Sandbox" } else { "Sandbox" }
+            let t4 = if s.tab == Tab.Settings { "● Settings & Auth" } else { "Settings & Auth" }
+            let t5 = if s.tab == Tab.Logs { "● Logs" } else { "Logs" }
             v.button("wf_01_tab_overview", t1, Msg.SelectTab(Tab.Overview))
             v.button("wf_01_tab_models", t2, Msg.SelectTab(Tab.Models))
-            v.button("wf_01_tab_settings", t3, Msg.SelectTab(Tab.Settings))
-            v.button("wf_01_tab_logs", t4, Msg.SelectTab(Tab.Logs))
+            v.button("wf_01_tab_sandbox", t3, Msg.SelectTab(Tab.Sandbox))
+            v.button("wf_01_tab_settings", t4, Msg.SelectTab(Tab.Settings))
+            v.button("wf_01_tab_logs", t5, Msg.SelectTab(Tab.Logs))
         }
 
         // Body
@@ -713,6 +894,50 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                             v.text("ov_emb_b", "EMBED", st_ok)
                             v.text("ov_emb", emb_lbl, st_title)
                         }
+                    }
+
+                    // Task Queue Card
+                    v.col("ov_queue_card", ui.Box { gap: 6.0f32, style: bg_card }) { mut v =>
+                        let qlen = s.jobs.len()
+                        v.text("ov_q_hdr", "Task Queue ($qlen jobs):", st_title)
+                        if qlen == 0u64 {
+                            v.text("ov_q_empty", "No tasks yet. Use Sandbox or HTTP clients to submit jobs.", st_muted)
+                        } else {
+                            let qi: u64 = 0u64
+                            while qi < qlen {
+                                let j = s.jobs[qi]
+                                let jid = j.id
+                                let jk = j.kind
+                                let jt = j.target
+                                let js = j.status
+                                let jd = j.duration_ms
+                                let jst = if js == "DONE" { st_ok } else { st_err }
+                                v.text("ov_job_$qi", "#$jid [$jk] $jt -> $js (${jd} ms)", jst)
+                                qi = qi + 1u64
+                            }
+                        }
+                    }
+                }
+            }
+            Tab.Sandbox => {
+                v.col("sandbox_tab", ui.Box { h: .Fill, gap: 10.0f32, style: bg_card }) { mut v =>
+                    v.text("sb_hdr", "Live Model Sandbox (runs against active server):", st_title)
+                    v.row("sb_stt_row", ui.Box { gap: 8.0f32 }) { mut v =>
+                        v.field("wf_01_sb_stt_in", "Input WAV path", s.sandbox_stt_in, ui.FieldSpec {}, { move v_str => Msg.SetSandboxSttIn(move v_str) })
+                        v.button("wf_01_sb_run_stt", "▶ Run STT", Msg.RunSandboxStt)
+                    }
+                    v.row("sb_tts_row", ui.Box { gap: 8.0f32 }) { mut v =>
+                        v.field("wf_01_sb_tts_txt", "Text to synthesize", s.sandbox_tts_text, ui.FieldSpec {}, { move v_str => Msg.SetSandboxTtsText(move v_str) })
+                        v.field("wf_01_sb_tts_out", "Output WAV path", s.sandbox_tts_out, ui.FieldSpec {}, { move v_str => Msg.SetSandboxTtsOut(move v_str) })
+                        v.button("wf_01_sb_run_tts", "▶ Run TTS", Msg.RunSandboxTts)
+                    }
+                    v.row("sb_emb_row", ui.Box { gap: 8.0f32 }) { mut v =>
+                        v.field("wf_01_sb_emb_txt", "Text to embed", s.sandbox_embed_text, ui.FieldSpec {}, { move v_str => Msg.SetSandboxEmbedText(move v_str) })
+                        v.button("wf_01_sb_run_emb", "▶ Run Embed", Msg.RunSandboxEmbed)
+                    }
+                    v.col("sb_out_box", ui.Box { gap: 4.0f32, style: bg_kpi }) { mut v =>
+                        v.text("sb_out_lbl", "Last Result:", st_muted)
+                        v.text("sb_out_val", s.sandbox_output, st_title)
                     }
                 }
             }
@@ -800,16 +1025,140 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
     }
 }
 
-fn on(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
-    apply_msg(mut s, move msg)
+fn on_live(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs } {
+    match msg {
+        Msg.StartServer => {
+            apply_msg(mut s, Msg.StartServer)
+            if s.status == ServerStatus.Starting {
+                if is_port_in_use(s.port) {
+                    let p = s.port
+                    s.status = ServerStatus.Error
+                    s.last_error = "Port $p is already in use"
+                    push_log(mut s, "ERR", "Port $p is already in use by another process")
+                } else if spawn_real_server(s.port, s.use_gpu) {
+                    apply_msg(mut s, Msg.ServerBoundOk)
+                } else {
+                    apply_msg(mut s, Msg.ServerBindFailed)
+                }
+            }
+        }
+        Msg.StopServer => {
+            apply_msg(mut s, Msg.StopServer)
+            stop_real_server()
+            apply_msg(mut s, Msg.ServerStoppedOk)
+        }
+        Msg.ApplyPort => {
+            let was_running: bool = s.status == ServerStatus.Running
+            apply_msg(mut s, Msg.ApplyPort)
+            if was_running && s.status == ServerStatus.Stopping {
+                stop_real_server()
+                apply_msg(mut s, Msg.ServerStoppedOk)
+                if s.status == ServerStatus.Starting {
+                    if is_port_in_use(s.port) {
+                        let p = s.port
+                        s.status = ServerStatus.Error
+                        s.last_error = "Port $p is already in use"
+                        push_log(mut s, "ERR", "Port $p is already in use")
+                    } else if spawn_real_server(s.port, s.use_gpu) {
+                        apply_msg(mut s, Msg.ServerBoundOk)
+                    } else {
+                        apply_msg(mut s, Msg.ServerBindFailed)
+                    }
+                }
+            }
+        }
+        Msg.RescanModels => {
+            s.discovered = scan_dirs(s.model_dirs.view_of())
+            apply_msg(mut s, Msg.RescanModels)
+        }
+        Msg.RunSandboxStt => {
+            if s.status != ServerStatus.Running {
+                s.sandbox_output = "Error: start server first"
+            } else {
+                let p = s.port
+                let f = s.sandbox_stt_in
+                let t0: u64 = std.perf.now_ns()
+                let res = run_curl_capture("curl -sf -X POST -F \"file=@$f\" http://127.0.0.1:$p/v1/audio/transcriptions")
+                let ms: u64 = (std.perf.now_ns() - t0) / 1000000u64
+                match res {
+                    .Some(txt) => {
+                        s.sandbox_output = "STT (${ms} ms): $txt"
+                        push_job(mut s, "STT", f.clone(), "DONE", ms)
+                        push_log(mut s, "INFO", "Sandbox STT OK (${ms} ms)")
+                    }
+                    .None => {
+                        s.sandbox_output = "STT failed (check file path & server)"
+                        push_job(mut s, "STT", f.clone(), "ERROR", ms)
+                        push_log(mut s, "ERR", "Sandbox STT failed")
+                    }
+                }
+            }
+        }
+        Msg.RunSandboxTts => {
+            if s.status != ServerStatus.Running {
+                s.sandbox_output = "Error: start server first"
+            } else {
+                let p = s.port
+                let txt = s.sandbox_tts_text
+                let out_f = s.sandbox_tts_out
+                let t0: u64 = std.perf.now_ns()
+                let res = run_curl_capture("curl -sf -X POST -H 'Content-Type: application/json' -d '{\"input\":\"$txt\"}' http://127.0.0.1:$p/v1/audio/speech -o \"$out_f\" && ls -lh \"$out_f\"")
+                let ms: u64 = (std.perf.now_ns() - t0) / 1000000u64
+                match res {
+                    .Some(info) => {
+                        s.sandbox_output = "TTS (${ms} ms) -> $out_f ($info)"
+                        push_job(mut s, "TTS", out_f.clone(), "DONE", ms)
+                        push_log(mut s, "INFO", "Sandbox TTS OK (${ms} ms) -> $out_f")
+                    }
+                    .None => {
+                        s.sandbox_output = "TTS failed"
+                        push_job(mut s, "TTS", out_f.clone(), "ERROR", ms)
+                        push_log(mut s, "ERR", "Sandbox TTS failed")
+                    }
+                }
+            }
+        }
+        Msg.RunSandboxEmbed => {
+            if s.status != ServerStatus.Running {
+                s.sandbox_output = "Error: start server first"
+            } else {
+                let p = s.port
+                let txt = s.sandbox_embed_text
+                let t0: u64 = std.perf.now_ns()
+                let res = run_curl_capture("curl -sf -X POST -H 'Content-Type: application/json' -d '{\"input\":\"$txt\"}' http://127.0.0.1:$p/v1/embeddings | head -c 140")
+                let ms: u64 = (std.perf.now_ns() - t0) / 1000000u64
+                match res {
+                    .Some(vec_s) => {
+                        s.sandbox_output = "Embed (${ms} ms): $vec_s..."
+                        push_job(mut s, "EMBED", txt.clone(), "DONE", ms)
+                        push_log(mut s, "INFO", "Sandbox Embed OK (${ms} ms)")
+                    }
+                    .None => {
+                        s.sandbox_output = "Embed failed"
+                        push_job(mut s, "EMBED", txt.clone(), "ERROR", ms)
+                        push_log(mut s, "ERR", "Sandbox Embed failed")
+                    }
+                }
+            }
+        }
+        _ => { apply_msg(mut s, move msg) }
+    }
 }
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process } {
+    defer stop_real_server()
     let st = initial_state_offline()
     st.system_dark = detect_macos_dark()
     st.discovered = scan_dirs(st.model_dirs.view_of())
+    load_jobs_db(mut st)
+    if is_port_in_use(st.port) {
+        let p = st.port
+        st.status = ServerStatus.Error
+        st.last_error = "Port $p is already in use at startup (change port or stop existing server)"
+        push_log(mut st, "ERR", "Startup check: port $p is already in use")
+    }
     provide { ui.WindowHost } {
-        ui.app.run("ztb-inferer Control Plane", 860.0, 620.0, move st, draw, on)
+        ui.app.run("ztb-inferer Control Plane", 920.0, 680.0, move st, draw, { mut s, move m, mut c => on_live(mut s, move m, mut c) })
     }
 }
 
