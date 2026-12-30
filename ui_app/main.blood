@@ -174,6 +174,7 @@ fn infer_quant(path: str) -> str {
     if contains_ci(b, "q4_k") { return "Q4_K" }
     if contains_ci(b, "q5mix") { return "Q5_MIX" }
     if contains_ci(b, "q5_0") { return "Q5_0" }
+    if contains_ci(b, "_q5") { return "Q5" }
     if contains_ci(b, ".tzf") { return "INT4" }
     "FP16"
 }
@@ -716,7 +717,7 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                 }
             }
             Tab.Models => {
-                v.col("models_tab", ui.Box { gap: 10.0f32, style: bg_card }) { mut v =>
+                v.col("models_tab", ui.Box { h: .Fill, gap: 10.0f32, style: bg_card }) { mut v =>
                     v.text("mdl_hdr", "Model Directories (last-declared wins):", st_title)
                     v.row("add_dir_row", ui.Box { gap: 8.0f32 }) { mut v =>
                         v.field("wf_01_model_dir_input", "Add directory path", s.new_dir_str, ui.FieldSpec {}, { move v_str => Msg.SetNewDir(move v_str) })
@@ -733,18 +734,20 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                         }
                         di = di + 1u64
                     }
-                    v.text("disc_hdr", "Discovered Models (click to pin):", st_title)
+                    v.text("disc_hdr", "Discovered Models (scroll & click to pin):", st_title)
                     v.row("unpin_row", ui.Box { gap: 8.0f32 }) { mut v =>
                         v.button("wf_01_unpin_model_stt", "Auto STT", Msg.UnpinModel(ModelRole.Stt))
                         v.button("wf_01_unpin_model_tts", "Auto TTS", Msg.UnpinModel(ModelRole.Tts))
                         v.button("wf_01_unpin_model_embed", "Auto Embed", Msg.UnpinModel(ModelRole.Embed))
                     }
-                    let mi: u64 = 0u64
-                    while mi < s.discovered.len() {
-                        let lbl = s.discovered[mi].display_label
-                        let ix = mi
-                        v.button("wf_01_select_model_$ix", lbl, Msg.SelectModel(ix))
-                        mi = mi + 1u64
+                    v.scroll("models_scroll", ui.Box { h: .Fill, gap: 6.0f32 }) { mut v =>
+                        let mi: u64 = 0u64
+                        while mi < s.discovered.len() {
+                            let lbl = s.discovered[mi].display_label
+                            let ix = mi
+                            v.button("wf_01_select_model_$ix", lbl, Msg.SelectModel(ix))
+                            mi = mi + 1u64
+                        }
                     }
                 }
             }
