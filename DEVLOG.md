@@ -261,3 +261,11 @@
 
 ## 2026-12-30 — Workflow Update (`v1.3.0`)
 - Обновлён workflow до `v1.3.0` (`WORKFLOW_TEMPLATE.md`, `workflows/`, 16 upstream `skills/` включая `actor-workflow-da`, `ui-workflow-qa` и `GENERAL_SPEED_CHECKLIST.md`, `AGENTS.md`).
+
+## 2026-12-30 — Native HTTP Server (`ztb_inferer serve`, OpenAI-compatible drop-in for `z-infer serve`)
+- **Files:** `server.blood`, `main.blood`
+- **Features:** Native Blood `std.sys.Net` HTTP/1.1 server on `127.0.0.1:8093` (flags `--port`, `--models-dir`, `--model`, `--language`, `--no-gpu`/`--cpu`/`--gpu`):
+  - `GET /health` → `{"status":"ok","engine":"ztb-inferer","lang":"blood"}`
+  - `GET /v1/models` → OpenAI-compatible model list (`tinyasr-en-ru-uk.tzf`)
+  - `POST /v1/audio/transcriptions` → multipart/raw WAV (16/48 kHz auto-resample) → resident TinyASR Zipformer2 + Metal GPU → `{"text":"..."}`
+- **Verification:** `blood check` PASS, `blood test --release` 40/40 PASS, live `curl` test against `127.0.0.1:18093` with `blood_metal_allgpu_q8_0_dit10_ru.wav` returned Russian transcript on `backend=metal_gpu`.

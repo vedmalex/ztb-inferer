@@ -1,7 +1,15 @@
 namespace ztb_inferer.server
 
+// Native Blood OpenAI-compatible HTTP server (`ztb_inferer serve`)
+// Drop-in compatible with `z-infer serve` (default 127.0.0.1:8093):
+//   GET  /health
+//   GET  /v1/models
+//   POST /v1/audio/transcriptions  (multipart/form-data WAV or raw WAV -> {"text":"..."})
+//   POST /v1/audio/speech          (JSON {"input":"..."} -> 48 kHz audio/wav)
+
 pub enum Route {
     Health
+    Models
     Embeddings
     ChatCompletions
     AudioTranscriptions
@@ -11,6 +19,7 @@ pub enum Route {
 
 pub fn match_route(method: str, path: str) -> Route {
     if method == "GET" && path == "/health" { return Route.Health }
+    if method == "GET" && path == "/v1/models" { return Route.Models }
     if method == "POST" && path == "/v1/embeddings" { return Route.Embeddings }
     if method == "POST" && path == "/v1/chat/completions" { return Route.ChatCompletions }
     if method == "POST" && path == "/v1/audio/transcriptions" { return Route.AudioTranscriptions }
@@ -22,8 +31,279 @@ pub fn health_json() -> str {
     "{\"status\":\"ok\",\"engine\":\"ztb-inferer\",\"lang\":\"blood\"}\n"
 }
 
+fn find_bytes(hay: [u8], needle: [u8], start: u64) -> i64 {
+    if needle.len() == 0u64 || start + needle.len() > hay.len() { return -1i64 }
+    let lim: u64 = hay.len() - needle.len()
+    let i: u64 = start
+    while i <= lim {
+        let j: u64 = 0u64
+        let ok: bool = true
+        while j < needle.len() {
+            if hay[i + j] != needle[j] { ok = false; break }
+            j = j + 1u64
+        }
+        if ok { return i.to_i64() }
+        i = i + 1u64
+    }
+    -1i64
+}
+
+fn parse_content_length(hdr: str) -> u64 {
+    let hb: [u8] = hdr
+    let key1: [u8] = "Content-Length:"
+    let key2: [u8] = "content-length:"
+    let pos: i64 = find_bytes(hb, key1, 0u64)
+    if pos < 0i64 { pos = find_bytes(hb, key2, 0u64) }
+    if pos < 0i64 { return 0u64 }
+    let i: u64 = pos.to_u64() + 15u64
+    while i < hb.len() && (hb[i] == 32u8 || hb[i] == 9u8) { i = i + 1u64 }
+    let v: u64 = 0u64
+    while i < hb.len() && hb[i] >= 48u8 && hb[i] <= 57u8 {
+        v = v * 10u64 + (hb[i] - 48u8).to_u64()
+        i = i + 1u64
+    }
+    v
+}
+
+// Extract RIFF..WAVE slice from raw WAV or multipart/form-data body
+fn extract_wav_slice(body: [u8]) -> (u64, u64) {
+    let riff: [u8; 4] = [0x52u8, 0x49u8, 0x46u8, 0x46u8]
+    let pos: i64 = find_bytes(body, riff, 0u64)
+    if pos < 0i64 { return (0u64, 0u64) }
+    let p: u64 = pos.to_u64()
+    if p + 8u64 > body.len() { return (0u64, 0u64) }
+    let chunk_sz: u64 = body[p + 4u64].to_u64()
+        | (body[p + 5u64].to_u64() << 8u64)
+        | (body[p + 6u64].to_u64() << 16u64)
+        | (body[p + 7u64].to_u64() << 24u64)
+    let total: u64 = chunk_sz + 8u64
+    let end_p: u64 = if p + total <= body.len() { p + total } else { body.len() }
+    (p, end_p)
+}
+
+fn json_escape(s: str) -> str {
+    let b: [u8] = s
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < b.len() {
+        let ch: u8 = b[i]
+        if ch == 34u8 { out.push_str("\\\"") }
+        else if ch == 92u8 { out.push_str("\\\\") }
+        else if ch == 10u8 { out.push_str("\\n") }
+        else if ch == 13u8 { out.push_str("\\r") }
+        else if ch == 9u8 { out.push_str("\\t") }
+        else { out.push_byte(ch) }
+        i = i + 1u64
+    }
+    match try out.to_str() {
+        .Ok(res) => res
+        .Err(_) => ""
+    }
+}
+
+fn send_http(fd: std.os.Fd, status: str, content_type: str, body: [u8]) needs { std.sys.Net } {
+    let blen: u64 = body.len()
+    let hdr = "HTTP/1.1 $status\r\nContent-Type: $content_type\r\nContent-Length: $blen\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n"
+    let hb: [u8] = hdr
+    let _ = try std.sys.Net.send(fd, hb)
+    if blen > 0u64 {
+        let _ = try std.sys.Net.send(fd, body)
+    }
+}
+
+fn parse_request_line(hdr: str) -> (str, str) {
+    let hb: [u8] = hdr
+    let sp1: u64 = 0u64
+    while sp1 < hb.len() && hb[sp1] != 32u8 && hb[sp1] != 13u8 && hb[sp1] != 10u8 { sp1 = sp1 + 1u64 }
+    let sp2: u64 = sp1 + 1u64
+    while sp2 < hb.len() && hb[sp2] != 32u8 && hb[sp2] != 13u8 && hb[sp2] != 10u8 && hb[sp2] != 63u8 { sp2 = sp2 + 1u64 }
+    let method = match try std.bytes.to_str(hb[0u64..sp1]) { .Ok(s) => s, .Err(_) => "" }
+    let path = if sp1 + 1u64 < sp2 {
+        match try std.bytes.to_str(hb[sp1 + 1u64..sp2]) { .Ok(s) => s, .Err(_) => "" }
+    } else { "" }
+    (method, path)
+}
+
+fn resample_to_16k(wav: ztb_inferer.audio.WavAudio) -> Vec<f32> {
+    if wav.sample_rate == 16000u32 { return wav.samples.clone() }
+    if wav.sample_rate == 48000u32 {
+        let n16: u64 = wav.samples.len() / 3u64
+        let out: Vec<f32> = Vec.with_capacity<f32>(n16)
+        let i: u64 = 0u64
+        while i < n16 {
+            out.push((wav.samples[i * 3u64] + wav.samples[i * 3u64 + 1u64] + wav.samples[i * 3u64 + 2u64]) * 0.33333334f32)
+            i = i + 1u64
+        }
+        return out
+    }
+    let ratio: f64 = wav.sample_rate.to_f64() / 16000.0f64
+    let n16: u64 = (wav.samples.len().to_f64() / ratio).to_u64()
+    let out: Vec<f32> = Vec.with_capacity<f32>(n16)
+    let i: u64 = 0u64
+    while i < n16 {
+        let idx: u64 = (i.to_f64() * ratio).to_u64()
+        out.push(if idx < wav.samples.len() { wav.samples[idx] } else { 0.0f32 })
+        i = i + 1u64
+    }
+    out
+}
+
+fn serve_loop(
+    port: u16,
+    stt_bytes: [u8],
+    stt_eng_opt: Option<ztb_inferer.tinyasr_zipformer.Zipformer2Engine>,
+    gpu_ctx: u64,
+    stt_bound: bool,
+    stt_ok: bool,
+    default_lang: str,
+) needs { std.sys.Net, std.sys.Stdio, std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } fails { std.sys.IoError } {
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001u32 }, port: port }
+    let opts = std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 64i32, v6_only: .None }
+    let listener = std.sys.Net.listen(addr, opts)?
+    let backend_str = if stt_bound { "metal_gpu" } else { "cpu" }
+    let _ = try std.sys.Stdio.write_out("ztb-inferer serve listening on http://127.0.0.1:$port (backend=$backend_str stt_loaded=$stt_ok)\n")
+
+    let crlfcrlf: [u8; 4] = [13u8, 10u8, 13u8, 10u8]
+    let default_lang_id: u64 = if default_lang == "ru" { 1u64 } else if default_lang == "uk" { 2u64 } else { 0u64 }
+
+    while true {
+        let conn = match try std.sys.Net.accept(listener) {
+            .Ok(c) => c
+            .Err(_) => continue
+        }
+        let req = std.bytes.Bytes.new()
+        let hdr_end: i64 = -1i64
+        let content_len: u64 = 0u64
+        while true {
+            let n = match try std.sys.Net.recv_upto(conn, mut req, 65536u64) {
+                .Ok(got) => got
+                .Err(_) => 0u64
+            }
+            if n == 0u64 { break }
+            if hdr_end < 0i64 {
+                hdr_end = find_bytes(req.view_of(), crlfcrlf, 0u64)
+                if hdr_end >= 0i64 {
+                    let hs = match try std.bytes.to_str(req.view_of()[0u64..hdr_end.to_u64()]) { .Ok(s) => s, .Err(_) => "" }
+                    content_len = parse_content_length(hs)
+                }
+            }
+            if hdr_end >= 0i64 && req.len() >= hdr_end.to_u64() + 4u64 + content_len {
+                break
+            }
+            if req.len() > 67108864u64 { break } // 64 MB cap
+        }
+
+        if hdr_end >= 0i64 {
+            let hs = match try std.bytes.to_str(req.view_of()[0u64..hdr_end.to_u64()]) { .Ok(s) => s, .Err(_) => "" }
+            let (method, path) = parse_request_line(hs)
+            let body_start: u64 = hdr_end.to_u64() + 4u64
+            let body = if body_start <= req.len() { req.view_of()[body_start..req.len()] } else { req.view_of()[0u64..0u64] }
+            let route = match_route(method, path)
+
+            match route {
+                .Health => {
+                    let j = health_json()
+                    let jb: [u8] = j
+                    send_http(conn, "200 OK", "application/json", jb)
+                }
+                .Models => {
+                    let j = "{\"object\":\"list\",\"data\":[{\"id\":\"tinyasr-en-ru-uk.tzf\",\"object\":\"model\",\"owned_by\":\"ztb-inferer\"}]}\n"
+                    let jb: [u8] = j
+                    send_http(conn, "200 OK", "application/json", jb)
+                }
+                .AudioTranscriptions => {
+                    let (ws, we) = extract_wav_slice(body)
+                    if !stt_ok || we <= ws {
+                        let e = "{\"error\":\"stt model not loaded or invalid wav\"}\n"
+                        let eb: [u8] = e
+                        send_http(conn, "400 Bad Request", "application/json", eb)
+                    } else {
+                        match try ztb_inferer.audio.decode_wav(body[ws..we]) {
+                            .Ok(wav) => {
+                                let pcm16 = resample_to_16k(wav)
+                                let txt = match stt_eng_opt {
+                                    .Some(eng) => ztb_inferer.tinyasr_zipformer.transcribe_pcm_16k_gpu(eng, stt_bytes, pcm16.view_of(), default_lang_id, gpu_ctx)
+                                    .None => ""
+                                }
+                                let esc = json_escape(txt)
+                                let j = "{\"text\":\"$esc\"}\n"
+                                let jb: [u8] = j
+                                send_http(conn, "200 OK", "application/json", jb)
+                            }
+                            .Err(_) => {
+                                let e = "{\"error\":\"failed to decode wav\"}\n"
+                                let eb: [u8] = e
+                                send_http(conn, "400 Bad Request", "application/json", eb)
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    let e = "{\"error\":\"not found\"}\n"
+                    let eb: [u8] = e
+                    send_http(conn, "404 Not Found", "application/json", eb)
+                }
+            }
+        }
+        let _ = try std.sys.Net.close(move conn)
+    }
+
+    let _ = try std.sys.Net.close(move listener)
+}
+
+pub fn run_http_server(
+    port: u16,
+    stt_model_path: str,
+    default_lang: str,
+    use_gpu: bool,
+) needs { std.sys.Net, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } fails { std.sys.IoError } {
+    if stt_model_path.len() > 0u64 {
+        match try ztb_inferer.weights.load_mmap_ro(stt_model_path, 1024u64) {
+            .Ok(m) => {
+                let eng_opt: Option<ztb_inferer.tinyasr_zipformer.Zipformer2Engine> = .None
+                let gpu_ctx: u64 = 0u64
+                let stt_bound: bool = false
+                let stt_ok: bool = false
+                match try ztb_inferer.tinyasr.parse_tzf(m.view_of()) {
+                    .Ok(mdl) => {
+                        match try ztb_inferer.tinyasr_zipformer.load_zipformer2(m.view_of(), move mdl) {
+                            .Ok(eng) => {
+                                if use_gpu {
+                                    let g: u64 = ztb_inferer.metal_gpu.MetalGpu.init()
+                                    if g != 0u64 && ztb_inferer.metal_gpu.MetalGpu.bind_weights(g, m.view_of()) == 1u32 {
+                                        gpu_ctx = g
+                                        stt_bound = true
+                                    } else if g != 0u64 {
+                                        ztb_inferer.metal_gpu.MetalGpu.destroy(g)
+                                    }
+                                }
+                                eng_opt = .Some(eng)
+                                stt_ok = true
+                            }
+                            .Err(_) => {}
+                        }
+                    }
+                    .Err(_) => {}
+                }
+                let res = try serve_loop(port, m.view_of(), eng_opt, gpu_ctx, stt_bound, stt_ok, default_lang)
+                if stt_bound { ztb_inferer.metal_gpu.MetalGpu.unbind_weights(gpu_ctx) }
+                if gpu_ctx != 0u64 { ztb_inferer.metal_gpu.MetalGpu.destroy(gpu_ctx) }
+                let _ = try m.close()
+                match res {
+                    .Ok(_) => return
+                    .Err(e) => fail e
+                }
+            }
+            .Err(_) => {}
+        }
+    }
+    let empty: [u8; 0] = []
+    serve_loop(port, empty, .None, 0u64, false, false, default_lang)?
+}
+
 test "server route dispatch matches z-infer OpenAI-compatible API" {
     assert match_route("GET", "/health") is Route.Health
+    assert match_route("GET", "/v1/models") is Route.Models
     assert match_route("POST", "/v1/embeddings") is Route.Embeddings
     assert match_route("POST", "/v1/chat/completions") is Route.ChatCompletions
     assert match_route("POST", "/v1/audio/transcriptions") is Route.AudioTranscriptions

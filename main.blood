@@ -64,7 +64,7 @@ fn parse_device_flags(args: [str]) -> (Vec<str>, i32) {
     let mode: i32 = -1i32
     let i: u64 = 0u64
     while i < args.len() {
-        if args[i] == "--cpu" {
+        if args[i] == "--cpu" || args[i] == "--no-gpu" {
             mode = 0i32
         } else if args[i] == "--gpu" {
             mode = 1i32
@@ -332,7 +332,7 @@ fn run_tinyasr_cli(args: [str], base: u64, dev_mode: i32) needs { std.sys.Stdio,
     std.sys.Stdio.write_out("${text}\n")?
 }
 
-pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Net } fails { std.sys.IoError } {
     let raw_args = std.os.args()
     let (args, dev_mode) = parse_device_flags(raw_args.view_of())
     if args.len() >= 1u64 && args[0u64] == "tinyasr" {
@@ -368,6 +368,47 @@ pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.I
     if args.len() >= 2u64 && args[1u64] == "voxcpm2" {
         provide { std.tasks.Tasks = std.tasks.PoolTasks, ztb_inferer.metal_gpu.MetalGpu } {
             run_voxcpm2_cli(args.view_of(), 1u64, dev_mode)?
+        }
+        return
+    }
+    if args.len() >= 1u64 && args[0u64] == "serve" {
+        let port: u16 = 8093u16
+        let models_dir: str = match std.sys.Env.var("HOME") {
+            .Some(h) => "$h/.cache/z-infer/models"
+            .None => "/Users/vedmalex/.cache/z-infer/models"
+        }
+        let model_path: str = ""
+        let lang: str = "ru"
+        let idx_arg: u64 = 1u64
+        while idx_arg < args.len() {
+            if args[idx_arg] == "--port" && idx_arg + 1u64 < args.len() {
+                port = parse_u64_simple(args[idx_arg + 1u64], 8093u64).to_u16()
+                idx_arg = idx_arg + 2u64
+            } else if args[idx_arg] == "--models-dir" && idx_arg + 1u64 < args.len() {
+                models_dir = args[idx_arg + 1u64].clone()
+                idx_arg = idx_arg + 2u64
+            } else if args[idx_arg] == "--model" && idx_arg + 1u64 < args.len() {
+                model_path = args[idx_arg + 1u64].clone()
+                idx_arg = idx_arg + 2u64
+            } else if args[idx_arg] == "--language" && idx_arg + 1u64 < args.len() {
+                lang = args[idx_arg + 1u64].clone()
+                idx_arg = idx_arg + 2u64
+            } else {
+                idx_arg = idx_arg + 1u64
+            }
+        }
+        if model_path.len() == 0u64 {
+            model_path = "$models_dir/tinyasr-en-ru-uk.tzf"
+        }
+        let use_gpu: bool = dev_mode != 0i32
+        if dev_mode == -1i32 {
+            match std.sys.Env.var("ZTB_GPU") {
+                .Some(v) => { if v == "0" { use_gpu = false } }
+                .None => {}
+            }
+        }
+        provide { std.tasks.Tasks = std.tasks.PoolTasks, ztb_inferer.metal_gpu.MetalGpu } {
+            ztb_inferer.server.run_http_server(port, model_path, lang, use_gpu)?
         }
         return
     }
