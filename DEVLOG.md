@@ -177,3 +177,6 @@
 - **Branch:** `main`, commit `8e4f48d`
 - **Workflow:** `https://github.com/vedmalex/workflow` (`v1.2.1`) + дополнительные скиллы из `z-infer` (`inference-optimisation`, `training-optimisation`, `version-lens`) + официальный скилл `skills/blood/` (`0.0.26`).
 - **Toolchain:** `blood 0.0.26 (#26b18274, store vintage #33f2e756)` (`macos-arm64`).
+
+## 2026-12-30 — Workflow Update (`v1.3.0`)
+- Обновлён workflow до `v1.3.0` (`WORKFLOW_TEMPLATE.md`, `workflows/`, 16 upstream `skills/` включая `actor-workflow-da`, `ui-workflow-qa` и `GENERAL_SPEED_CHECKLIST.md`, `AGENTS.md`).

@@ -1,7 +1,7 @@
 # Agent Instructions — ztb-inferer
 
 > **Канонический шаблон рабочего потока:** [WORKFLOW_TEMPLATE.md](WORKFLOW_TEMPLATE.md)  
-> Workflow: https://github.com/vedmalex/workflow | version: 1.2.1  
+> Workflow: https://github.com/vedmalex/workflow | version: 1.3.0  
 > **Единственный активный процесс:** [`workflows/wave-coding.md`](workflows/wave-coding.md) через [`skills/workflow-run/SKILL.md`](skills/workflow-run/SKILL.md).  
 > **Локальные скиллы и процессы имеют приоритет** над глобальными: `skills/` (подключены относительными symlink `.agents/skills`, `.claude/skills`, `.codex/skills` → `../skills`) и `workflows/`.  
 > **Обновление workflow:** по команде «обнови workflow» / «проверь обновления workflow» выполнять **Раздел 6** [WORKFLOW_TEMPLATE.md](WORKFLOW_TEMPLATE.md) (self-update: загрузка релиза в `$TMPDIR`, сверка, fail-closed при коллизиях, синк symlinks, запись в `DEVLOG.md`/`RISK_REGISTER.md`, очистка temp).
