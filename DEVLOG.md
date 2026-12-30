@@ -2,6 +2,18 @@
 
 Журнал волн разработки, baseline-замеров, коммитов и вердиктов DA/LV (Rule 4).
 
+## 2026-12-30 — VoxCPM (`OpenBMB/VoxCPM-0.5B` + `VoxCPM2` 4.3 GB)
+
+- **Веса скачаны локально (в `.gitignore` `models/`):**
+  - `models/voxcpm-0.5b/`: `pytorch_model.bin` (1.2 GB), `audiovae.pth` (288 MB), `config.json`, `tokenizer.json`.
+  - `models/voxcpm2/`: `model.safetensors` (4.3 GB), `audiovae.pth` (359 MB), `config.json`, `tokenizer.json`.
+- **Реализовано (`voxcpm.blood`):** конфиги `0.5B` и `V2`, `fsq_quantize_in_place`, `cfm_cfg_euler_step` (CFG Euler ODE для локального DiT), zero-copy загрузчик `load_voxcpm2_safetensors` поверх `std.ReadMap`.
+- **Проверка на реальном 4.3 GB `models/voxcpm2/model.safetensors`:**
+  - `blood check`: **0.74 s** (`ok: check`)
+  - `blood test --release -k voxcpm`: **2/2 PASS** за **2.27 s** (мгновенный zero-copy разбор >200 тензоров из 4.3 GB файла).
+
+---
+
 ## 2026-12-30 — TinyASR (`dkaraush/tinyasr`, Telegram INT4 Zipformer)
 
 - **Реализовано:** `tinyasr.blood` — zero-copy парсер формата `TZF1..TZF7` (`parse_tzf`) поверх `std.ReadMap` (`mmap_ro_os`) + прямой INT4 grouped matvec (`matvec_tzf_int4`, веса остаются квантованными в RAM без деквантизации в `f32`).
