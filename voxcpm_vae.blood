@@ -1,0 +1,161 @@
+namespace ztb_inferer.voxcpm_vae
+
+// AudioVAE V2 Causal Decoder (48 kHz):
+// Weight-normalized CausalConv1d, CausalConvTranspose1d, Snake1d, ResidualUnit, DecoderBlock
+
+@overflow(wrap)
+pub fn compute_weight_norm_conv(
+    g: [f32],
+    v: [f32],
+    out_c: u64,
+    in_c_per_group: u64,
+    k_size: u64,
+) -> Vec<f32> {
+    let stride: u64 = in_c_per_group * k_size
+    let total: u64 = out_c * stride
+    let w: Vec<f32> = Vec.with_capacity<f32>(total)
+    let i: u64 = 0u64
+    while i < total { w.push(0.0f32); i = i + 1u64 }
+
+    let oc: u64 = 0u64
+    while oc < out_c {
+        let base: u64 = oc * stride
+        let ss: f32 = 0.0f32
+        let j: u64 = 0u64
+        while j < stride {
+            let vv: f32 = v[base + j]
+            ss = ss + vv * vv
+            j = j + 1u64
+        }
+        let norm: f32 = (ss + 1.0e-12f32).sqrt()
+        let scale: f32 = g[oc] / norm
+        j = 0u64
+        while j < stride {
+            w[base + j] = v[base + j] * scale
+            j = j + 1u64
+        }
+        oc = oc + 1u64
+    }
+    w
+}
+
+// Causal Conv1d with dilation and optional depthwise grouping (groups == 1 or groups == in_c == out_c)
+@overflow(wrap)
+pub fn causal_conv1d(
+    x: [f32],
+    in_c: u64,
+    seq_len: u64,
+    w: [f32],
+    b: [f32],
+    out_c: u64,
+    k_size: u64,
+    dilation: u64,
+    depthwise: bool,
+    mut out: [f32],
+) {
+    let pad_left: u64 = (k_size - 1u64) * dilation
+    let oc: u64 = 0u64
+    while oc < out_c {
+        let bias_v: f32 = if oc < b.len() { b[oc] } else { 0.0f32 }
+        let t: u64 = 0u64
+        while t < seq_len {
+            let sum: f32 = bias_v
+            if depthwise {
+                let k: u64 = 0u64
+                while k < k_size {
+                    let it_i: i64 = t.to_i64() - pad_left.to_i64() + (k * dilation).to_i64()
+                    if it_i >= 0i64 && it_i.to_u64() < seq_len {
+                        sum = sum + x[oc * seq_len + it_i.to_u64()] * w[oc * k_size + k]
+                    }
+                    k = k + 1u64
+                }
+            } else {
+                let ic: u64 = 0u64
+                while ic < in_c {
+                    let w_base: u64 = (oc * in_c + ic) * k_size
+                    let k: u64 = 0u64
+                    while k < k_size {
+                        let it_i: i64 = t.to_i64() - pad_left.to_i64() + (k * dilation).to_i64()
+                        if it_i >= 0i64 && it_i.to_u64() < seq_len {
+                            sum = sum + x[ic * seq_len + it_i.to_u64()] * w[w_base + k]
+                        }
+                        k = k + 1u64
+                    }
+                    ic = ic + 1u64
+                }
+            }
+            out[oc * seq_len + t] = sum
+            t = t + 1u64
+        }
+        oc = oc + 1u64
+    }
+}
+
+// Causal ConvTranspose1d (upsample by stride, kernel_size = 2 * stride, trim trailing right_pad)
+@overflow(wrap)
+pub fn causal_conv_transpose1d(
+    x: [f32],
+    in_c: u64,
+    in_len: u64,
+    w: [f32],
+    b: [f32],
+    out_c: u64,
+    k_size: u64,
+    stride: u64,
+    mut out: [f32],
+) {
+    let out_len: u64 = in_len * stride
+    let oc: u64 = 0u64
+    while oc < out_c {
+        let bv: f32 = if oc < b.len() { b[oc] } else { 0.0f32 }
+        let ot: u64 = 0u64
+        while ot < out_len {
+            out[oc * out_len + ot] = bv
+            ot = ot + 1u64
+        }
+        oc = oc + 1u64
+    }
+
+    let ic: u64 = 0u64
+    while ic < in_c {
+        let it: u64 = 0u64
+        while it < in_len {
+            let xv: f32 = x[ic * in_len + it]
+            let ot_base: u64 = it * stride
+            oc = 0u64
+            while oc < out_c {
+                let w_base: u64 = (ic * out_c + oc) * k_size
+                let k: u64 = 0u64
+                while k < k_size {
+                    let ot: u64 = ot_base + k
+                    if ot < out_len {
+                        out[oc * out_len + ot] = out[oc * out_len + ot] + xv * w[w_base + k]
+                    }
+                    k = k + 1u64
+                }
+                oc = oc + 1u64
+            }
+            it = it + 1u64
+        }
+        ic = ic + 1u64
+    }
+}
+
+test "voxcpm_vae weight_norm and causal_conv1d + conv_transpose1d" {
+    let g: [f32; 1] = [2.0f32]
+    let v: [f32; 2] = [3.0f32, 4.0f32] // norm = 5.0 -> w = [1.2, 1.6]
+    let w = compute_weight_norm_conv(g, v, 1u64, 1u64, 2u64)
+    assert (w[0u64] - 1.2f32).abs() < 1.0e-5f32
+    assert (w[1u64] - 1.6f32).abs() < 1.0e-5f32
+
+    let x: [f32; 2] = [1.0f32, 2.0f32]
+    let b: [f32; 1] = [0.0f32]
+    let out: Vec<f32> = Vec.with_capacity<f32>(4u64)
+    let i: u64 = 0u64
+    while i < 4u64 { out.push(0.0f32); i = i + 1u64 }
+    causal_conv_transpose1d(x, 1u64, 2u64, w.view_of(), b, 1u64, 2u64, 2u64, mut out)
+    assert (out[0u64] - 1.2f32).abs() < 1.0e-5f32
+    assert (out[1u64] - 1.6f32).abs() < 1.0e-5f32
+    assert (out[2u64] - 2.4f32).abs() < 1.0e-5f32
+    assert (out[3u64] - 3.2f32).abs() < 1.0e-5f32
+}

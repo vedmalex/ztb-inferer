@@ -1,0 +1,422 @@
+namespace ztb_inferer.voxcpm_lm
+
+pub struct QTensor {
+    pub off: u64
+    pub len: u64
+    pub dtype: u32
+    pub rows: u64
+    pub cols: u64
+}
+
+pub struct MiniCpmLayer {
+    pub attn_norm: Vec<f32>
+    pub ffn_norm: Vec<f32>
+    pub wq: QTensor
+    pub wk: QTensor
+    pub wv: QTensor
+    pub wo: QTensor
+    pub wgate: QTensor
+    pub wup: QTensor
+    pub wdown: QTensor
+}
+
+pub struct MiniCpmStack {
+    pub n_layers: u64
+    pub d_model: u64
+    pub ffn_dim: u64
+    pub n_heads: u64
+    pub n_kv_heads: u64
+    pub head_dim: u64
+    pub rms_eps: f32
+    pub rope_theta: f32
+    pub use_rope: bool
+    pub rope_factors: Vec<f32>
+    pub output_norm: Vec<f32>
+    pub layers: Vec<MiniCpmLayer>
+}
+
+pub struct KvCache {
+    pub n_layers: u64
+    pub n_kv_heads: u64
+    pub max_seq: u64
+    pub head_dim: u64
+    pub pos: u64
+    pub k_buf: Vec<f32>
+    pub v_buf: Vec<f32>
+}
+
+@inline
+pub fn read_f32_le(data: [u8], pos: u64) -> f32 {
+    let b0: u32 = data[pos].to_u32()
+    let b1: u32 = data[pos + 1u64].to_u32()
+    let b2: u32 = data[pos + 2u64].to_u32()
+    let b3: u32 = data[pos + 3u64].to_u32()
+    std.f32.from_bits(b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32))
+}
+
+pub fn zeros_f32(n: u64) -> Vec<f32> {
+    let v: Vec<f32> = Vec.with_capacity<f32>(n)
+    let i: u64 = 0u64
+    while i < n { v.push(0.0f32); i = i + 1u64 }
+    v
+}
+
+pub fn load_qt(idx: ztb_inferer.gguf.GgufIndex, name: str) -> QTensor fails { ztb_inferer.gguf.GgufError } {
+    let ti = ztb_inferer.gguf.find_tensor(idx, name)?
+    QTensor {
+        off: idx.data_start + ti.offset,
+        len: ti.byte_len,
+        dtype: ti.dtype,
+        rows: ti.dims[1u64],
+        cols: ti.dims[0u64],
+    }
+}
+
+pub fn load_f32_vec(data: [u8], idx: ztb_inferer.gguf.GgufIndex, name: str) -> Vec<f32> fails { ztb_inferer.gguf.GgufError } {
+    let ti = ztb_inferer.gguf.find_tensor(idx, name)?
+    let n: u64 = ti.byte_len / 4u64
+    let base: u64 = idx.data_start + ti.offset
+    let v: Vec<f32> = Vec.with_capacity<f32>(n)
+    let i: u64 = 0u64
+    while i < n { v.push(read_f32_le(data, base + i * 4u64)); i = i + 1u64 }
+    v
+}
+
+@overflow(wrap)
+pub fn linear_par(data: [u8], w: QTensor, bias: [f32], x: [f32], mut out: [f32]) needs { std.tasks.Tasks } {
+    let ws = data[w.off..w.off + w.len]
+    if w.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_K {
+        ztb_inferer.kernels.matvec_q4_k_f32_par(ws, x, mut out, w.rows, w.cols)
+    } else if w.dtype == ztb_inferer.gguf.GGUF_TYPE_F16 {
+        ztb_inferer.kernels.matvec_f16_f32(ws, x, mut out, w.rows, w.cols)
+    } else if w.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_0 {
+        ztb_inferer.kernels.matvec_q4_0_f32(ws, x, mut out, w.rows, w.cols)
+    } else if w.dtype == ztb_inferer.gguf.GGUF_TYPE_F32 {
+        let r: u64 = 0u64
+        while r < w.rows {
+            let sum: f32 = 0.0f32
+            let base: u64 = r * w.cols * 4u64
+            let c: u64 = 0u64
+            while c < w.cols {
+                sum = sum + read_f32_le(ws, base + c * 4u64) * x[c]
+                c = c + 1u64
+            }
+            out[r] = sum
+            r = r + 1u64
+        }
+    }
+    if bias.len() >= w.rows {
+        let i: u64 = 0u64
+        while i < w.rows {
+            out[i] = out[i] + bias[i]
+            i = i + 1u64
+        }
+    }
+}
+
+pub fn load_stack(
+    data: [u8],
+    idx: ztb_inferer.gguf.GgufIndex,
+    prefix: str,
+    n_layers: u64,
+    d_model: u64,
+    ffn_dim: u64,
+    n_heads: u64,
+    n_kv_heads: u64,
+    head_dim: u64,
+    use_rope: bool,
+    move rope_factors: Vec<f32>,
+) -> MiniCpmStack fails { ztb_inferer.gguf.GgufError } {
+    let layers: Vec<MiniCpmLayer> = Vec.with_capacity<MiniCpmLayer>(n_layers)
+    let l: u64 = 0u64
+    while l < n_layers {
+        let p = "${prefix}.blk.$l."
+        layers.push(MiniCpmLayer {
+            attn_norm: load_f32_vec(data, idx, "${p}attn_norm.weight")?,
+            ffn_norm: load_f32_vec(data, idx, "${p}ffn_norm.weight")?,
+            wq: load_qt(idx, "${p}attn_q.weight")?,
+            wk: load_qt(idx, "${p}attn_k.weight")?,
+            wv: load_qt(idx, "${p}attn_v.weight")?,
+            wo: load_qt(idx, "${p}attn_output.weight")?,
+            wgate: load_qt(idx, "${p}ffn_gate.weight")?,
+            wup: load_qt(idx, "${p}ffn_up.weight")?,
+            wdown: load_qt(idx, "${p}ffn_down.weight")?,
+        })
+        l = l + 1u64
+    }
+    let out_norm = load_f32_vec(data, idx, "${prefix}.output_norm.weight")?
+    MiniCpmStack {
+        n_layers: n_layers,
+        d_model: d_model,
+        ffn_dim: ffn_dim,
+        n_heads: n_heads,
+        n_kv_heads: n_kv_heads,
+        head_dim: head_dim,
+        rms_eps: 1.0e-5f32,
+        rope_theta: 10000.0f32,
+        use_rope: use_rope,
+        rope_factors: rope_factors,
+        output_norm: out_norm,
+        layers: layers,
+    }
+}
+
+pub fn init_kv(n_layers: u64, n_kv_heads: u64, max_seq: u64, head_dim: u64) -> KvCache {
+    let total: u64 = n_layers * n_kv_heads * max_seq * head_dim
+    KvCache {
+        n_layers: n_layers,
+        n_kv_heads: n_kv_heads,
+        max_seq: max_seq,
+        head_dim: head_dim,
+        pos: 0u64,
+        k_buf: zeros_f32(total),
+        v_buf: zeros_f32(total),
+    }
+}
+
+@overflow(wrap)
+fn apply_long_rope(mut v: [f32], pos: u64, theta_base: f32, factors: [f32]) {
+    let hd: u64 = v.len()
+    let half: u64 = hd / 2u64
+    let p: f64 = pos.to_f64()
+    let base: f64 = theta_base.to_f64()
+    let hd_f: f64 = hd.to_f64()
+    let i: u64 = 0u64
+    while i < half {
+        let ext: f64 = if i < factors.len() { factors[i].to_f64() } else { 1.0f64 }
+        let inv_freq: f64 = 1.0f64 / (base.pow((2u64 * i).to_f64() / hd_f) * ext)
+        let (s64, c64) = (p * inv_freq).sin_cos()
+        let c: f32 = c64.to_f32()
+        let s: f32 = s64.to_f32()
+        let x0: f32 = v[i]
+        let x1: f32 = v[i + half]
+        v[i] = x0 * c - x1 * s
+        v[i + half] = x1 * c + x0 * s
+        i = i + 1u64
+    }
+}
+
+@overflow(wrap)
+@inline
+fn silu(x: f32) -> f32 {
+    x / (1.0f32 + (-x).exp())
+}
+
+// Single-token causal step with KV-cache (used by TSLM and RALM)
+pub fn forward_causal_step(
+    stack: MiniCpmStack,
+    mut kv: KvCache,
+    data: [u8],
+    inp: [f32],
+    mut out: [f32],
+) needs { std.tasks.Tasks } {
+    let d: u64 = stack.d_model
+    let hd: u64 = stack.head_dim
+    let q_dim: u64 = stack.n_heads * hd
+    let kv_dim: u64 = stack.n_kv_heads * hd
+    let kv_group: u64 = stack.n_heads / stack.n_kv_heads
+    let attn_scale: f32 = 1.0f32 / hd.to_f32().sqrt()
+    let pos: u64 = kv.pos
+    if pos >= kv.max_seq { return }
+
+    let x = zeros_f32(d)
+    let i: u64 = 0u64
+    while i < d { x[i] = inp[i]; i = i + 1u64 }
+
+    let norm_buf = zeros_f32(d)
+    let q_buf = zeros_f32(q_dim)
+    let k_buf = zeros_f32(kv_dim)
+    let v_buf = zeros_f32(kv_dim)
+    let attn_out = zeros_f32(q_dim)
+    let proj_out = zeros_f32(d)
+    let gate_buf = zeros_f32(stack.ffn_dim)
+    let up_buf = zeros_f32(stack.ffn_dim)
+    let scores = zeros_f32(pos + 1u64)
+    let empty_b: [f32; 0] = []
+
+    let l: u64 = 0u64
+    while l < stack.n_layers {
+        let layer = stack.layers[l]
+        ztb_inferer.kernels.rms_norm(x.view_of(), layer.attn_norm.view_of(), mut norm_buf, stack.rms_eps)
+        linear_par(data, layer.wq, empty_b, norm_buf.view_of(), mut q_buf)
+        linear_par(data, layer.wk, empty_b, norm_buf.view_of(), mut k_buf)
+        linear_par(data, layer.wv, empty_b, norm_buf.view_of(), mut v_buf)
+
+        if stack.use_rope {
+            let hi: u64 = 0u64
+            while hi < stack.n_heads {
+                apply_long_rope(mut q_buf.slice_mut(hi * hd, (hi + 1u64) * hd), pos, stack.rope_theta, stack.rope_factors.view_of())
+                hi = hi + 1u64
+            }
+            let hk: u64 = 0u64
+            while hk < stack.n_kv_heads {
+                apply_long_rope(mut k_buf.slice_mut(hk * hd, (hk + 1u64) * hd), pos, stack.rope_theta, stack.rope_factors.view_of())
+                hk = hk + 1u64
+            }
+        }
+
+        let hk: u64 = 0u64
+        while hk < stack.n_kv_heads {
+            let dst: u64 = ((l * stack.n_kv_heads + hk) * kv.max_seq + pos) * hd
+            let src: u64 = hk * hd
+            let c: u64 = 0u64
+            while c < hd {
+                kv.k_buf[dst + c] = k_buf[src + c]
+                kv.v_buf[dst + c] = v_buf[src + c]
+                c = c + 1u64
+            }
+            hk = hk + 1u64
+        }
+
+        let hi: u64 = 0u64
+        while hi < stack.n_heads {
+            let kh: u64 = hi / kv_group
+            let qi = q_buf.view_of()[hi * hd..(hi + 1u64) * hd]
+            let kv_base: u64 = (l * stack.n_kv_heads + kh) * kv.max_seq * hd
+            let p: u64 = 0u64
+            while p <= pos {
+                let kj = kv.k_buf.view_of()[kv_base + p * hd..kv_base + (p + 1u64) * hd]
+                scores[p] = ztb_inferer.kernels.dot_f32(qi, kj) * attn_scale
+                p = p + 1u64
+            }
+            ztb_inferer.kernels.softmax_in_place(mut scores)
+            let o_off: u64 = hi * hd
+            let c: u64 = 0u64
+            while c < hd { attn_out[o_off + c] = 0.0f32; c = c + 1u64 }
+            p = 0u64
+            while p <= pos {
+                let wp: f32 = scores[p]
+                let v_off: u64 = kv_base + p * hd
+                c = 0u64
+                while c < hd {
+                    attn_out[o_off + c] = attn_out[o_off + c] + wp * kv.v_buf[v_off + c]
+                    c = c + 1u64
+                }
+                p = p + 1u64
+            }
+            hi = hi + 1u64
+        }
+
+        linear_par(data, layer.wo, empty_b, attn_out.view_of(), mut proj_out)
+        let c: u64 = 0u64
+        while c < d { x[c] = x[c] + proj_out[c]; c = c + 1u64 }
+
+        ztb_inferer.kernels.rms_norm(x.view_of(), layer.ffn_norm.view_of(), mut norm_buf, stack.rms_eps)
+        linear_par(data, layer.wgate, empty_b, norm_buf.view_of(), mut gate_buf)
+        linear_par(data, layer.wup, empty_b, norm_buf.view_of(), mut up_buf)
+        c = 0u64
+        while c < stack.ffn_dim { gate_buf[c] = silu(gate_buf[c]) * up_buf[c]; c = c + 1u64 }
+        linear_par(data, layer.wdown, empty_b, gate_buf.view_of(), mut proj_out)
+        c = 0u64
+        while c < d { x[c] = x[c] + proj_out[c]; c = c + 1u64 }
+
+        l = l + 1u64
+    }
+
+    kv.pos = pos + 1u64
+    ztb_inferer.kernels.rms_norm(x.view_of(), stack.output_norm.view_of(), mut out, stack.rms_eps)
+}
+
+// Bidirectional sequence forward (used by LocEnc [seq=5] and LocDiT [seq=11])
+pub fn forward_bidir(
+    stack: MiniCpmStack,
+    data: [u8],
+    mut x: [f32],
+    seq_len: u64,
+) needs { std.tasks.Tasks } {
+    let d: u64 = stack.d_model
+    let hd: u64 = stack.head_dim
+    let q_dim: u64 = stack.n_heads * hd
+    let kv_dim: u64 = stack.n_kv_heads * hd
+    let kv_group: u64 = stack.n_heads / stack.n_kv_heads
+    let attn_scale: f32 = 1.0f32 / hd.to_f32().sqrt()
+
+    let norm_buf = zeros_f32(d)
+    let q_all = zeros_f32(seq_len * q_dim)
+    let k_all = zeros_f32(seq_len * kv_dim)
+    let v_all = zeros_f32(seq_len * kv_dim)
+    let attn_out = zeros_f32(q_dim)
+    let proj_out = zeros_f32(d)
+    let gate_buf = zeros_f32(stack.ffn_dim)
+    let up_buf = zeros_f32(stack.ffn_dim)
+    let scores = zeros_f32(seq_len)
+    let empty_b: [f32; 0] = []
+
+    let l: u64 = 0u64
+    while l < stack.n_layers {
+        let layer = stack.layers[l]
+        let t: u64 = 0u64
+        while t < seq_len {
+            ztb_inferer.kernels.rms_norm(x[t * d..(t + 1u64) * d], layer.attn_norm.view_of(), mut norm_buf, stack.rms_eps)
+            linear_par(data, layer.wq, empty_b, norm_buf.view_of(), mut q_all.slice_mut(t * q_dim, (t + 1u64) * q_dim))
+            linear_par(data, layer.wk, empty_b, norm_buf.view_of(), mut k_all.slice_mut(t * kv_dim, (t + 1u64) * kv_dim))
+            linear_par(data, layer.wv, empty_b, norm_buf.view_of(), mut v_all.slice_mut(t * kv_dim, (t + 1u64) * kv_dim))
+            if stack.use_rope {
+                let hi: u64 = 0u64
+                while hi < stack.n_heads {
+                    apply_long_rope(mut q_all.slice_mut(t * q_dim + hi * hd, t * q_dim + (hi + 1u64) * hd), t, stack.rope_theta, stack.rope_factors.view_of())
+                    hi = hi + 1u64
+                }
+                let hk: u64 = 0u64
+                while hk < stack.n_kv_heads {
+                    apply_long_rope(mut k_all.slice_mut(t * kv_dim + hk * hd, t * kv_dim + (hk + 1u64) * hd), t, stack.rope_theta, stack.rope_factors.view_of())
+                    hk = hk + 1u64
+                }
+            }
+            t = t + 1u64
+        }
+
+        t = 0u64
+        while t < seq_len {
+            let hi: u64 = 0u64
+            while hi < stack.n_heads {
+                let kh: u64 = hi / kv_group
+                let qi = q_all.view_of()[t * q_dim + hi * hd..t * q_dim + (hi + 1u64) * hd]
+                let j: u64 = 0u64
+                while j < seq_len {
+                    let kj = k_all.view_of()[j * kv_dim + kh * hd..j * kv_dim + (kh + 1u64) * hd]
+                    scores[j] = ztb_inferer.kernels.dot_f32(qi, kj) * attn_scale
+                    j = j + 1u64
+                }
+                ztb_inferer.kernels.softmax_in_place(mut scores)
+                let o_off: u64 = hi * hd
+                let c: u64 = 0u64
+                while c < hd { attn_out[o_off + c] = 0.0f32; c = c + 1u64 }
+                j = 0u64
+                while j < seq_len {
+                    let wp: f32 = scores[j]
+                    let v_off: u64 = j * kv_dim + kh * hd
+                    c = 0u64
+                    while c < hd {
+                        attn_out[o_off + c] = attn_out[o_off + c] + wp * v_all[v_off + c]
+                        c = c + 1u64
+                    }
+                    j = j + 1u64
+                }
+                hi = hi + 1u64
+            }
+            linear_par(data, layer.wo, empty_b, attn_out.view_of(), mut proj_out)
+            let c: u64 = 0u64
+            while c < d { x[t * d + c] = x[t * d + c] + proj_out[c]; c = c + 1u64 }
+
+            ztb_inferer.kernels.rms_norm(x[t * d..(t + 1u64) * d], layer.ffn_norm.view_of(), mut norm_buf, stack.rms_eps)
+            linear_par(data, layer.wgate, empty_b, norm_buf.view_of(), mut gate_buf)
+            linear_par(data, layer.wup, empty_b, norm_buf.view_of(), mut up_buf)
+            c = 0u64
+            while c < stack.ffn_dim { gate_buf[c] = silu(gate_buf[c]) * up_buf[c]; c = c + 1u64 }
+            linear_par(data, layer.wdown, empty_b, gate_buf.view_of(), mut proj_out)
+            c = 0u64
+            while c < d { x[t * d + c] = x[t * d + c] + proj_out[c]; c = c + 1u64 }
+            t = t + 1u64
+        }
+        l = l + 1u64
+    }
+
+    let t: u64 = 0u64
+    while t < seq_len {
+        ztb_inferer.kernels.rms_norm(x[t * d..(t + 1u64) * d], stack.output_norm.view_of(), mut norm_buf, stack.rms_eps)
+        let c: u64 = 0u64
+        while c < d { x[t * d + c] = norm_buf[c]; c = c + 1u64 }
+        t = t + 1u64
+    }
+}

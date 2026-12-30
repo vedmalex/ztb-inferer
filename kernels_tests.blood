@@ -202,4 +202,11 @@ test "dot_q4_k_f32 exact parity and zero-alloc" {
     let x: [f32; 256] = [1.0f32; 256]
     let got: f32 = budget_dot_q4_k_f32(blk, x, 1u64)
     assert (got - 384.0f32).abs() <= 1.0e-4f32
+
+    let deq: Vec<f32> = Vec.with_capacity<f32>(256u64)
+    let j: u64 = 0u64
+    while j < 256u64 { deq.push(0.0f32); j = j + 1u64 }
+    dequant_row_q4_k(blk, 0u64, 256u64, 1.0f32, mut deq)
+    assert (deq[0u64] - 1.0f32).abs() <= 1.0e-5f32
+    assert (deq[32u64] - 2.0f32).abs() <= 1.0e-5f32
 }

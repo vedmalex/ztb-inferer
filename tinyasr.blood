@@ -265,6 +265,104 @@ pub fn matvec_tzf_int4(
     }
 }
 
+// Zipformer2 activations & BiasNorm (exact icefall / tinyasr parity)
+@overflow(wrap)
+@inline
+pub fn swoosh_r(x: f32) -> f32 {
+    // x * sigmoid(x) - 0.08 * x (or log(1 + exp(x - 1)) - 0.08 * x - 0.31326166)
+    let xm1: f32 = x - 1.0f32
+    let sp: f32 = if xm1 > 20.0f32 { xm1 } else if xm1 < -20.0f32 { 0.0f32 } else { (1.0f32 + xm1.exp()).ln() }
+    sp - 0.08f32 * x - 0.31326166f32
+}
+
+@overflow(wrap)
+@inline
+pub fn swoosh_l(x: f32) -> f32 {
+    let xm4: f32 = x - 4.0f32
+    let sp: f32 = if xm4 > 20.0f32 { xm4 } else if xm4 < -20.0f32 { 0.0f32 } else { (1.0f32 + xm4.exp()).ln() }
+    sp - 0.08f32 * x - 0.035f32
+}
+
+@overflow(wrap)
+pub fn bias_norm(x: [f32], bias: [f32], log_scale: f32, mut out: [f32]) {
+    let n: u64 = x.len()
+    if n == 0u64 || bias.len() < n || out.len() < n { return }
+    let ss: f32 = 0.0f32
+    let i: u64 = 0u64
+    while i < n {
+        let d: f32 = x[i] - bias[i]
+        ss = ss + d * d
+        i = i + 1u64
+    }
+    let scale: f32 = log_scale.exp() / (ss / n.to_f32() + 1.0e-8f32).sqrt()
+    i = 0u64
+    while i < n {
+        out[i] = x[i] * scale
+        i = i + 1u64
+    }
+}
+
+// Stateless RNN-T Joiner greedy decode step:
+// logit = out_proj(tanh(enc_t + dec_u)) -> argmax; blank_id == 0
+@overflow(wrap)
+pub fn rnnt_joiner_greedy(
+    enc_proj: [f32],
+    dec_proj: [f32],
+    joiner_w: [f32],
+    joiner_b: [f32],
+    vocab_size: u64,
+    joiner_dim: u64,
+) -> u32 {
+    let h: Vec<f32> = Vec.with_capacity<f32>(joiner_dim)
+    let i: u64 = 0u64
+    while i < joiner_dim {
+        h.push((enc_proj[i] + dec_proj[i]).tanh())
+        i = i + 1u64
+    }
+    let best_id: u32 = 0u32
+    let best_v: f32 = -1.0e30f32
+    let v: u64 = 0u64
+    while v < vocab_size {
+        let sc: f32 = joiner_b[v] + ztb_inferer.kernels.dot_f32(
+            joiner_w[v * joiner_dim..(v + 1u64) * joiner_dim],
+            h.view_of(),
+        )
+        if sc > best_v {
+            best_v = sc
+            best_id = v.to_u32()
+        }
+        v = v + 1u64
+    }
+    best_id
+}
+
+// Decode BPE token IDs using TzfModel.pieces (SentencePiece '▁' -> space)
+pub fn decode_pieces(mdl: TzfModel, token_ids: [u32]) -> str {
+    let buf = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < token_ids.len() {
+        let tid: u64 = token_ids[i].to_u64()
+        if tid > 0u64 && tid < mdl.pieces.len() {
+            let p_bytes: [u8] = mdl.pieces[tid]
+            let j: u64 = 0u64
+            while j < p_bytes.len() {
+                if j + 2u64 < p_bytes.len() && p_bytes[j] == 0xE2u8 && p_bytes[j + 1u64] == 0x96u8 && p_bytes[j + 2u64] == 0x81u8 {
+                    buf.push_byte(32u8)
+                    j = j + 3u64
+                } else {
+                    buf.push_byte(p_bytes[j])
+                    j = j + 1u64
+                }
+            }
+        }
+        i = i + 1u64
+    }
+    match try buf.to_str() {
+        .Ok(s) => s
+        .Err(_) => ""
+    }
+}
+
 test "tinyasr rejects bad magic and verifies INT4 grouped matvec" {
     let bad: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
     match try parse_tzf(bad) {
@@ -299,7 +397,7 @@ test "tinyasr rejects bad magic and verifies INT4 grouped matvec" {
 test "tinyasr parses real 36MB Telegram en-ru-uk.tzf via mmap" {
     provide { std.sys.Host } {
         let map = match try ztb_inferer.weights.load_mmap_ro(
-            "/var/folders/_y/w32ykyg53_d0kw28dq82k8g40000gn/T/ztb_inferer_target/en-ru-uk.tzf",
+            "/Users/vedmalex/work/ztb-inferer/models/tinyasr/en-ru-uk.tzf",
             1024u64,
         ) {
             .Ok(m) => m
@@ -312,6 +410,8 @@ test "tinyasr parses real 36MB Telegram en-ru-uk.tzf via mmap" {
         assert mdl.version >= 2u8
         assert mdl.tensors.len() > 100u64
         assert mdl.pieces.len() > 500u64
+        let txt = decode_pieces(mdl, [10u32, 20u32])
+        assert txt.len() > 0u64
         let _ = try map.close()
     }
 }

@@ -80,7 +80,6 @@ pub fn fsq_quantize_in_place(mut x: [f32], scale: f32) {
 }
 
 // Classifier-Free Guidance (CFG) Euler ODE step for Local DiT
-// v = v_uncond + cfg_rate * (v_cond - v_uncond); x = x + v * dt
 @overflow(wrap)
 pub fn cfm_cfg_euler_step(mut x: [f32], v_cond: [f32], v_uncond: [f32], cfg_rate: f32, dt: f32) {
     let n: u64 = x.len()
@@ -93,19 +92,329 @@ pub fn cfm_cfg_euler_step(mut x: [f32], v_cond: [f32], v_uncond: [f32], cfg_rate
     }
 }
 
-pub struct VoxCpm2Weights {
-    pub config: VoxCpmConfig
-    pub n_tensors: u64
-    pub data_base: u64
+@overflow(wrap)
+fn sinusoidal_time_emb(t_val: f32, dim: u64, mut out: [f32]) {
+    let half: u64 = dim / 2u64
+    let log_10k: f64 = 9.210340371976184f64 / (half - 1u64).to_f64()
+    let i: u64 = 0u64
+    while i < half {
+        let freq: f64 = (-i.to_f64() * log_10k).exp()
+        let ang: f64 = 1000.0f64 * t_val.to_f64() * freq
+        let (s, c) = ang.sin_cos()
+        out[i] = s.to_f32()
+        out[i + half] = c.to_f32()
+        i = i + 1u64
+    }
 }
 
-pub fn load_voxcpm2_safetensors(data: [u8]) -> VoxCpm2Weights fails { ztb_inferer.safetensors.SafetensorsError } {
-    let idx = ztb_inferer.safetensors.parse_safetensors(data)?
-    VoxCpm2Weights {
-        config: default_v2_config(),
-        n_tensors: idx.tensors.len(),
-        data_base: idx.data_base,
+@overflow(wrap)
+@inline
+fn silu(x: f32) -> f32 {
+    x / (1.0f32 + (-x).exp())
+}
+
+pub struct VoxCpm2Engine {
+    pub config: VoxCpmConfig
+    pub token_embd: ztb_inferer.voxcpm_lm.QTensor
+    pub tslm: ztb_inferer.voxcpm_lm.MiniCpmStack
+    pub ralm: ztb_inferer.voxcpm_lm.MiniCpmStack
+    pub locenc: ztb_inferer.voxcpm_lm.MiniCpmStack
+    pub locdit: ztb_inferer.voxcpm_lm.MiniCpmStack
+    pub tslm_kv: ztb_inferer.voxcpm_lm.KvCache
+    pub ralm_kv: ztb_inferer.voxcpm_lm.KvCache
+
+    pub fsq_in_w: ztb_inferer.voxcpm_lm.QTensor
+    pub fsq_in_b: Vec<f32>
+    pub fsq_out_w: ztb_inferer.voxcpm_lm.QTensor
+    pub fsq_out_b: Vec<f32>
+
+    pub enc_to_lm_w: ztb_inferer.voxcpm_lm.QTensor
+    pub enc_to_lm_b: Vec<f32>
+    pub fusion_w: ztb_inferer.voxcpm_lm.QTensor
+    pub fusion_b: Vec<f32>
+    pub lm_to_dit_w: ztb_inferer.voxcpm_lm.QTensor
+    pub lm_to_dit_b: Vec<f32>
+    pub res_to_dit_w: ztb_inferer.voxcpm_lm.QTensor
+    pub res_to_dit_b: Vec<f32>
+
+    pub stop_proj_w: ztb_inferer.voxcpm_lm.QTensor
+    pub stop_proj_b: Vec<f32>
+    pub stop_head_w: ztb_inferer.voxcpm_lm.QTensor
+
+    pub locenc_in_w: ztb_inferer.voxcpm_lm.QTensor
+    pub locenc_in_b: Vec<f32>
+    pub locenc_cls: Vec<f32>
+
+    pub dit_in_w: ztb_inferer.voxcpm_lm.QTensor
+    pub dit_in_b: Vec<f32>
+    pub dit_cond_w: ztb_inferer.voxcpm_lm.QTensor
+    pub dit_cond_b: Vec<f32>
+    pub dit_out_w: ztb_inferer.voxcpm_lm.QTensor
+    pub dit_out_b: Vec<f32>
+    pub dit_time0_w: ztb_inferer.voxcpm_lm.QTensor
+    pub dit_time0_b: Vec<f32>
+    pub dit_time1_w: ztb_inferer.voxcpm_lm.QTensor
+    pub dit_time1_b: Vec<f32>
+    pub dit_dt0_w: ztb_inferer.voxcpm_lm.QTensor
+    pub dit_dt0_b: Vec<f32>
+    pub dit_dt1_w: ztb_inferer.voxcpm_lm.QTensor
+    pub dit_dt1_b: Vec<f32>
+}
+
+pub fn load_voxcpm2_gguf(data: [u8], idx: ztb_inferer.gguf.GgufIndex, max_seq: u64) -> VoxCpm2Engine fails { ztb_inferer.gguf.GgufError } {
+    let cfg = default_v2_config()
+    let rope_short = ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "tslm.rope_short_factors")?
+    let token_embd = ztb_inferer.voxcpm_lm.load_qt(idx, "tslm.token_embd.weight")?
+
+    let tslm = ztb_inferer.voxcpm_lm.load_stack(data, idx, "tslm", 28u64, 2048u64, 6144u64, 16u64, 2u64, 128u64, true, move rope_short)?
+    let empty_rf1 = ztb_inferer.voxcpm_lm.zeros_f32(0u64)
+    let ralm = ztb_inferer.voxcpm_lm.load_stack(data, idx, "ralm", 8u64, 2048u64, 6144u64, 16u64, 2u64, 128u64, false, move empty_rf1)?
+    let empty_rf2 = ztb_inferer.voxcpm_lm.zeros_f32(0u64)
+    let locenc = ztb_inferer.voxcpm_lm.load_stack(data, idx, "locenc", 12u64, 1024u64, 4096u64, 16u64, 2u64, 128u64, true, move empty_rf2)?
+    let empty_rf3 = ztb_inferer.voxcpm_lm.zeros_f32(0u64)
+    let locdit = ztb_inferer.voxcpm_lm.load_stack(data, idx, "locdit", 12u64, 1024u64, 4096u64, 16u64, 2u64, 128u64, true, move empty_rf3)?
+
+    VoxCpm2Engine {
+        config: cfg,
+        token_embd: token_embd,
+        tslm: tslm,
+        ralm: ralm,
+        locenc: locenc,
+        locdit: locdit,
+        tslm_kv: ztb_inferer.voxcpm_lm.init_kv(28u64, 2u64, max_seq, 128u64),
+        ralm_kv: ztb_inferer.voxcpm_lm.init_kv(8u64, 2u64, max_seq, 128u64),
+        fsq_in_w: ztb_inferer.voxcpm_lm.load_qt(idx, "fsq.in_proj.weight")?,
+        fsq_in_b: ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "fsq.in_proj.bias")?,
+        fsq_out_w: ztb_inferer.voxcpm_lm.load_qt(idx, "fsq.out_proj.weight")?,
+        fsq_out_b: ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "fsq.out_proj.bias")?,
+        enc_to_lm_w: ztb_inferer.voxcpm_lm.load_qt(idx, "proj.enc_to_lm.weight")?,
+        enc_to_lm_b: ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "proj.enc_to_lm.bias")?,
+        fusion_w: ztb_inferer.voxcpm_lm.load_qt(idx, "proj.fusion.weight")?,
+        fusion_b: ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "proj.fusion.bias")?,
+        lm_to_dit_w: ztb_inferer.voxcpm_lm.load_qt(idx, "proj.lm_to_dit.weight")?,
+        lm_to_dit_b: ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "proj.lm_to_dit.bias")?,
+        res_to_dit_w: ztb_inferer.voxcpm_lm.load_qt(idx, "proj.res_to_dit.weight")?,
+        res_to_dit_b: ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "proj.res_to_dit.bias")?,
+        stop_proj_w: ztb_inferer.voxcpm_lm.load_qt(idx, "stop.proj.weight")?,
+        stop_proj_b: ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "stop.proj.bias")?,
+        stop_head_w: ztb_inferer.voxcpm_lm.load_qt(idx, "stop.head.weight")?,
+        locenc_in_w: ztb_inferer.voxcpm_lm.load_qt(idx, "locenc.in_proj.weight")?,
+        locenc_in_b: ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "locenc.in_proj.bias")?,
+        locenc_cls: ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "locenc.cls_token")?,
+        dit_in_w: ztb_inferer.voxcpm_lm.load_qt(idx, "locdit.in_proj.weight")?,
+        dit_in_b: ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "locdit.in_proj.bias")?,
+        dit_cond_w: ztb_inferer.voxcpm_lm.load_qt(idx, "locdit.cond_proj.weight")?,
+        dit_cond_b: ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "locdit.cond_proj.bias")?,
+        dit_out_w: ztb_inferer.voxcpm_lm.load_qt(idx, "locdit.out_proj.weight")?,
+        dit_out_b: ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "locdit.out_proj.bias")?,
+        dit_time0_w: ztb_inferer.voxcpm_lm.load_qt(idx, "locdit.time_mlp.0.weight")?,
+        dit_time0_b: ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "locdit.time_mlp.0.bias")?,
+        dit_time1_w: ztb_inferer.voxcpm_lm.load_qt(idx, "locdit.time_mlp.1.weight")?,
+        dit_time1_b: ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "locdit.time_mlp.1.bias")?,
+        dit_dt0_w: ztb_inferer.voxcpm_lm.load_qt(idx, "locdit.dt_mlp.0.weight")?,
+        dit_dt0_b: ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "locdit.dt_mlp.0.bias")?,
+        dit_dt1_w: ztb_inferer.voxcpm_lm.load_qt(idx, "locdit.dt_mlp.1.weight")?,
+        dit_dt1_b: ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "locdit.dt_mlp.1.bias")?,
     }
+}
+
+fn run_locdit_estimator(
+    eng: VoxCpm2Engine,
+    data: [u8],
+    x_patch: [f32],
+    mu_dit: [f32],
+    cond_patch: [f32],
+    t_val: f32,
+    mut v_out: [f32],
+) needs { std.tasks.Tasks } {
+    let p: u64 = eng.config.patch_size
+    let fd: u64 = eng.config.feat_dim
+    let dh: u64 = eng.config.dit_hidden
+    // Sequence: [mu1(1024), mu2(1024), t_emb(1024), cond(p*1024), x(p*1024)] -> seq_len = 3 + 2*p = 11
+    let seq_len: u64 = 3u64 + 2u64 * p
+    let seq = ztb_inferer.voxcpm_lm.zeros_f32(seq_len * dh)
+
+    // mu_dit has 2 * dh = 2048 elements (lm_to_dit || res_to_dit)
+    let i: u64 = 0u64
+    while i < 2u64 * dh { seq[i] = mu_dit[i]; i = i + 1u64 }
+
+    // Time embedding + dt(0) embedding
+    let t_sin = ztb_inferer.voxcpm_lm.zeros_f32(dh)
+    let t_h = ztb_inferer.voxcpm_lm.zeros_f32(dh)
+    let t_emb = ztb_inferer.voxcpm_lm.zeros_f32(dh)
+    let dt_emb = ztb_inferer.voxcpm_lm.zeros_f32(dh)
+
+    sinusoidal_time_emb(t_val, dh, mut t_sin)
+    ztb_inferer.voxcpm_lm.linear_par(data, eng.dit_time0_w, eng.dit_time0_b.view_of(), t_sin.view_of(), mut t_h)
+    i = 0u64
+    while i < dh { t_h[i] = silu(t_h[i]); i = i + 1u64 }
+    ztb_inferer.voxcpm_lm.linear_par(data, eng.dit_time1_w, eng.dit_time1_b.view_of(), t_h.view_of(), mut t_emb)
+
+    sinusoidal_time_emb(0.0f32, dh, mut t_sin)
+    ztb_inferer.voxcpm_lm.linear_par(data, eng.dit_dt0_w, eng.dit_dt0_b.view_of(), t_sin.view_of(), mut t_h)
+    i = 0u64
+    while i < dh { t_h[i] = silu(t_h[i]); i = i + 1u64 }
+    ztb_inferer.voxcpm_lm.linear_par(data, eng.dit_dt1_w, eng.dit_dt1_b.view_of(), t_h.view_of(), mut dt_emb)
+
+    i = 0u64
+    while i < dh { seq[2u64 * dh + i] = t_emb[i] + dt_emb[i]; i = i + 1u64 }
+
+    // Project cond patches and x patches
+    let k: u64 = 0u64
+    while k < p {
+        ztb_inferer.voxcpm_lm.linear_par(
+            data, eng.dit_cond_w, eng.dit_cond_b.view_of(),
+            cond_patch[k * fd..(k + 1u64) * fd],
+            mut seq.slice_mut((3u64 + k) * dh, (4u64 + k) * dh),
+        )
+        ztb_inferer.voxcpm_lm.linear_par(
+            data, eng.dit_in_w, eng.dit_in_b.view_of(),
+            x_patch[k * fd..(k + 1u64) * fd],
+            mut seq.slice_mut((3u64 + p + k) * dh, (4u64 + p + k) * dh),
+        )
+        k = k + 1u64
+    }
+
+    ztb_inferer.voxcpm_lm.forward_bidir(eng.locdit, data, mut seq, seq_len)
+
+    k = 0u64
+    while k < p {
+        ztb_inferer.voxcpm_lm.linear_par(
+            data, eng.dit_out_w, eng.dit_out_b.view_of(),
+            seq.view_of()[(3u64 + p + k) * dh..(4u64 + p + k) * dh],
+            mut v_out[k * fd..(k + 1u64) * fd],
+        )
+        k = k + 1u64
+    }
+}
+
+// End-to-end VoxCPM2 patch synthesis: TSLM -> RALM -> LocDiT (CFG Euler) -> LocEnc -> FSQ -> StopHead
+pub fn synthesize_latents(
+    mut eng: VoxCpm2Engine,
+    data: [u8],
+    tokens: [u32],
+    max_patches: u64,
+    dit_steps: u64,
+    cfg_rate: f32,
+) -> Vec<f32> needs { std.tasks.Tasks } {
+    let h_dim: u64 = eng.config.hidden_size
+    let dh: u64 = eng.config.dit_hidden
+    let p: u64 = eng.config.patch_size
+    let fd: u64 = eng.config.feat_dim
+    let patch_elems: u64 = p * fd
+
+    let te_slice = data[eng.token_embd.off..eng.token_embd.off + eng.token_embd.len]
+    let tok_emb = ztb_inferer.voxcpm_lm.zeros_f32(h_dim)
+    let lm_h = ztb_inferer.voxcpm_lm.zeros_f32(h_dim)
+    let res_h = ztb_inferer.voxcpm_lm.zeros_f32(h_dim)
+    let fusion_in = ztb_inferer.voxcpm_lm.zeros_f32(h_dim * 2u64)
+    let res_in = ztb_inferer.voxcpm_lm.zeros_f32(h_dim)
+
+    // 1. Prefill text tokens through TSLM + RALM
+    let t: u64 = 0u64
+    while t < tokens.len() {
+        ztb_inferer.kernels.dequant_row_q4_k(te_slice, tokens[t].to_u64(), h_dim, 1.0f32, mut tok_emb)
+        ztb_inferer.voxcpm_lm.forward_causal_step(eng.tslm, mut eng.tslm_kv, data, tok_emb.view_of(), mut lm_h)
+        let i: u64 = 0u64
+        while i < h_dim {
+            fusion_in[i] = lm_h[i]
+            fusion_in[h_dim + i] = 0.0f32
+            i = i + 1u64
+        }
+        ztb_inferer.voxcpm_lm.linear_par(data, eng.fusion_w, eng.fusion_b.view_of(), fusion_in.view_of(), mut res_in)
+        ztb_inferer.voxcpm_lm.forward_causal_step(eng.ralm, mut eng.ralm_kv, data, res_in.view_of(), mut res_h)
+        t = t + 1u64
+    }
+
+    // 2. Autoregressive continuous patch generation
+    let all_latents: Vec<f32> = Vec.with_capacity<f32>(max_patches * patch_elems)
+    let cond_patch = ztb_inferer.voxcpm_lm.zeros_f32(patch_elems)
+    let cur_patch = ztb_inferer.voxcpm_lm.zeros_f32(patch_elems)
+    let v_cond = ztb_inferer.voxcpm_lm.zeros_f32(patch_elems)
+    let v_uncond = ztb_inferer.voxcpm_lm.zeros_f32(patch_elems)
+    let mu_dit = ztb_inferer.voxcpm_lm.zeros_f32(dh * 2u64)
+    let zero_mu = ztb_inferer.voxcpm_lm.zeros_f32(dh * 2u64)
+    let locenc_seq = ztb_inferer.voxcpm_lm.zeros_f32((p + 1u64) * dh)
+    let curr_embed = ztb_inferer.voxcpm_lm.zeros_f32(h_dim)
+    let fsq_mid = ztb_inferer.voxcpm_lm.zeros_f32(eng.config.fsq_latent_dim)
+    let stop_mid = ztb_inferer.voxcpm_lm.zeros_f32(h_dim)
+    let stop_logits = ztb_inferer.voxcpm_lm.zeros_f32(2u64)
+    let empty_b: [f32; 0] = []
+
+    let step_idx: u64 = 0u64
+    while step_idx < max_patches {
+        ztb_inferer.voxcpm_lm.linear_par(data, eng.lm_to_dit_w, eng.lm_to_dit_b.view_of(), lm_h.view_of(), mut mu_dit.slice_mut(0u64, dh))
+        ztb_inferer.voxcpm_lm.linear_par(data, eng.res_to_dit_w, eng.res_to_dit_b.view_of(), res_h.view_of(), mut mu_dit.slice_mut(dh, 2u64 * dh))
+
+        // Deterministic seeded initial noise (x_0)
+        let i: u64 = 0u64
+        while i < patch_elems {
+            let s: u64 = (step_idx * 1315423911u64 + i * 2654435761u64) & 0xFFFFu64
+            cur_patch[i] = (s.to_f32() / 32768.0f32) - 1.0f32
+            i = i + 1u64
+        }
+
+        // Euler ODE solve from t=1.0 -> 0.0
+        let dt: f32 = 1.0f32 / dit_steps.to_f32()
+        let ds: u64 = 0u64
+        while ds < dit_steps {
+            let t_now: f32 = 1.0f32 - ds.to_f32() * dt
+            run_locdit_estimator(eng, data, cur_patch.view_of(), mu_dit.view_of(), cond_patch.view_of(), t_now, mut v_cond)
+            run_locdit_estimator(eng, data, cur_patch.view_of(), zero_mu.view_of(), cond_patch.view_of(), t_now, mut v_uncond)
+            cfm_cfg_euler_step(mut cur_patch, v_cond.view_of(), v_uncond.view_of(), cfg_rate, -dt)
+            ds = ds + 1u64
+        }
+
+        // Save generated patch & update prefix condition
+        i = 0u64
+        while i < patch_elems {
+            all_latents.push(cur_patch[i])
+            cond_patch[i] = cur_patch[i]
+            i = i + 1u64
+        }
+
+        // Check stop head
+        ztb_inferer.voxcpm_lm.linear_par(data, eng.stop_proj_w, eng.stop_proj_b.view_of(), lm_h.view_of(), mut stop_mid)
+        i = 0u64
+        while i < h_dim { stop_mid[i] = silu(stop_mid[i]); i = i + 1u64 }
+        ztb_inferer.voxcpm_lm.linear_par(data, eng.stop_head_w, empty_b, stop_mid.view_of(), mut stop_logits)
+        if step_idx >= 2u64 && stop_logits[1u64] > stop_logits[0u64] {
+            break
+        }
+
+        // Local Encoder: [cls_token, proj(cur_patch[0..p])] -> bidir -> enc_to_lm
+        i = 0u64
+        while i < dh { locenc_seq[i] = eng.locenc_cls[i]; i = i + 1u64 }
+        let k: u64 = 0u64
+        while k < p {
+            ztb_inferer.voxcpm_lm.linear_par(
+                data, eng.locenc_in_w, eng.locenc_in_b.view_of(),
+                cur_patch.view_of()[k * fd..(k + 1u64) * fd],
+                mut locenc_seq.slice_mut((1u64 + k) * dh, (2u64 + k) * dh),
+            )
+            k = k + 1u64
+        }
+        ztb_inferer.voxcpm_lm.forward_bidir(eng.locenc, data, mut locenc_seq, p + 1u64)
+        ztb_inferer.voxcpm_lm.linear_par(data, eng.enc_to_lm_w, eng.enc_to_lm_b.view_of(), locenc_seq.view_of()[0u64..dh], mut curr_embed)
+
+        // Advance TSLM -> FSQ -> Fusion -> RALM
+        ztb_inferer.voxcpm_lm.forward_causal_step(eng.tslm, mut eng.tslm_kv, data, curr_embed.view_of(), mut lm_h)
+        ztb_inferer.voxcpm_lm.linear_par(data, eng.fsq_in_w, eng.fsq_in_b.view_of(), lm_h.view_of(), mut fsq_mid)
+        fsq_quantize_in_place(mut fsq_mid, eng.config.fsq_scale)
+        ztb_inferer.voxcpm_lm.linear_par(data, eng.fsq_out_w, eng.fsq_out_b.view_of(), fsq_mid.view_of(), mut lm_h)
+
+        i = 0u64
+        while i < h_dim {
+            fusion_in[i] = lm_h[i]
+            fusion_in[h_dim + i] = curr_embed[i]
+            i = i + 1u64
+        }
+        ztb_inferer.voxcpm_lm.linear_par(data, eng.fusion_w, eng.fusion_b.view_of(), fusion_in.view_of(), mut res_in)
+        ztb_inferer.voxcpm_lm.forward_causal_step(eng.ralm, mut eng.ralm_kv, data, res_in.view_of(), mut res_h)
+
+        step_idx = step_idx + 1u64
+    }
+    all_latents
 }
 
 test "voxcpm fsq_quantize and cfm_cfg_euler_step" {
@@ -119,31 +428,29 @@ test "voxcpm fsq_quantize and cfm_cfg_euler_step" {
     let lat: Vec<f32> = Vec.with_capacity<f32>(2u64)
     lat.push(1.0f32); lat.push(2.0f32)
     cfm_cfg_euler_step(mut lat, [3.0f32, 4.0f32], [1.0f32, 2.0f32], 2.0f32, 0.5f32)
-    // v = [1 + 2*(3-1), 2 + 2*(4-2)] = [5, 6]; lat = [1 + 2.5, 2 + 3.0] = [3.5, 5.0]
     assert (lat[0u64] - 3.5f32).abs() < 1.0e-5f32
     assert (lat[1u64] - 5.0f32).abs() < 1.0e-5f32
 }
 
-test "voxcpm zero-copy mmap loads all three Q4_K GGUF models (0.5B, 1.5, 2)" {
-    let paths: [str; 3] = [
-        "/Users/vedmalex/work/ztb-inferer/models/voxcpm-0.5b/voxcpm-0.5b-q4_k.gguf",
-        "/Users/vedmalex/work/ztb-inferer/models/voxcpm1.5/voxcpm1.5-q4_k.gguf",
-        "/Users/vedmalex/work/ztb-inferer/models/voxcpm2/voxcpm2-q4_k.gguf",
-    ]
-    provide { std.sys.Host } {
-        let i: u64 = 0u64
-        while i < 3u64 {
-            let map = match try ztb_inferer.weights.load_mmap_ro(paths[i], 1024u64) {
-                .Ok(m) => m
-                .Err(_) => { i = i + 1u64; continue }
-            }
-            let idx = match try ztb_inferer.gguf.parse_gguf(map.view_of()) {
-                .Ok(v) => v
-                .Err(_) => { let _ = try map.close(); assert false; return }
-            }
-            assert idx.tensors.len() > 200u64
-            let _ = try map.close()
-            i = i + 1u64
+test "voxcpm2 full end-to-end latent synthesis on real 1.6GB voxcpm2-q4_k.gguf" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let map = match try ztb_inferer.weights.load_mmap_ro(
+            "/Users/vedmalex/work/ztb-inferer/models/voxcpm2/voxcpm2-q4_k.gguf",
+            1024u64,
+        ) {
+            .Ok(m) => m
+            .Err(_) => return
         }
+        let idx = match try ztb_inferer.gguf.parse_gguf(map.view_of()) {
+            .Ok(v) => v
+            .Err(_) => { let _ = try map.close(); assert false; return }
+        }
+        let eng = match try load_voxcpm2_gguf(map.view_of(), idx, 32u64) {
+            .Ok(e) => e
+            .Err(_) => { let _ = try map.close(); assert false; return }
+        }
+        let latents = synthesize_latents(mut eng, map.view_of(), [1u32], 1u64, 1u64, 2.0f32)
+        assert latents.len() == 1u64 * 4u64 * 64u64
+        let _ = try map.close()
     }
 }

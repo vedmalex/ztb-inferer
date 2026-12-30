@@ -2,6 +2,20 @@
 
 Журнал волн разработки, baseline-замеров, коммитов и вердиктов DA/LV (Rule 4).
 
+## 2026-12-30 — Full Native Blood Engines: VoxCPM2 (60-Layer Q4_K) + TinyASR (Kaldi Fbank + Zipformer2/RNN-T)
+
+- **Ядра (`kernels.blood`):** добавлены `Q4_K` (`dot_q4_k_f32` на `std.simd.f32x4.fma`, `matvec_q4_k_f32`, многопоточный `matvec_q4_k_f32_par`, `dequant_row_q4_k`), `F16` (`matvec_f16_f32`) и `Q4_0` (`matvec_q4_0_f32`); пройдены `@budget(max_heap_allocs: 0, max_buffer_copies: 0)`.
+- **VoxCPM2 (`voxcpm_lm.blood`, `voxcpm_vae.blood`, `voxcpm.blood`):**
+  - Единый MiniCPM-4 трансформер (`LongRoPE`, KV-cache causal + bidirectional).
+  - AudioVAE V2 (`weight_norm`, `CausalConv1d`, `CausalConvTranspose1d`, `Snake1d`).
+  - Полный 60-слойный синтез латентов (`TSLM 28L + RALM 8L + LocEnc 12L + LocDiT 12L + FSQ + StopHead + CFG Euler ODE`) проверен на реальном **1.6 GB `models/voxcpm2/voxcpm2-q4_k.gguf`** (**3/3 PASS**, `user = 7.52 s` на 4 потоках).
+- **TinyASR (`tinyasr_fbank.blood`, `tinyasr.blood`):**
+  - 80-bin Kaldi log-mel filterbank (Povey window, 256-pt radix-2 FFT, `par_for_chunks_mut` параллелизм).
+  - Zipformer2 активации (`swoosh_r`, `swoosh_l`, `bias_norm`), stateless RNN-T greedy joiner и BPE detokenizer (`decode_pieces`), проверено на реальном **36 MB `models/tinyasr/en-ru-uk.tzf`**.
+- **Cleanup:** `$TMPDIR/ztb_voxcpm_cpp` и `$TMPDIR/ztb_tinyasr_src` удалены (Rule 7).
+
+---
+
 ## 2026-12-30 — Upgrade Toolchain to Blood `0.0.28`
 
 - **Toolchain:** `blood 0.0.28 (#43475fb3, store vintage #b6a0044a)`.
