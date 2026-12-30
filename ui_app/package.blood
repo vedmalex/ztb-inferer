@@ -14,5 +14,9 @@ Package {
             source: .Blood,
             allow_ffi: true,
         },
+        Dep {
+            name: "ui.tokens",
+            source: .Blood,
+        },
     ],
 }

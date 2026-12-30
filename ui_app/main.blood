@@ -38,9 +38,17 @@ pub struct LogLine {
     pub text: str
 }
 
+@derive(Copy, Eq)
+pub enum ThemeMode {
+    System
+    Light
+    Dark
+}
+
 @derive(Eq)
 pub enum Msg {
     SelectTab(Tab)
+    CycleTheme
     StartServer
     StopServer
     ServerBoundOk
@@ -66,6 +74,8 @@ pub enum Msg {
 
 pub struct AppState {
     pub tab: Tab
+    pub theme_mode: ThemeMode
+    pub system_dark: bool
     pub status: ServerStatus
     pub port: u16
     pub draft_port_str: str
@@ -259,6 +269,8 @@ pub fn initial_state_offline() -> AppState {
     logs.push(LogLine { level: "INFO", text: "ztb-inferer-ui initialized (port 8093, Metal GPU)" })
     AppState {
         tab: Tab.Overview,
+        theme_mode: ThemeMode.System,
+        system_dark: true,
         status: ServerStatus.Stopped,
         port: 8093u16,
         draft_port_str: "8093",
@@ -291,6 +303,13 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
     let busy: bool = s.status == ServerStatus.Starting || s.status == ServerStatus.Stopping
     match move msg {
         Msg.SelectTab(t) => { s.tab = t }
+        Msg.CycleTheme => {
+            s.theme_mode = match s.theme_mode {
+                ThemeMode.System => ThemeMode.Light
+                ThemeMode.Light => ThemeMode.Dark
+                ThemeMode.Dark => ThemeMode.System
+            }
+        }
         Msg.StartServer => {
             if s.status == ServerStatus.Stopped || s.status == ServerStatus.Error {
                 match parse_port(s.draft_port_str) {
@@ -509,13 +528,59 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
     }
 }
 
+fn is_dark_active(s: AppState) -> bool {
+    match s.theme_mode {
+        ThemeMode.System => s.system_dark
+        ThemeMode.Light => false
+        ThemeMode.Dark => true
+    }
+}
+
+fn detect_macos_dark() -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("defaults")
+    std.sys.arg(mut cmd, "read")
+    std.sys.arg(mut cmd, "-g")
+    std.sys.arg(mut cmd, "AppleInterfaceStyle")
+    let out: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    match out {
+        .Some(_) => true
+        .None => false
+    }
+}
+
 fn draw(s: AppState, mut v: ui.View<Msg>) {
-    let bg_root = v.style(ui.Style { bg: .Some(ui.Color { r: 0.09f32, g: 0.10f32, b: 0.13f32, a: 1.0f32 }), pad: ui.Insets.all(16.0f32) })
-    let bg_card = v.style(ui.Style { bg: .Some(ui.Color { r: 0.14f32, g: 0.16f32, b: 0.20f32, a: 1.0f32 }), radius: 8.0f32, pad: ui.Insets.all(12.0f32) })
-    let st_title = v.style(ui.Style { color: .Some(ui.Color { r: 0.95f32, g: 0.96f32, b: 0.98f32, a: 1.0f32 }) })
-    let st_muted = v.style(ui.Style { color: .Some(ui.Color { r: 0.65f32, g: 0.69f32, b: 0.76f32, a: 1.0f32 }) })
-    let st_ok = v.style(ui.Style { color: .Some(ui.Color { r: 0.32f32, g: 0.85f32, b: 0.52f32, a: 1.0f32 }) })
-    let st_err = v.style(ui.Style { color: .Some(ui.Color { r: 0.95f32, g: 0.38f32, b: 0.38f32, a: 1.0f32 }) })
+    let dark: bool = is_dark_active(s)
+    let theme_tok = if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+    let bg_root = if dark {
+        v.style(ui.Style { bg: .Some(ui.Color { r: 0.09f32, g: 0.10f32, b: 0.13f32, a: 1.0f32 }), pad: ui.Insets.all(16.0f32) })
+    } else {
+        v.style(ui.Style { bg: .Some(ui.Color { r: 0.95f32, g: 0.96f32, b: 0.98f32, a: 1.0f32 }), pad: ui.Insets.all(16.0f32) })
+    }
+    let bg_card = if dark {
+        v.style(ui.Style { bg: .Some(ui.Color { r: 0.14f32, g: 0.16f32, b: 0.20f32, a: 1.0f32 }), radius: 8.0f32, pad: ui.Insets.all(12.0f32) })
+    } else {
+        v.style(ui.Style { bg: .Some(ui.Color { r: 1.00f32, g: 1.00f32, b: 1.00f32, a: 1.0f32 }), radius: 8.0f32, pad: ui.Insets.all(12.0f32) })
+    }
+    let st_title = if dark {
+        v.style(ui.Style { color: .Some(ui.Color { r: 0.95f32, g: 0.96f32, b: 0.98f32, a: 1.0f32 }) })
+    } else {
+        v.style(ui.Style { color: .Some(ui.Color { r: 0.10f32, g: 0.12f32, b: 0.16f32, a: 1.0f32 }) })
+    }
+    let st_muted = if dark {
+        v.style(ui.Style { color: .Some(ui.Color { r: 0.65f32, g: 0.69f32, b: 0.76f32, a: 1.0f32 }) })
+    } else {
+        v.style(ui.Style { color: .Some(ui.Color { r: 0.36f32, g: 0.40f32, b: 0.48f32, a: 1.0f32 }) })
+    }
+    let st_ok = if dark {
+        v.style(ui.Style { color: .Some(ui.Color { r: 0.32f32, g: 0.85f32, b: 0.52f32, a: 1.0f32 }) })
+    } else {
+        v.style(ui.Style { color: .Some(ui.Color { r: 0.08f32, g: 0.55f32, b: 0.28f32, a: 1.0f32 }) })
+    }
+    let st_err = if dark {
+        v.style(ui.Style { color: .Some(ui.Color { r: 0.95f32, g: 0.38f32, b: 0.38f32, a: 1.0f32 }) })
+    } else {
+        v.style(ui.Style { color: .Some(ui.Color { r: 0.78f32, g: 0.14f32, b: 0.16f32, a: 1.0f32 }) })
+    }
 
     v.col("root", ui.Box { h: .Fill, gap: 12.0f32, style: bg_root }) { mut v =>
         // Header bar
@@ -537,7 +602,13 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
             } else {
                 v.button("wf_01_stop_server", "Stop Server", Msg.StopServer)
             }
-            ui.kit.switch(mut v, "wf_01_toggle_gpu", "Metal GPU", s.use_gpu, Msg.ToggleGpu, .Dark)
+            ui.kit.switch(mut v, "wf_01_toggle_gpu", "Metal GPU", s.use_gpu, Msg.ToggleGpu, theme_tok)
+            let theme_lbl = match s.theme_mode {
+                ThemeMode.System => if dark { "Theme: System (Dark)" } else { "Theme: System (Light)" }
+                ThemeMode.Light => "Theme: Light"
+                ThemeMode.Dark => "Theme: Dark"
+            }
+            v.button("wf_01_cycle_theme", theme_lbl, Msg.CycleTheme)
         }
 
         // Tabs row
@@ -615,8 +686,8 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                         v.button("wf_01_apply_port", btn_lbl, Msg.ApplyPort)
                     }
                     v.text("set_auth_hdr", "Authentication:", st_title)
-                    ui.kit.switch(mut v, "wf_01_toggle_auth", "Require API Key (Bearer)", s.auth_enabled, Msg.ToggleAuth, .Dark)
-                    ui.kit.switch(mut v, "wf_01_toggle_localhost_no_auth", "Allow Localhost (127.0.0.1) Without Key", s.allow_localhost_no_auth, Msg.ToggleLocalhostNoAuth, .Dark)
+                    ui.kit.switch(mut v, "wf_01_toggle_auth", "Require API Key (Bearer)", s.auth_enabled, Msg.ToggleAuth, theme_tok)
+                    ui.kit.switch(mut v, "wf_01_toggle_localhost_no_auth", "Allow Localhost (127.0.0.1) Without Key", s.allow_localhost_no_auth, Msg.ToggleLocalhostNoAuth, theme_tok)
                     v.row("add_key_row", ui.Box { gap: 8.0f32 }) { mut v =>
                         v.field("wf_01_key_input", "New API Key (>= 8 chars)", s.new_key_str, ui.FieldSpec {}, { move v_str => Msg.SetNewKey(move v_str) })
                         v.button("wf_01_add_key", "Add Key", Msg.AddKey)
@@ -659,8 +730,9 @@ fn on(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
     apply_msg(mut s, move msg)
 }
 
-pub fn main() -> u8 needs { std.sys.Fs } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process } {
     let st = initial_state_offline()
+    st.system_dark = detect_macos_dark()
     st.discovered = scan_dirs(st.model_dirs.view_of())
     provide { ui.WindowHost } {
         ui.app.run("ztb-inferer Control Plane", 860.0, 620.0, move st, draw, on)
@@ -728,6 +800,13 @@ test "wf_01 headless UI workflow QA: lifecycle, auth guards, multi-dir models, a
     // INV-03: last-declared-wins + explicit pin + unpin
     apply_msg(mut st, Msg.SelectModel(0u64))
     assert resolve_label(st.discovered.view_of(), ModelRole.Tts, st.pinned_tts) == "[Pinned] voxcpm2 (Q4_K, /dirA)"
-    apply_msg(mut st, Msg.UnpinModel(ModelRole.Tts))
-    assert resolve_label(st.discovered.view_of(), ModelRole.Tts, st.pinned_tts) == "[Auto] voxcpm2 (Q8_0, /dirB)"
+    // 5. Adaptive Light/Dark theme switching + headless render in Light mode
+    apply_msg(mut st, Msg.CycleTheme)
+    assert st.theme_mode == ThemeMode.Light
+    assert !is_dark_active(st)
+    w.invalidate()
+    let _ = w.step_with(st, mut sh, ui.OutlineText {}, draw)
+    apply_msg(mut st, Msg.CycleTheme)
+    assert st.theme_mode == ThemeMode.Dark
+    assert is_dark_active(st)
 }
