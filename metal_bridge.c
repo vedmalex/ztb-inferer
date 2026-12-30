@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <pthread.h>
 #include <objc/runtime.h>
 #include <objc/message.h>
 
@@ -1790,6 +1791,7 @@ typedef struct {
     SEL sel_wait;
     SEL sel_status;
     SEL sel_release;
+    pthread_mutex_t mu;
 } ZtbMetalCtx;
 
 #define MSG0_U(r, s) ((size_t (*)(id, SEL))objc_msgSend)((r), (s))
@@ -1817,13 +1819,89 @@ static id make_pso(ZtbMetalCtx *ctx, const char *fn_name) {
     return pso;
 }
 
-static void ensure_buf(ZtbMetalCtx *ctx, id *buf, size_t *cap, size_t need) {
+static int ensure_buf(ZtbMetalCtx *ctx, id *buf, size_t *cap, size_t need) {
     if (need < 4096) need = 4096;
-    if (*buf && *cap >= need) return;
-    if (*buf) MSG0_V(*buf, ctx->sel_release);
+    if (*buf && *cap >= need) return 1;
+    if (*buf) {
+        MSG0_V(*buf, ctx->sel_release);
+        *buf = NULL;
+        *cap = 0;
+    }
     size_t alloc_sz = (need + 16383) & ~(size_t)16383;
-    *buf = MSG2_UU(ctx->device, ctx->sel_newBufWithLen, alloc_sz, 0); // MTLResourceStorageModeShared = 0
+    id nb = MSG2_UU(ctx->device, ctx->sel_newBufWithLen, alloc_sz, 0); // MTLResourceStorageModeShared = 0
+    if (!nb) return 0;
+    *buf = nb;
     *cap = alloc_sz;
+    return 1;
+}
+
+#define REL_OBJ(c, o) do { if ((o)) { MSG0_V((o), (c)->sel_release); (o) = NULL; } } while (0)
+
+void ztb_metal_destroy(uint64_t ctx_h) {
+    ZtbMetalCtx *ctx = (ZtbMetalCtx *)(uintptr_t)ctx_h;
+    if (!ctx) return;
+    pthread_mutex_lock(&ctx->mu);
+    REL_OBJ(ctx, ctx->buf_weights);
+    REL_OBJ(ctx, ctx->buf_x);
+    REL_OBJ(ctx, ctx->buf_bias);
+    REL_OBJ(ctx, ctx->buf_out);
+    REL_OBJ(ctx, ctx->buf_out2);
+    REL_OBJ(ctx, ctx->buf_out3);
+    REL_OBJ(ctx, ctx->buf_w_tmp);
+    REL_OBJ(ctx, ctx->buf_w2);
+    REL_OBJ(ctx, ctx->buf_b2);
+    REL_OBJ(ctx, ctx->buf_a0);
+    REL_OBJ(ctx, ctx->buf_a1);
+    REL_OBJ(ctx, ctx->buf_st_norm);
+    REL_OBJ(ctx, ctx->buf_st_q);
+    REL_OBJ(ctx, ctx->buf_st_k);
+    REL_OBJ(ctx, ctx->buf_st_v);
+    REL_OBJ(ctx, ctx->buf_st_attn);
+    REL_OBJ(ctx, ctx->buf_st_proj);
+    REL_OBJ(ctx, ctx->buf_st_gate);
+    REL_OBJ(ctx, ctx->buf_st_up);
+    REL_OBJ(ctx, ctx->buf_st_norms);
+    REL_OBJ(ctx, ctx->buf_st_cos);
+    REL_OBJ(ctx, ctx->buf_st_sin);
+    REL_OBJ(ctx, ctx->pso_q8_0);
+    REL_OBJ(ctx, ctx->pso_q8_0_r4);
+    REL_OBJ(ctx, ctx->pso_q8_0_b4);
+    REL_OBJ(ctx, ctx->pso_q8_0_b8);
+    REL_OBJ(ctx, ctx->pso_q8_0_mm64_h16);
+    REL_OBJ(ctx, ctx->pso_q4_k);
+    REL_OBJ(ctx, ctx->pso_q4_k_r4);
+    REL_OBJ(ctx, ctx->pso_q4_k_b4);
+    REL_OBJ(ctx, ctx->pso_q4_k_b8);
+    REL_OBJ(ctx, ctx->pso_q4_k_mm64_h16);
+    REL_OBJ(ctx, ctx->pso_q4_0);
+    REL_OBJ(ctx, ctx->pso_q4_0_r4);
+    REL_OBJ(ctx, ctx->pso_q4_0_b4);
+    REL_OBJ(ctx, ctx->pso_q4_0_mm64_h16);
+    REL_OBJ(ctx, ctx->pso_q5_0);
+    REL_OBJ(ctx, ctx->pso_q5_0_r4);
+    REL_OBJ(ctx, ctx->pso_q5_0_b4);
+    REL_OBJ(ctx, ctx->pso_q5_0_mm64_h16);
+    REL_OBJ(ctx, ctx->pso_tzf_int4);
+    REL_OBJ(ctx, ctx->pso_tzf_int4_b4);
+    REL_OBJ(ctx, ctx->pso_tzf_int4_mm64_h16);
+    REL_OBJ(ctx, ctx->pso_conv1d_k1);
+    REL_OBJ(ctx, ctx->pso_conv1d_dw);
+    REL_OBJ(ctx, ctx->pso_conv_tr1d);
+    REL_OBJ(ctx, ctx->pso_snake1d);
+    REL_OBJ(ctx, ctx->pso_silu_mul);
+    REL_OBJ(ctx, ctx->pso_gelu_mul);
+    REL_OBJ(ctx, ctx->pso_add);
+    REL_OBJ(ctx, ctx->pso_rms_norm);
+    REL_OBJ(ctx, ctx->pso_rope);
+    REL_OBJ(ctx, ctx->pso_bidir_attn);
+    REL_OBJ(ctx, ctx->pso_causal_rope_kv);
+    REL_OBJ(ctx, ctx->pso_causal_attn);
+    REL_OBJ(ctx, ctx->lib);
+    REL_OBJ(ctx, ctx->queue);
+    REL_OBJ(ctx, ctx->device);
+    pthread_mutex_unlock(&ctx->mu);
+    pthread_mutex_destroy(&ctx->mu);
+    free(ctx);
 }
 
 uint64_t ztb_metal_init(void) {
@@ -1833,6 +1911,7 @@ uint64_t ztb_metal_init(void) {
 
     ZtbMetalCtx *ctx = (ZtbMetalCtx *)calloc(1, sizeof(ZtbMetalCtx));
     if (!ctx) { objc_autoreleasePoolPop(pool); return 0; }
+    pthread_mutex_init(&ctx->mu, NULL);
     ctx->device = dev;
     ctx->sel_newBufWithLen   = sel_registerName("newBufferWithLength:options:");
     ctx->sel_newBufNoCopy    = sel_registerName("newBufferWithBytesNoCopy:length:options:deallocator:");
@@ -2257,14 +2336,19 @@ static uint32_t run_vae_conv(
 ) {
     ZtbMetalCtx *ctx = (ZtbMetalCtx *)(uintptr_t)ctx_h;
     if (!ctx || !x || !w || !b || !out) return 0;
+    if (cp.in_c == 0 || cp.out_c == 0 || cp.seq_len == 0 || cp.k_size == 0 || cp.stride == 0 || out_seq == 0) return 0;
     size_t xb = x_len * sizeof(float);
     size_t wb = w_len * sizeof(float);
     size_t bb = b_len * sizeof(float);
     size_t ob = out_len * sizeof(float);
-    ensure_buf(ctx, &ctx->buf_x, &ctx->cap_x, xb);
-    ensure_buf(ctx, &ctx->buf_w_tmp, &ctx->cap_w_tmp, wb);
-    ensure_buf(ctx, &ctx->buf_bias, &ctx->cap_bias, bb);
-    ensure_buf(ctx, &ctx->buf_out, &ctx->cap_out, ob);
+    pthread_mutex_lock(&ctx->mu);
+    if (!ensure_buf(ctx, &ctx->buf_x, &ctx->cap_x, xb) ||
+        !ensure_buf(ctx, &ctx->buf_w_tmp, &ctx->cap_w_tmp, wb) ||
+        !ensure_buf(ctx, &ctx->buf_bias, &ctx->cap_bias, bb) ||
+        !ensure_buf(ctx, &ctx->buf_out, &ctx->cap_out, ob)) {
+        pthread_mutex_unlock(&ctx->mu);
+        return 0;
+    }
 
     memcpy(MSG0_P(ctx->buf_x, ctx->sel_contents), x, xb);
     memcpy(MSG0_P(ctx->buf_w_tmp, ctx->sel_contents), w, wb);
@@ -2286,9 +2370,12 @@ static uint32_t run_vae_conv(
     MSG0_V(enc, ctx->sel_endEnc);
     MSG0_V(cmd, ctx->sel_commit);
     MSG0_V(cmd, ctx->sel_wait);
+    size_t st = MSG0_U(cmd, ctx->sel_status);
     objc_autoreleasePoolPop(pool);
+    if (st != 4) { pthread_mutex_unlock(&ctx->mu); return 0; }
 
     memcpy(out, MSG0_P(ctx->buf_out, ctx->sel_contents), ob);
+    pthread_mutex_unlock(&ctx->mu);
     return 1;
 }
 
@@ -2341,11 +2428,16 @@ uint32_t ztb_metal_vae_snake1d(
     uint32_t ch, uint32_t seq_len
 ) {
     ZtbMetalCtx *ctx = (ZtbMetalCtx *)(uintptr_t)ctx_h;
-    if (!ctx || !x || !alpha) return 0;
+    if (!ctx || !x || !alpha || ch == 0 || seq_len == 0) return 0;
+    if (x_len < (size_t)ch * seq_len || alpha_len < (size_t)ch) return 0;
     size_t xb = x_len * sizeof(float);
     size_t ab = alpha_len * sizeof(float);
-    ensure_buf(ctx, &ctx->buf_x, &ctx->cap_x, xb);
-    ensure_buf(ctx, &ctx->buf_bias, &ctx->cap_bias, ab);
+    pthread_mutex_lock(&ctx->mu);
+    if (!ensure_buf(ctx, &ctx->buf_x, &ctx->cap_x, xb) ||
+        !ensure_buf(ctx, &ctx->buf_bias, &ctx->cap_bias, ab)) {
+        pthread_mutex_unlock(&ctx->mu);
+        return 0;
+    }
     memcpy(MSG0_P(ctx->buf_x, ctx->sel_contents), x, xb);
     memcpy(MSG0_P(ctx->buf_bias, ctx->sel_contents), alpha, ab);
 
@@ -2363,9 +2455,12 @@ uint32_t ztb_metal_vae_snake1d(
     MSG0_V(enc, ctx->sel_endEnc);
     MSG0_V(cmd, ctx->sel_commit);
     MSG0_V(cmd, ctx->sel_wait);
+    size_t st = MSG0_U(cmd, ctx->sel_status);
     objc_autoreleasePoolPop(pool);
+    if (st != 4) { pthread_mutex_unlock(&ctx->mu); return 0; }
 
     memcpy(x, MSG0_P(ctx->buf_x, ctx->sel_contents), xb);
+    pthread_mutex_unlock(&ctx->mu);
     return 1;
 }
 

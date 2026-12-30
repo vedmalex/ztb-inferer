@@ -58,12 +58,31 @@ fn parse_u64_simple(s: str, fallback: u64) -> u64 {
     v
 }
 
+// Strip --cpu / --gpu flags from CLI args; returns (clean_args, mode: -1=default/env, 0=cpu, 1=gpu)
+fn parse_device_flags(args: [str]) -> (Vec<str>, i32) {
+    let clean: Vec<str> = Vec.with_capacity<str>(args.len())
+    let mode: i32 = -1i32
+    let i: u64 = 0u64
+    while i < args.len() {
+        if args[i] == "--cpu" {
+            mode = 0i32
+        } else if args[i] == "--gpu" {
+            mode = 1i32
+        } else {
+            clean.push(args[i].clone())
+        }
+        i = i + 1u64
+    }
+    (clean, mode)
+}
+
 fn run_voxcpm2_with_tokens(
     model_path: str,
     out_wav: str,
     max_patches: u64,
     dit_steps: u64,
     tokens: [u32],
+    dev_mode: i32,
 ) needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } fails { std.sys.IoError } {
     let t0: u64 = std.perf.now_ns()
     let map = match try ztb_inferer.weights.load_mmap_ro(model_path, 1024u64) {
@@ -97,17 +116,24 @@ fn run_voxcpm2_with_tokens(
             return
         }
     }
-    let gpu_ctx: u64 = ztb_inferer.metal_gpu.MetalGpu.init()
-    let use_gpu_dit: bool = true
-    match std.sys.Env.var("ZTB_GPU_DIT") {
-        .Some(v) => { if v == "0" { use_gpu_dit = false } }
-        .None => {}
+    let use_gpu_dit: bool = dev_mode != 0i32
+    let use_gpu_lm: bool = dev_mode != 0i32
+    if dev_mode == -1i32 {
+        match std.sys.Env.var("ZTB_GPU") {
+            .Some(v) => { if v == "0" { use_gpu_dit = false; use_gpu_lm = false } }
+            .None => {}
+        }
+        match std.sys.Env.var("ZTB_GPU_DIT") {
+            .Some(v) => { if v == "0" { use_gpu_dit = false } }
+            .None => {}
+        }
+        match std.sys.Env.var("ZTB_GPU_LM") {
+            .Some(v) => { if v == "0" { use_gpu_lm = false } }
+            .None => {}
+        }
     }
-    let use_gpu_lm: bool = true
-    match std.sys.Env.var("ZTB_GPU_LM") {
-        .Some(v) => { if v == "0" { use_gpu_lm = false } }
-        .None => {}
-    }
+    let gpu_ctx: u64 = if dev_mode == 0i32 { 0u64 } else { ztb_inferer.metal_gpu.MetalGpu.init() }
+    let vae_gpu_ctx: u64 = if dev_mode == 0i32 || (!use_gpu_dit && !use_gpu_lm && dev_mode == -1i32) { 0u64 } else { gpu_ctx }
     let dit_gpu_ctx: u64 = 0u64
     let lm_gpu_ctx: u64 = 0u64
     let weights_bound: bool = false
@@ -124,13 +150,17 @@ fn run_voxcpm2_with_tokens(
     let ph: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
     let latents = ztb_inferer.voxcpm.synthesize_latents_hybrid(mut eng, map.view_of(), tokens, max_patches, dit_steps, 2.0f32, dit_gpu_ctx, lm_gpu_ctx, mut ph)
     let latents_ms: u64 = (std.perf.now_ns() - t1) / 1000000u64
-    if weights_bound { ztb_inferer.metal_gpu.MetalGpu.unbind_weights(gpu_ctx) }
+    if weights_bound {
+        ztb_inferer.metal_gpu.MetalGpu.unbind_weights(gpu_ctx)
+        ztb_inferer.metal_gpu.MetalGpu.destroy(gpu_ctx)
+    }
     let _ = try map.close()
 
     let t_frames: u64 = latents.len() / 64u64
     let t2: u64 = std.perf.now_ns()
-    let pcm = ztb_inferer.voxcpm_vae.decode_latents_48k_gpu(vae, latents.view_of(), t_frames, gpu_ctx)
+    let pcm = ztb_inferer.voxcpm_vae.decode_latents_48k_gpu(vae, latents.view_of(), t_frames, vae_gpu_ctx)
     let vae_ms: u64 = (std.perf.now_ns() - t2) / 1000000u64
+    if gpu_ctx != 0u64 { ztb_inferer.metal_gpu.MetalGpu.destroy(gpu_ctx) }
 
     let wav_bytes = ztb_inferer.qwen3_tts.encode_wav_pcm16(pcm.view_of(), 48000u32)
     std.sys.Fs.write(out_wav, wav_bytes)?
@@ -154,9 +184,9 @@ fn run_voxcpm2_with_tokens(
     std.sys.Stdio.write_out(msg)?
 }
 
-fn run_voxcpm2_cli(args: [str], base: u64) needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } fails { std.sys.IoError } {
+fn run_voxcpm2_cli(args: [str], base: u64, dev_mode: i32) needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } fails { std.sys.IoError } {
     if args.len() < base + 6u64 {
-        std.sys.Stdio.write_err_bytes("usage: ztb_inferer voxcpm2 <model.gguf> <out.wav> <max_patches> <dit_steps> <tok_csv>\n")?
+        std.sys.Stdio.write_err_bytes("usage: ztb_inferer [--cpu|--gpu] voxcpm2 <model.gguf> <out.wav> <max_patches> <dit_steps> <tok_csv>\n")?
         return
     }
     let model_path = args[base + 1u64]
@@ -164,12 +194,12 @@ fn run_voxcpm2_cli(args: [str], base: u64) needs { std.sys.Stdio, std.sys.Fs, st
     let max_patches: u64 = parse_u64_simple(args[base + 3u64], 20u64)
     let dit_steps: u64 = parse_u64_simple(args[base + 4u64], 10u64)
     let tokens = parse_csv_u32(args[base + 5u64])
-    run_voxcpm2_with_tokens(model_path, out_wav, max_patches, dit_steps, tokens.view_of())?
+    run_voxcpm2_with_tokens(model_path, out_wav, max_patches, dit_steps, tokens.view_of(), dev_mode)?
 }
 
-fn run_voxcpm2_text_cli(args: [str], base: u64) needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } fails { std.sys.IoError } {
+fn run_voxcpm2_text_cli(args: [str], base: u64, dev_mode: i32) needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } fails { std.sys.IoError } {
     if args.len() < base + 7u64 {
-        std.sys.Stdio.write_err_bytes("usage: ztb_inferer voxcpm2-text <model.gguf> <tokenizer.json> <out.wav> <max_patches> <dit_steps> <text>\n")?
+        std.sys.Stdio.write_err_bytes("usage: ztb_inferer [--cpu|--gpu] voxcpm2-text <model.gguf> <tokenizer.json> <out.wav> <max_patches> <dit_steps> <text>\n")?
         return
     }
     let model_path = args[base + 1u64]
@@ -195,10 +225,10 @@ fn run_voxcpm2_text_cli(args: [str], base: u64) needs { std.sys.Stdio, std.sys.F
         }
     }
     let tokens = ztb_inferer.hf_tokenizer.encode_bpe(bpe, text, false)
-    run_voxcpm2_with_tokens(model_path, out_wav, max_patches, dit_steps, tokens.view_of())?
+    run_voxcpm2_with_tokens(model_path, out_wav, max_patches, dit_steps, tokens.view_of(), dev_mode)?
 }
 
-fn run_tinyasr_cli(args: [str], base: u64) needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } fails { std.sys.IoError } {
+fn run_tinyasr_cli(args: [str], base: u64, dev_mode: i32) needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } fails { std.sys.IoError } {
     if args.len() < base + 4u64 {
         std.sys.Stdio.write_err_bytes("usage: ztb_inferer tinyasr <model.tzf> <audio.wav> <lang:en|ru|uk>\n")?
         return
@@ -241,10 +271,12 @@ fn run_tinyasr_cli(args: [str], base: u64) needs { std.sys.Stdio, std.sys.Fs, st
             return
         }
     }
-    let use_gpu: bool = true
-    match std.sys.Env.var("ZTB_GPU") {
-        .Some(v) => { if v == "0" { use_gpu = false } }
-        .None => {}
+    let use_gpu: bool = dev_mode != 0i32
+    if dev_mode == -1i32 {
+        match std.sys.Env.var("ZTB_GPU") {
+            .Some(v) => { if v == "0" { use_gpu = false } }
+            .None => {}
+        }
     }
     let gpu_ctx: u64 = 0u64
     let weights_bound: bool = false
@@ -253,6 +285,8 @@ fn run_tinyasr_cli(args: [str], base: u64) needs { std.sys.Stdio, std.sys.Fs, st
         if g != 0u64 && ztb_inferer.metal_gpu.MetalGpu.bind_weights(g, map.view_of()) == 1u32 {
             gpu_ctx = g
             weights_bound = true
+        } else if g != 0u64 {
+            ztb_inferer.metal_gpu.MetalGpu.destroy(g)
         }
     }
     let load_ms: u64 = (std.perf.now_ns() - t0) / 1000000u64
@@ -285,7 +319,10 @@ fn run_tinyasr_cli(args: [str], base: u64) needs { std.sys.Stdio, std.sys.Fs, st
     let t1: u64 = std.perf.now_ns()
     let text = ztb_inferer.tinyasr_zipformer.transcribe_pcm_16k_gpu(eng, map.view_of(), pcm16.view_of(), lang, gpu_ctx)
     let asr_ms: u64 = (std.perf.now_ns() - t1) / 1000000u64
-    if weights_bound { ztb_inferer.metal_gpu.MetalGpu.unbind_weights(gpu_ctx) }
+    if weights_bound {
+        ztb_inferer.metal_gpu.MetalGpu.unbind_weights(gpu_ctx)
+        ztb_inferer.metal_gpu.MetalGpu.destroy(gpu_ctx)
+    }
     let _ = try map.close()
 
     let backend = if gpu_ctx != 0u64 { "metal_gpu" } else { "cpu_sdot" }
@@ -296,40 +333,41 @@ fn run_tinyasr_cli(args: [str], base: u64) needs { std.sys.Stdio, std.sys.Fs, st
 }
 
 pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
-    let args = std.os.args()
+    let raw_args = std.os.args()
+    let (args, dev_mode) = parse_device_flags(raw_args.view_of())
     if args.len() >= 1u64 && args[0u64] == "tinyasr" {
         provide { std.tasks.Tasks = std.tasks.PoolTasks, ztb_inferer.metal_gpu.MetalGpu } {
-            run_tinyasr_cli(args.view_of(), 0u64)?
+            run_tinyasr_cli(args.view_of(), 0u64, dev_mode)?
         }
         return
     }
     if args.len() >= 2u64 && args[1u64] == "tinyasr" {
         provide { std.tasks.Tasks = std.tasks.PoolTasks, ztb_inferer.metal_gpu.MetalGpu } {
-            run_tinyasr_cli(args.view_of(), 1u64)?
+            run_tinyasr_cli(args.view_of(), 1u64, dev_mode)?
         }
         return
     }
     if args.len() >= 1u64 && args[0u64] == "voxcpm2-text" {
         provide { std.tasks.Tasks = std.tasks.PoolTasks, ztb_inferer.metal_gpu.MetalGpu } {
-            run_voxcpm2_text_cli(args.view_of(), 0u64)?
+            run_voxcpm2_text_cli(args.view_of(), 0u64, dev_mode)?
         }
         return
     }
     if args.len() >= 2u64 && args[1u64] == "voxcpm2-text" {
         provide { std.tasks.Tasks = std.tasks.PoolTasks, ztb_inferer.metal_gpu.MetalGpu } {
-            run_voxcpm2_text_cli(args.view_of(), 1u64)?
+            run_voxcpm2_text_cli(args.view_of(), 1u64, dev_mode)?
         }
         return
     }
     if args.len() >= 1u64 && args[0u64] == "voxcpm2" {
         provide { std.tasks.Tasks = std.tasks.PoolTasks, ztb_inferer.metal_gpu.MetalGpu } {
-            run_voxcpm2_cli(args.view_of(), 0u64)?
+            run_voxcpm2_cli(args.view_of(), 0u64, dev_mode)?
         }
         return
     }
     if args.len() >= 2u64 && args[1u64] == "voxcpm2" {
         provide { std.tasks.Tasks = std.tasks.PoolTasks, ztb_inferer.metal_gpu.MetalGpu } {
-            run_voxcpm2_cli(args.view_of(), 1u64)?
+            run_voxcpm2_cli(args.view_of(), 1u64, dev_mode)?
         }
         return
     }
@@ -361,10 +399,12 @@ pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.I
             return
         }
     }
-    let use_gpu: bool = true
-    match std.sys.Env.var("ZTB_GPU") {
-        .Some(v) => { if v == "0" { use_gpu = false } }
-        .None => {}
+    let use_gpu: bool = dev_mode != 0i32
+    if dev_mode == -1i32 {
+        match std.sys.Env.var("ZTB_GPU") {
+            .Some(v) => { if v == "0" { use_gpu = false } }
+            .None => {}
+        }
     }
     let load_ms: u64 = (std.perf.now_ns() - t0) / 1000000u64
 
@@ -379,10 +419,15 @@ pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.I
                 gpu_ctx = g
                 bound = true
                 used_gpu = true
+            } else if g != 0u64 {
+                ztb_inferer.metal_gpu.MetalGpu.destroy(g)
             }
         }
         let v = ztb_inferer.embeddinggemma.embed_text_gpu(model, map.view_of(), text, gpu_ctx)
-        if bound { ztb_inferer.metal_gpu.MetalGpu.unbind_weights(gpu_ctx) }
+        if bound {
+            ztb_inferer.metal_gpu.MetalGpu.unbind_weights(gpu_ctx)
+            ztb_inferer.metal_gpu.MetalGpu.destroy(gpu_ctx)
+        }
         v
     }
     let vec256 = l2_norm_256(vec768.view_of())

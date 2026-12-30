@@ -446,22 +446,24 @@ pub fn decode_latents_48k_gpu(
     }
 
     let h0 = ztb_inferer.voxcpm_lm.zeros_f32(64u64 * t_frames)
-    if gpu_ctx != 0u64 {
-        let _ = ztb_inferer.metal_gpu.MetalGpu.vae_conv1d_dw(
+    let ok_l0: bool = if gpu_ctx != 0u64 {
+        ztb_inferer.metal_gpu.MetalGpu.vae_conv1d_dw(
             gpu_ctx, x0.view_of(), dec.l0_w.view_of(), dec.l0_b.view_of(), mut h0,
             64u32, t_frames.to_u32(), 7u32, 1u32,
-        )
-    } else {
+        ) == 1u32
+    } else { false }
+    if !ok_l0 {
         causal_conv1d(x0.view_of(), 64u64, t_frames, dec.l0_w.view_of(), dec.l0_b.view_of(), 64u64, 7u64, 1u64, true, mut h0)
     }
 
     let cur = ztb_inferer.voxcpm_lm.zeros_f32(2048u64 * t_frames)
-    if gpu_ctx != 0u64 {
-        let _ = ztb_inferer.metal_gpu.MetalGpu.vae_conv1d_k1(
+    let ok_l1: bool = if gpu_ctx != 0u64 {
+        ztb_inferer.metal_gpu.MetalGpu.vae_conv1d_k1(
             gpu_ctx, h0.view_of(), dec.l1_w.view_of(), dec.l1_b.view_of(), mut cur,
             64u32, 2048u32, t_frames.to_u32(),
-        )
-    } else {
+        ) == 1u32
+    } else { false }
+    if !ok_l1 {
         causal_conv1d(h0.view_of(), 64u64, t_frames, dec.l1_w.view_of(), dec.l1_b.view_of(), 2048u64, 1u64, 1u64, false, mut cur)
     }
     let cur_len: u64 = t_frames
@@ -484,47 +486,61 @@ pub fn decode_latents_48k_gpu(
         let next_len: u64 = cur_len * st.rate
         let stage_elems: u64 = st.out_c * next_len
         let nxt = ztb_inferer.voxcpm_lm.zeros_f32(stage_elems)
-        if gpu_ctx != 0u64 {
-            let _ = ztb_inferer.metal_gpu.MetalGpu.vae_snake1d(gpu_ctx, mut cur, st.alpha_in.view_of(), st.in_c.to_u32(), cur_len.to_u32())
-            let _ = ztb_inferer.metal_gpu.MetalGpu.vae_conv_transpose1d(
+        let ok_sn: bool = if gpu_ctx != 0u64 {
+            ztb_inferer.metal_gpu.MetalGpu.vae_snake1d(gpu_ctx, mut cur, st.alpha_in.view_of(), st.in_c.to_u32(), cur_len.to_u32()) == 1u32
+        } else { false }
+        if !ok_sn {
+            ztb_inferer.codecs.snake1d_in_place(mut cur, st.alpha_in.view_of(), st.in_c, cur_len)
+        }
+        let ok_up: bool = if gpu_ctx != 0u64 {
+            ztb_inferer.metal_gpu.MetalGpu.vae_conv_transpose1d(
                 gpu_ctx, cur.view_of(), st.up_w.view_of(), st.up_b.view_of(), mut nxt,
                 st.in_c.to_u32(), st.out_c.to_u32(), cur_len.to_u32(), (2u64 * st.rate).to_u32(), st.rate.to_u32(),
-            )
-            let _ = ztb_inferer.metal_gpu.MetalGpu.vae_res_unit(
+            ) == 1u32
+        } else { false }
+        if !ok_up {
+            causal_conv_transpose1d(cur.view_of(), st.in_c, cur_len, st.up_w.view_of(), st.up_b.view_of(), st.out_c, 2u64 * st.rate, st.rate, mut nxt)
+        }
+        let ok_r0: bool = if gpu_ctx != 0u64 {
+            ztb_inferer.metal_gpu.MetalGpu.vae_res_unit(
                 gpu_ctx, mut nxt,
                 st.res0.alpha0.view_of(), st.res0.dw_w.view_of(), st.res0.dw_b.view_of(),
                 st.res0.alpha1.view_of(), st.res0.pw_w.view_of(), st.res0.pw_b.view_of(),
                 st.out_c.to_u32(), next_len.to_u32(), st.res0.dilation.to_u32(),
-            )
-            let _ = ztb_inferer.metal_gpu.MetalGpu.vae_res_unit(
+            ) == 1u32
+        } else { false }
+        let ok_r1: bool = if ok_r0 && gpu_ctx != 0u64 {
+            ztb_inferer.metal_gpu.MetalGpu.vae_res_unit(
                 gpu_ctx, mut nxt,
                 st.res1.alpha0.view_of(), st.res1.dw_w.view_of(), st.res1.dw_b.view_of(),
                 st.res1.alpha1.view_of(), st.res1.pw_w.view_of(), st.res1.pw_b.view_of(),
                 st.out_c.to_u32(), next_len.to_u32(), st.res1.dilation.to_u32(),
-            )
-            let _ = ztb_inferer.metal_gpu.MetalGpu.vae_res_unit(
+            ) == 1u32
+        } else { false }
+        let ok_r2: bool = if ok_r1 && gpu_ctx != 0u64 {
+            ztb_inferer.metal_gpu.MetalGpu.vae_res_unit(
                 gpu_ctx, mut nxt,
                 st.res2.alpha0.view_of(), st.res2.dw_w.view_of(), st.res2.dw_b.view_of(),
                 st.res2.alpha1.view_of(), st.res2.pw_w.view_of(), st.res2.pw_b.view_of(),
                 st.out_c.to_u32(), next_len.to_u32(), st.res2.dilation.to_u32(),
-            )
-        } else {
-            ztb_inferer.codecs.snake1d_in_place(mut cur, st.alpha_in.view_of(), st.in_c, cur_len)
+            ) == 1u32
+        } else { false }
+        if !ok_r0 || !ok_r1 || !ok_r2 {
             let tmp1 = ztb_inferer.voxcpm_lm.zeros_f32(stage_elems)
             let tmp2 = ztb_inferer.voxcpm_lm.zeros_f32(stage_elems)
-            causal_conv_transpose1d(cur.view_of(), st.in_c, cur_len, st.up_w.view_of(), st.up_b.view_of(), st.out_c, 2u64 * st.rate, st.rate, mut nxt)
-            run_res_unit(mut nxt, st.out_c, next_len, st.res0, mut tmp1, mut tmp2)
-            run_res_unit(mut nxt, st.out_c, next_len, st.res1, mut tmp1, mut tmp2)
-            run_res_unit(mut nxt, st.out_c, next_len, st.res2, mut tmp1, mut tmp2)
+            if !ok_r0 { run_res_unit(mut nxt, st.out_c, next_len, st.res0, mut tmp1, mut tmp2) }
+            if !ok_r1 { run_res_unit(mut nxt, st.out_c, next_len, st.res1, mut tmp1, mut tmp2) }
+            if !ok_r2 { run_res_unit(mut nxt, st.out_c, next_len, st.res2, mut tmp1, mut tmp2) }
         }
         cur = nxt
         cur_len = next_len
         s = s + 1u64
     }
 
-    if gpu_ctx != 0u64 {
-        let _ = ztb_inferer.metal_gpu.MetalGpu.vae_snake1d(gpu_ctx, mut cur, dec.l8_alpha.view_of(), 32u32, cur_len.to_u32())
-    } else {
+    let ok_l8: bool = if gpu_ctx != 0u64 {
+        ztb_inferer.metal_gpu.MetalGpu.vae_snake1d(gpu_ctx, mut cur, dec.l8_alpha.view_of(), 32u32, cur_len.to_u32()) == 1u32
+    } else { false }
+    if !ok_l8 {
         ztb_inferer.codecs.snake1d_in_place(mut cur, dec.l8_alpha.view_of(), 32u64, cur_len)
     }
     let pcm = ztb_inferer.voxcpm_lm.zeros_f32(cur_len)

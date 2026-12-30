@@ -148,6 +148,20 @@ fn matvec_qt_gpu(
         ) == 1u32 {
             return
         }
+        if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_K {
+            let w = data[qt.off..qt.off + qt.len]
+            ztb_inferer.kernels.matvec_q4_k_f32(w, x_f32, mut out, qt.rows, qt.cols)
+            return
+        }
+        let fb_q8 = zeros_u8((qt.cols / 32u64) * 34u64)
+        ztb_inferer.kernels.quantize_q8_0(x_f32[0u64..qt.cols], mut fb_q8)
+        matvec_qt(data, qt, fb_q8.view_of(), mut out)
+        return
+    }
+    if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_K {
+        let w = data[qt.off..qt.off + qt.len]
+        ztb_inferer.kernels.matvec_q4_k_f32(w, x_f32, mut out, qt.rows, qt.cols)
+        return
     }
     matvec_qt(data, qt, x_q8, mut out)
 }

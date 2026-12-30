@@ -5,6 +5,7 @@ namespace ztb_inferer.metal_gpu
 
 pub shareable extern service MetalGpu {
     fn init() -> u64 = "ztb_metal_init"
+    fn destroy(ctx: u64) = "ztb_metal_destroy"
     fn bind_weights(ctx: u64, data: [u8]) -> u32 = "ztb_metal_bind_weights"
     fn unbind_weights(ctx: u64) = "ztb_metal_unbind_weights"
     fn q8_0_matmul(

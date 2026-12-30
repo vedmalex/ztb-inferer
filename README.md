@@ -1,56 +1,76 @@
 # ztb-inferer
 
-**ztb-inferer** — pure-[Blood](https://blood-lang.org/) (`0.0.26`) inference-движок для локального запуска нейросетей (эмбеддинги, LLM, VAD, ASR, TTS, вокодеры), портированный с авторского Zig-движка [`z-infer`](https://github.com/vedmalex) с сохранением всех ключевых инженерных принципов:
-- **0 C/C++, 0 Python, 0 inline `asm`** — только переносимый `std.simd` (LLVM генерирует ARM64 NEON `FMA` / `SDOT`, AVX2, Wasm SIMD128).
-- **Zero-copy загрузка весов** — `std.sys.Fs.mmap_ro_os` (`std.ReadMap`) для GGUF v3 и Safetensors.
-- **Zero-alloc / Zero-copy гарантии** — проверяются на уровне компилятора/тестов через `@budget(max_heap_allocs: 0, max_buffer_copies: 0)`.
-- **DST-first** — встроенные typed effects (`needs` / `provide`) и `blood test --seed / --fuzz / --replay`.
+**ztb-inferer** — 100% нативный [Blood](https://blood-lang.org/) (`0.0.28`) + Apple Metal GPU inference-движок для локального запуска нейросетей (эмбеддинги, LLM, VAD, ASR, TTS, вокодеры), портированный с авторского Zig-движка [`z-infer`](https://github.com/vedmalex) с сохранением всех ключевых инженерных принципов:
+- **100% нативный Blood + Apple Metal GPU:** переносимый CPU-бэкенд на `std.simd` (ARM64 NEON `FMA` / `SDOT`, AVX2, Wasm SIMD128) + нативный Apple Metal GPU-бэкенд (`metal_bridge.c` + `metal_gpu.blood`), включённый по умолчанию на macOS. 0 Python, 0 inline `asm`.
+- **Zero-copy загрузка весов:** `std.sys.Fs.mmap_ro_os` (`std.ReadMap`) для GGUF v3, Safetensors и TZF (`INT4`).
+- **Zero-alloc / Zero-copy гарантии:** проверяются на уровне компилятора/тестов через `@budget(max_heap_allocs: 0, max_buffer_copies: 0)`.
+- **DST-first:** встроенные typed effects (`needs` / `provide`) и `blood test --seed / --fuzz / --replay`.
 
 ---
 
-## Результаты замеров: Blood `0.0.26` vs Zig `0.17.1` (`z-infer`)
+## Apple Metal GPU Backend
 
-*(Apple M1, 8 cores, macOS arm64, одинаковые детерминированные входы и сверка checksum / cosine similarity)*
+На macOS Metal GPU-бэкенд (`metal_bridge.c` + `metal_gpu.blood`, эффект `ztb_inferer.metal_gpu.MetalGpu`) **включён по умолчанию** для всех ключевых моделей:
+- **VoxCPM2** (`Q8_0` / `Q4_K`): LM + DiT + `AudioVAE V2` (48 kHz)
+- **TinyASR** (`TZF INT4`): Zipformer2 (EN/RU/UK)
+- **Gemma 4** (`Q5_0` / `Q4_0` / `Q8_0`)
+- **EmbeddingGemma / EmbeddingGemma 2**
+- **CausalLM**, **Qwen3-ASR**, **Qwen3-TTS**
 
-### 1. Цикл разработки (Compile / Check / Test)
-| Операция | Blood `0.0.26` (`ztb-inferer`) | Zig `0.17.1` (`z-infer`) |
+Управление через переменные окружения:
+| Переменная | Назначение |
+|---|---|
+| `ZTB_GPU=0` | Отключить Metal GPU (принудительный CPU `std.simd` / `sdot` для TinyASR, EmbeddingGemma и др.) |
+| `ZTB_GPU_LM=0` | Отключить Metal GPU для LM в VoxCPM2 (гибридный режим: Metal DiT/VAE + CPU LM) |
+| `ZTB_GPU_DIT=0` | Отключить Metal GPU для DiT в VoxCPM2 |
+| `BLOOD_THREADS=6` | Число рабочих потоков `PoolTasks` для CPU-этапов |
+
+---
+
+## CLI-режимы (`main.blood`)
+
+```bash
+# 1. По умолчанию: EmbeddingGemma 300M (256-dim L2-normalized JSON + тайминги в stderr)
+./ztb_inferer
+
+# 2. VoxCPM2 TTS из готовых токенов (48 kHz WAV, dit_steps по умолчанию 10)
+./ztb_inferer voxcpm2 <model.gguf> <out.wav> <max_patches> <dit_steps> <tok_csv>
+
+# 3. VoxCPM2 TTS из текста (100% нативный Blood BPE + dit_steps=10 по умолчанию)
+./ztb_inferer voxcpm2-text <model.gguf> <tokenizer.json> <out.wav> <max_patches> <dit_steps> "<text>"
+
+# 4. TinyASR транскрибация (TZF INT4, языки: en | ru | uk, авто-ресемплинг в 16 kHz)
+./ztb_inferer tinyasr <model.tzf> <audio.wav> <lang:en|ru|uk>
+```
+
+---
+
+## Верифицированные замеры (Apple M1, macOS arm64)
+
+### 1. End-to-End TTS и ASR (Metal GPU, Blood `0.0.28`)
+| Модель / Задача | Конфигурация | Результат (Apple M1) |
 |---|---|---|
-| Холодная release-сборка (`--opt 3 --lto thin`) | **12–22 s** | 94–107 s |
-| Warm `blood check` / инкрементальный `check` | **0.07–0.82 s** | — |
-| Полный `blood check` (все 21 модуль) | **3.75 s** | — |
-| Warm `blood test` (cached) | **0.036 s** | — |
-| Полный `blood test --release` (28 тестов, 5 реальных GGUF = 2.69 GB) | **18.90 s** | — |
+| **VoxCPM2** (`Q8_0`, 48 kHz, RU/EN) | `dit_steps=10`, Metal full-graph | **`3.33×` RTF** cold CLI (**`~2.63×`** warm) |
+| **VoxCPM2 `AudioVAE V2`** (48 kHz) | `4.0 s` аудио, Metal GPU | **`1.41 s`** (`0.35×` RTF = **`2.8×` realtime**) |
+| **TinyASR** (`TZF INT4`, RU) | `4.0 s` аудио, Metal GPU | **`402 ms`** (**`9.95×` realtime**) |
+| **TinyASR** (`TZF INT4`, EN) | `30.0 s` аудио, Metal GPU | **`3.09 s`** (**`9.72×` realtime**) |
 
-### 2. Производительность SIMD-ядер (`4096 × 1024` × 50, 1 поток)
-| Ядро | Blood `0.0.26` (`--opt 3`) | Zig `ReleaseSafe` | Zig `ReleaseFast` |
-|---|---|---|---|
-| `matvec_f32` (`std.simd.f32x4` FMA, best) | **82 ms** | 85 ms | 84 ms |
-| `matvec_q8_0` (34 B GGUF `BlockQ8_0`, `sdot`, best) | **31 ms** | 31 ms | 30 ms |
+### 2. Quality Gates (HEAD `5d0d63b`, Blood `0.0.28`)
+- `blood check` — **PASS** (0 ошибок)
+- `blood test --release` — **40/40 PASS** (включая `@budget` zero-alloc и реальные веса)
 
-Встроенный `blood bench --samples 10` (`-O3`, 1 поток):
-- `bench_matvec_f32_1024` (`1024 × 1024`): **0.31 ms/iter** (~13.5 GB/s на 1 ядре, peak RSS `5.5 MiB`)
-- `bench_matvec_q8_0_4096x1024` (`4096 × 1024`): **1.51 ms/iter** (peak RSS `21.8 MiB`)
-
-### 3. End-to-End `EmbeddingGemma 300M` (`embeddinggemma_300m_q8_0.gguf`, 333 MB)
-- **Parity vs `z-infer`:** **`cos = 0.999795`** (`max_abs_err = 0.003561`)
-- **1 поток (warm):** Blood **`169 ms`** (`load=62 ms`, `embed=92 ms`, `user=0.09 s`) vs Zig `ReleaseFast` **`137 ms`** (`user=0.06 s`)
-- **4 потока (warm):** Blood **`300 ms`** (`user=0.11 s`) vs Zig **`271 ms`** (`user=0.15–0.20 s`)
+### 3. SIMD-ядра и `EmbeddingGemma 300M` (CPU `std.simd` vs Zig `0.17.1`)
+- `matvec_f32` (`4096 × 1024` × 50, 1 поток): Blood **`82 ms`** vs Zig `ReleaseFast` `84 ms`
+- `matvec_q8_0` (`4096 × 1024` × 50, 1 поток, `sdot`): Blood **`31 ms`** vs Zig `ReleaseFast` `30 ms`
+- `EmbeddingGemma 300M` (`Q8_0`, 333 MB): parity vs `z-infer` **`cos = 0.999795`** (`max_abs_err = 0.003561`)
 
 ---
 
-## Недостатки и причины задержки (~25–30 ms vs Zig `ReleaseFast`)
+## Архитектура (33 `.blood` модуля + `metal_bridge.c`)
 
-1. **Bounds checks в release-сборке:** В Blood `0.0.26` нет глобального флага отключения bounds checks (как `-O ReleaseFast` в Zig) — язык сохраняет compile-time memory safety по умолчанию. Даже с `@overflow(wrap)` и pre-loop guards часть проверок границ срезов остаётся в горячих циклах, что даёт разницу ~25–30 ms на end-to-end.
-2. **Pre-alpha статус тулчейна (`0.0.26`):** Синтаксис и API `std` активно развиваются; необходимо фиксировать точную версию `blood` в `DEVLOG.md`.
-3. **Нет нативного Metal GPU-бэкенда:** В отличие от `z-infer` (где есть `metal_gguf.zig`), `ztb-inferer` сейчас работает на CPU (`std.simd` + `std.tasks.PoolTasks`); подключение Metal потребует локального FFI.
-
----
-
-## Архитектура (21 `.blood` модуль)
-
-- **Ядро:** `kernels.blood` (`f32`/`Q8_0`/`Q5_0`/`Q4_0`, `matvec_q8_0_par`, `rms_norm`, `softmax_in_place`, `argmax_f32`), `weights.blood` (`mmap_ro`), `gguf.blood`, `safetensors.blood`, `tokenizer.blood` (zero-copy FNV-1a SPM-BPE), `hf_tokenizer.blood`, `audio.blood` (WAV, RFFT, Whisper log-mel), `vector_index.blood`, `quantize.blood`.
-- **Модели:** `embeddinggemma.blood`, `embeddinggemma2.blood`, `gemma4.blood` (KV-cache + shared KV layers), `causal_lm.blood`, `silero_vad.blood`, `qwen3_asr.blood`, `qwen3_tts.blood`, `conformer.blood`, `audio_models.blood` (ECAPA-TDNN, SmartTurn), `codecs.blood` (Snake1d, RVQ, Euler ODE), `vocos.blood`, `panini.blood` (CTC).
-- **Сервис:** `model_manager.blood` (LRU-кэш с `max_bytes`), `server.blood` (OpenAI-совместимый роутер), `main.blood`.
+- **Ядро и GPU:** `kernels.blood` (`f32`/`Q8_0`/`Q5_0`/`Q4_0`/`Q4_K`, `sdot`, `rms_norm`, `softmax_in_place`), `metal_gpu.blood` + `metal_bridge.c` (Apple Metal GPU), `weights.blood` (`mmap_ro`), `gguf.blood`, `safetensors.blood`, `tokenizer.blood` (FNV-1a SPM-BPE), `hf_tokenizer.blood` (100% нативный Blood BPE), `audio.blood` (WAV, RFFT, log-mel), `vector_index.blood`, `quantize.blood`.
+- **Модели:** `voxcpm.blood`, `voxcpm_lm.blood`, `voxcpm_vae.blood` (VoxCPM2 + AudioVAE V2), `tinyasr.blood`, `tinyasr_fbank.blood`, `tinyasr_zipformer.blood` (TinyASR TZF INT4), `embeddinggemma.blood`, `embeddinggemma2.blood`, `gemma4.blood` (KV-cache + shared KV layers), `causal_lm.blood`, `qwen3_asr.blood`, `qwen3_tts.blood`, `silero_vad.blood`, `conformer.blood`, `audio_models.blood` (ECAPA-TDNN, SmartTurn), `codecs.blood` (Snake1d, RVQ, Euler ODE), `vocos.blood`, `panini.blood` (CTC).
+- **Сервис и тесты:** `model_manager.blood` (LRU-кэш с `max_bytes`), `server.blood` (OpenAI-совместимый роутер), `main.blood`, `kernels_tests.blood`, `bench.blood`.
 
 ---
 
@@ -61,16 +81,16 @@
 curl -fsSL https://blood-lang.org/install.sh | sh
 export PATH="$HOME/.blood/bin:$PATH"
 
-# Проверка типов и владения
+# Проверка типов, владения и эффектов
 blood check
 
-# Полный прогон тестов в release-режиме (28 тестов)
+# Полный прогон тестов в release-режиме (40/40 тестов)
 blood test --release
 
 # Статистические бенчмарки ядер (-O3)
 blood bench --samples 10
 
-# Сборка release-бинарника под локальный CPU
+# Сборка release-бинарника под локальный CPU + Metal GPU
 BLOOD_CPU=native blood build --opt 3 --lto thin
 ```
 

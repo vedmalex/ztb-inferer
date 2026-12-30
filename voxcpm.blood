@@ -517,11 +517,12 @@ pub fn synthesize_latents_hybrid(
     let _ = tok_emb.len()
 
     // Precompute sway_sampling_coef=1.0 time schedule t_span[0..dit_steps+1]
-    let n_span: u64 = dit_steps + 1u64
+    let eff_steps: u64 = if dit_steps == 0u64 { 1u64 } else { dit_steps }
+    let n_span: u64 = eff_steps + 1u64
     let t_span = ztb_inferer.voxcpm_lm.zeros_f32(n_span)
     let si: u64 = 0u64
     while si < n_span {
-        let lin: f64 = 1.0f64 - si.to_f64() / dit_steps.to_f64()
+        let lin: f64 = 1.0f64 - si.to_f64() / eff_steps.to_f64()
         let swayed: f64 = lin + 1.0f64 * ((1.5707963267948966f64 * lin).cos() - 1.0f64 + lin)
         t_span[si] = swayed.to_f32()
         si = si + 1u64
