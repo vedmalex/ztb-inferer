@@ -384,6 +384,158 @@ pub fn matvec_q4_k_f32(w_blocks: [u8], x: [f32], mut out: [f32], rows: u64, cols
 }
 
 @overflow(wrap)
+pub fn quantize_q8_k_block(x: [f32], mut q_out: [i8], mut bsums: [i32]) -> f32 {
+    let amax: f32 = 0.0f32
+    let i: u64 = 0u64
+    while i < 256u64 {
+        let v: f32 = x[i].abs()
+        if v > amax { amax = v }
+        i = i + 1u64
+    }
+    if amax == 0.0f32 {
+        i = 0u64
+        while i < 256u64 { q_out[i] = 0i8; i = i + 1u64 }
+        i = 0u64
+        while i < 16u64 { bsums[i] = 0i32; i = i + 1u64 }
+        return 0.0f32
+    }
+    let iscale: f32 = 127.0f32 / amax
+    let d: f32 = amax / 127.0f32
+    let sb: u64 = 0u64
+    while sb < 16u64 {
+        let s: i32 = 0i32
+        let j: u64 = 0u64
+        while j < 16u64 {
+            let idx: u64 = sb * 16u64 + j
+            let sc: f32 = x[idx] * iscale
+            let rd: f32 = if sc >= 0.0f32 { sc + 0.5f32 } else { sc - 0.5f32 }
+            let cl: f32 = std.f32.min(127.0f32, std.f32.max(-127.0f32, rd))
+            let qi: i8 = cl.to_i8()
+            q_out[idx] = qi
+            s = s + qi.to_i32()
+            j = j + 1u64
+        }
+        bsums[sb] = s
+        sb = sb + 1u64
+    }
+    d
+}
+
+// Hardware ARM64 NEON SDOT Q4_K x Q8_K dot product (llama.cpp exact math)
+@overflow(wrap)
+pub fn dot_q4_k_q8_k(w_blocks: [u8], x_d: [f32], x_q: [i8], x_bsums: [i32], n_blocks: u64) -> f32 {
+    if w_blocks.len() < n_blocks * Q4_K_BLOCK_BYTES || x_d.len() < n_blocks { return 0.0f32 }
+    let sum: f32 = 0.0f32
+    let zero_acc: simd<i32, 8> = std.simd.i32x8.splat(0i32)
+    let b: u64 = 0u64
+    while b < n_blocks {
+        let boff: u64 = b * Q4_K_BLOCK_BYTES
+        let xd: f32 = x_d[b]
+        if xd != 0.0f32 {
+            let d: f32 = read_f16_le(w_blocks, boff) * xd
+            let dmin: f32 = read_f16_le(w_blocks, boff + 2u64) * xd
+            let sc_off: u64 = boff + 4u64
+            let qs_off: u64 = boff + 16u64
+            let qbase: u64 = b * 256u64
+            let bsbase: u64 = b * 16u64
+
+            let sumi_d: i32 = 0i32
+            let sumi_m: i32 = 0i32
+            let chunk: u64 = 0u64
+            while chunk < 4u64 {
+                let is0: u64 = chunk * 2u64
+                let (sc0, m0) = get_scale_min_k4(is0, w_blocks, sc_off)
+                let (sc1, m1) = get_scale_min_k4(is0 + 1u64, w_blocks, sc_off)
+                let qb: u64 = qs_off + chunk * 32u64
+                let xlo: u64 = qbase + chunk * 64u64
+                let xhi: u64 = xlo + 32u64
+
+                let qlo: [i8; 32] = [0i8; 32]
+                let qhi: [i8; 32] = [0i8; 32]
+                let l: u64 = 0u64
+                while l < 32u64 {
+                    let byte: u8 = w_blocks[qb + l]
+                    qlo[l] = (byte & 0x0Fu8).to_i8()
+                    qhi[l] = (byte >> 4u8).to_i8()
+                    l = l + 1u64
+                }
+                let vlo = std.simd.i8x32.from_array(qlo)
+                let vhi = std.simd.i8x32.from_array(qhi)
+                let vxlo = std.simd.i8x32.load_slice(x_q, xlo)
+                let vxhi = std.simd.i8x32.load_slice(x_q, xhi)
+
+                let dlo: i32 = std.simd.i32x8.reduce_add(std.simd.i8x32.sdot(zero_acc, vlo, vxlo))
+                let dhi: i32 = std.simd.i32x8.reduce_add(std.simd.i8x32.sdot(zero_acc, vhi, vxhi))
+                sumi_d = sumi_d + sc0.to_i32() * dlo + sc1.to_i32() * dhi
+
+                let bs_idx: u64 = bsbase + chunk * 4u64
+                let bsum_lo: i32 = x_bsums[bs_idx] + x_bsums[bs_idx + 1u64]
+                let bsum_hi: i32 = x_bsums[bs_idx + 2u64] + x_bsums[bs_idx + 3u64]
+                sumi_m = sumi_m + m0.to_i32() * bsum_lo + m1.to_i32() * bsum_hi
+                chunk = chunk + 1u64
+            }
+            sum = sum + d * sumi_d.to_f32() - dmin * sumi_m.to_f32()
+        }
+        b = b + 1u64
+    }
+    sum
+}
+
+@overflow(wrap)
+pub fn matvec_q4_k_q8_k_par(
+    w_blocks: [u8],
+    x: [f32],
+    mut out: [f32],
+    rows: u64,
+    cols: u64,
+) needs { std.tasks.Tasks } {
+    if rows == 0u64 || cols == 0u64 { return }
+    let blocks_per_row: u64 = cols / Q4_K_BLOCK_ELEMS
+    let row_bytes: u64 = blocks_per_row * Q4_K_BLOCK_BYTES
+    if out.len() < rows || x.len() < cols || w_blocks.len() < rows * row_bytes { return }
+
+    let x_d: Vec<f32> = Vec.with_capacity<f32>(blocks_per_row)
+    let x_q: Vec<i8> = Vec.with_capacity<i8>(cols)
+    let x_bsums: Vec<i32> = Vec.with_capacity<i32>(blocks_per_row * 16u64)
+    let i: u64 = 0u64
+    while i < blocks_per_row { x_d.push(0.0f32); i = i + 1u64 }
+    i = 0u64
+    while i < cols { x_q.push(0i8); i = i + 1u64 }
+    i = 0u64
+    while i < blocks_per_row * 16u64 { x_bsums.push(0i32); i = i + 1u64 }
+
+    let b: u64 = 0u64
+    while b < blocks_per_row {
+        x_d[b] = quantize_q8_k_block(
+            x[b * 256u64..(b + 1u64) * 256u64],
+            mut x_q.slice_mut(b * 256u64, (b + 1u64) * 256u64),
+            mut x_bsums.slice_mut(b * 16u64, (b + 1u64) * 16u64),
+        )
+        b = b + 1u64
+    }
+
+    if rows < 128u64 {
+        let r: u64 = 0u64
+        while r < rows {
+            let off: u64 = r * row_bytes
+            out[r] = dot_q4_k_q8_k(w_blocks[off..off + row_bytes], x_d.view_of(), x_q.view_of(), x_bsums.view_of(), blocks_per_row)
+            r = r + 1u64
+        }
+        return
+    }
+    let chunk: u64 = if rows >= 1024u64 { 256u64 } else { 128u64 }
+    std.tasks.par_for_chunks_mut(mut out[0u64..rows], chunk, { chunk_idx, mut out_chunk =>
+        let base_row: u64 = chunk_idx * chunk
+        let r: u64 = 0u64
+        while r < out_chunk.len() {
+            let off: u64 = (base_row + r) * row_bytes
+            out_chunk[r] = dot_q4_k_q8_k(w_blocks[off..off + row_bytes], x_d.view_of(), x_q.view_of(), x_bsums.view_of(), blocks_per_row)
+            r = r + 1u64
+        }
+    })
+}
+
+@overflow(wrap)
 pub fn matvec_q4_k_f32_par(w_blocks: [u8], x: [f32], mut out: [f32], rows: u64, cols: u64) needs { std.tasks.Tasks } {
     if rows < 256u64 {
         matvec_q4_k_f32(w_blocks, x, mut out, rows, cols)

@@ -86,7 +86,7 @@ pub fn load_f32_vec(data: [u8], idx: ztb_inferer.gguf.GgufIndex, name: str) -> V
 pub fn linear_par(data: [u8], w: QTensor, bias: [f32], x: [f32], mut out: [f32]) needs { std.tasks.Tasks } {
     let ws = data[w.off..w.off + w.len]
     if w.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_K {
-        ztb_inferer.kernels.matvec_q4_k_f32_par(ws, x, mut out, w.rows, w.cols)
+        ztb_inferer.kernels.matvec_q4_k_q8_k_par(ws, x, mut out, w.rows, w.cols)
     } else if w.dtype == ztb_inferer.gguf.GGUF_TYPE_F16 {
         ztb_inferer.kernels.matvec_f16_f32(ws, x, mut out, w.rows, w.cols)
     } else if w.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_0 {

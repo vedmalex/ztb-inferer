@@ -2,6 +2,15 @@
 
 Журнал волн разработки, baseline-замеров, коммитов и вердиктов DA/LV (Rule 4).
 
+## 2026-12-30 — Native Blood VoxCPM2 End-to-End 48 kHz WAV + Q4_K SDOT (3× Speedup)
+
+- **Оптимизация `Q4_K` (`kernels.blood`):** добавлены `quantize_q8_k_block`, `dot_q4_k_q8_k` на аппаратном ARM64 NEON `std.simd.i8x32.sdot` и многопоточный `matvec_q4_k_q8_k_par`. Тест 60-слойного `VoxCPM2` ускорился почти в **3×** (`18.66 s → 6.54 s`).
+- **AudioVAE V2 48 kHz (`voxcpm_vae.blood`):** полная загрузка всех 190 тензоров `vae.dec.*` и декодирование латентов `[T, 64] → 48 kHz PCM` (6 этапов upsampling `[8,6,5,2,2,2]`, `sr_cond`, `Snake1d`, SIMD `CausalConv1d`).
+- **CLI `ztb_inferer voxcpm2` (`main.blood`, release-бинарник 619 KB, сборка 4.99 s):**
+  - Первый реальный 48 kHz WAV (`~/Downloads/blood_voxcpm2_en.wav`, 180 KB, 1.92 s аудио) сгенерирован чистым Blood-движком из `models/voxcpm2/voxcpm2-q4_k.gguf` (1.6 GB): `load_ms = 637 ms`, `latents_ms = 30.86 s`, `vae_ms = 11.94 s`.
+
+---
+
 ## 2026-12-30 — Full Native Blood Engines: VoxCPM2 (60-Layer Q4_K) + TinyASR (Kaldi Fbank + Zipformer2/RNN-T)
 
 - **Ядра (`kernels.blood`):** добавлены `Q4_K` (`dot_q4_k_f32` на `std.simd.f32x4.fma`, `matvec_q4_k_f32`, многопоточный `matvec_q4_k_f32_par`, `dequant_row_q4_k`), `F16` (`matvec_f16_f32`) и `Q4_0` (`matvec_q4_0_f32`); пройдены `@budget(max_heap_allocs: 0, max_buffer_copies: 0)`.

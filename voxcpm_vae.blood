@@ -3,6 +3,41 @@ namespace ztb_inferer.voxcpm_vae
 // AudioVAE V2 Causal Decoder (48 kHz):
 // Weight-normalized CausalConv1d, CausalConvTranspose1d, Snake1d, ResidualUnit, DecoderBlock
 
+pub struct ResUnitWeights {
+    pub alpha0: Vec<f32>
+    pub dw_w: Vec<f32>
+    pub dw_b: Vec<f32>
+    pub alpha1: Vec<f32>
+    pub pw_w: Vec<f32>
+    pub pw_b: Vec<f32>
+    pub dilation: u64
+}
+
+pub struct DecStageWeights {
+    pub in_c: u64
+    pub out_c: u64
+    pub rate: u64
+    pub sr_scale: Vec<f32>
+    pub sr_bias: Vec<f32>
+    pub alpha_in: Vec<f32>
+    pub up_w: Vec<f32>
+    pub up_b: Vec<f32>
+    pub res0: ResUnitWeights
+    pub res1: ResUnitWeights
+    pub res2: ResUnitWeights
+}
+
+pub struct AudioVaeV2Decoder {
+    pub l0_w: Vec<f32>
+    pub l0_b: Vec<f32>
+    pub l1_w: Vec<f32>
+    pub l1_b: Vec<f32>
+    pub stages: Vec<DecStageWeights>
+    pub l8_alpha: Vec<f32>
+    pub l9_w: Vec<f32>
+    pub l9_b: Vec<f32>
+}
+
 @overflow(wrap)
 pub fn compute_weight_norm_conv(
     g: [f32],
@@ -39,7 +74,108 @@ pub fn compute_weight_norm_conv(
     w
 }
 
-// Causal Conv1d with dilation and optional depthwise grouping (groups == 1 or groups == in_c == out_c)
+fn load_wn(
+    data: [u8],
+    idx: ztb_inferer.gguf.GgufIndex,
+    prefix: str,
+    out_c: u64,
+    in_c_per_group: u64,
+    k_size: u64,
+) -> (Vec<f32>, Vec<f32>) fails { ztb_inferer.gguf.GgufError } {
+    let g = ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "${prefix}.weight_g")?
+    let v = ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "${prefix}.weight_v")?
+    let b = ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "${prefix}.bias")?
+    let w = compute_weight_norm_conv(g.view_of(), v.view_of(), out_c, in_c_per_group, k_size)
+    (w, b)
+}
+
+fn load_res_unit(
+    data: [u8],
+    idx: ztb_inferer.gguf.GgufIndex,
+    prefix: str,
+    ch: u64,
+    dilation: u64,
+) -> ResUnitWeights fails { ztb_inferer.gguf.GgufError } {
+    let a0 = ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "${prefix}.0.alpha")?
+    let (dw_w, dw_b) = load_wn(data, idx, "${prefix}.1", ch, 1u64, 7u64)?
+    let a1 = ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "${prefix}.2.alpha")?
+    let (pw_w, pw_b) = load_wn(data, idx, "${prefix}.3", ch, ch, 1u64)?
+    ResUnitWeights {
+        alpha0: a0,
+        dw_w: dw_w,
+        dw_b: dw_b,
+        alpha1: a1,
+        pw_w: pw_w,
+        pw_b: pw_b,
+        dilation: dilation,
+    }
+}
+
+pub fn load_vae_decoder(data: [u8], idx: ztb_inferer.gguf.GgufIndex) -> AudioVaeV2Decoder fails { ztb_inferer.gguf.GgufError } {
+    let (l0_w, l0_b) = load_wn(data, idx, "vae.dec.layer.0", 64u64, 1u64, 7u64)?
+    let (l1_w, l1_b) = load_wn(data, idx, "vae.dec.layer.1", 2048u64, 64u64, 1u64)?
+
+    let rates: [u64; 6] = [8u64, 6u64, 5u64, 2u64, 2u64, 2u64]
+    let in_cs: [u64; 6] = [2048u64, 1024u64, 512u64, 256u64, 128u64, 64u64]
+    let out_cs: [u64; 6] = [1024u64, 512u64, 256u64, 128u64, 64u64, 32u64]
+
+    let stages: Vec<DecStageWeights> = Vec.with_capacity<DecStageWeights>(6u64)
+    let s: u64 = 0u64
+    while s < 6u64 {
+        let lid: u64 = s + 2u64
+        let ic: u64 = in_cs[s]
+        let oc: u64 = out_cs[s]
+        let r: u64 = rates[s]
+        // sr_cond.{lid}.{scale,bias}_embed has shape [ic, 4]; for 48 kHz pick index 3
+        let sc_all = ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "vae.dec.sr_cond.$lid.scale_embed")?
+        let bi_all = ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "vae.dec.sr_cond.$lid.bias_embed")?
+        let sr_scale: Vec<f32> = Vec.with_capacity<f32>(ic)
+        let sr_bias: Vec<f32> = Vec.with_capacity<f32>(ic)
+        let ci: u64 = 0u64
+        while ci < ic {
+            sr_scale.push(sc_all[3u64 * ic + ci])
+            sr_bias.push(bi_all[3u64 * ic + ci])
+            ci = ci + 1u64
+        }
+        let lp = "vae.dec.layer.$lid.block"
+        let alpha_in = ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "${lp}.0.alpha")?
+        // ConvTranspose1d weight_g has dim0 = in_c, weight_v has [2*r, oc, ic]
+        let (up_w, up_b) = load_wn(data, idx, "${lp}.1", ic, oc, 2u64 * r)?
+        let res0 = load_res_unit(data, idx, "${lp}.2", oc, 1u64)?
+        let res1 = load_res_unit(data, idx, "${lp}.3", oc, 3u64)?
+        let res2 = load_res_unit(data, idx, "${lp}.4", oc, 9u64)?
+        stages.push(DecStageWeights {
+            in_c: ic,
+            out_c: oc,
+            rate: r,
+            sr_scale: sr_scale,
+            sr_bias: sr_bias,
+            alpha_in: alpha_in,
+            up_w: up_w,
+            up_b: up_b,
+            res0: res0,
+            res1: res1,
+            res2: res2,
+        })
+        s = s + 1u64
+    }
+
+    let l8_alpha = ztb_inferer.voxcpm_lm.load_f32_vec(data, idx, "vae.dec.layer.8.alpha")?
+    let (l9_w, l9_b) = load_wn(data, idx, "vae.dec.layer.9", 1u64, 32u64, 7u64)?
+
+    AudioVaeV2Decoder {
+        l0_w: l0_w,
+        l0_b: l0_b,
+        l1_w: l1_w,
+        l1_b: l1_b,
+        stages: stages,
+        l8_alpha: l8_alpha,
+        l9_w: l9_w,
+        l9_b: l9_b,
+    }
+}
+
+// Causal Conv1d with dilation and optional depthwise grouping (SIMD dot for k=1)
 @overflow(wrap)
 pub fn causal_conv1d(
     x: [f32],
@@ -53,6 +189,38 @@ pub fn causal_conv1d(
     depthwise: bool,
     mut out: [f32],
 ) {
+    if !depthwise && k_size == 1u64 {
+        let oc: u64 = 0u64
+        while oc < out_c {
+            let bv: f32 = if oc < b.len() { b[oc] } else { 0.0f32 }
+            let t: u64 = 0u64
+            while t < seq_len {
+                out[oc * seq_len + t] = bv
+                t = t + 1u64
+            }
+            let ic: u64 = 0u64
+            while ic < in_c {
+                let wv: f32 = w[oc * in_c + ic]
+                let x_base: u64 = ic * seq_len
+                let o_base: u64 = oc * seq_len
+                let vw: simd<f32, 4> = std.simd.f32x4.splat(wv)
+                t = 0u64
+                while t + 4u64 <= seq_len {
+                    let vx = std.simd.f32x4.load_slice(x, x_base + t)
+                    let vo = std.simd.f32x4.load_slice(out, o_base + t)
+                    std.simd.f32x4.store_slice(std.simd.f32x4.fma(vx, vw, vo), mut out, o_base + t)
+                    t = t + 4u64
+                }
+                while t < seq_len {
+                    out[o_base + t] = out[o_base + t] + x[x_base + t] * wv
+                    t = t + 1u64
+                }
+                ic = ic + 1u64
+            }
+            oc = oc + 1u64
+        }
+        return
+    }
     let pad_left: u64 = (k_size - 1u64) * dilation
     let oc: u64 = 0u64
     while oc < out_c {
@@ -91,7 +259,7 @@ pub fn causal_conv1d(
     }
 }
 
-// Causal ConvTranspose1d (upsample by stride, kernel_size = 2 * stride, trim trailing right_pad)
+// Causal ConvTranspose1d (upsample by stride, kernel_size = 2 * stride)
 @overflow(wrap)
 pub fn causal_conv_transpose1d(
     x: [f32],
@@ -139,6 +307,79 @@ pub fn causal_conv_transpose1d(
         }
         ic = ic + 1u64
     }
+}
+
+fn run_res_unit(mut x: [f32], ch: u64, seq_len: u64, ru: ResUnitWeights) {
+    let tmp1 = ztb_inferer.voxcpm_lm.zeros_f32(ch * seq_len)
+    let tmp2 = ztb_inferer.voxcpm_lm.zeros_f32(ch * seq_len)
+    let i: u64 = 0u64
+    while i < ch * seq_len { tmp1[i] = x[i]; i = i + 1u64 }
+    ztb_inferer.codecs.snake1d_in_place(mut tmp1, ru.alpha0.view_of(), ch, seq_len)
+    causal_conv1d(tmp1.view_of(), ch, seq_len, ru.dw_w.view_of(), ru.dw_b.view_of(), ch, 7u64, ru.dilation, true, mut tmp2)
+    ztb_inferer.codecs.snake1d_in_place(mut tmp2, ru.alpha1.view_of(), ch, seq_len)
+    causal_conv1d(tmp2.view_of(), ch, seq_len, ru.pw_w.view_of(), ru.pw_b.view_of(), ch, 1u64, 1u64, false, mut tmp1)
+    i = 0u64
+    while i < ch * seq_len { x[i] = x[i] + tmp1[i]; i = i + 1u64 }
+}
+
+// Decode continuous latents [t_frames, 64] -> 48 kHz mono PCM [t_frames * 1920]
+pub fn decode_latents_48k(dec: AudioVaeV2Decoder, latents_tc: [f32], t_frames: u64) -> Vec<f32> {
+    if t_frames == 0u64 { return ztb_inferer.voxcpm_lm.zeros_f32(0u64) }
+    // Transpose [T, 64] -> [64, T]
+    let x0 = ztb_inferer.voxcpm_lm.zeros_f32(64u64 * t_frames)
+    let t: u64 = 0u64
+    while t < t_frames {
+        let c: u64 = 0u64
+        while c < 64u64 {
+            x0[c * t_frames + t] = latents_tc[t * 64u64 + c]
+            c = c + 1u64
+        }
+        t = t + 1u64
+    }
+
+    let h0 = ztb_inferer.voxcpm_lm.zeros_f32(64u64 * t_frames)
+    causal_conv1d(x0.view_of(), 64u64, t_frames, dec.l0_w.view_of(), dec.l0_b.view_of(), 64u64, 7u64, 1u64, true, mut h0)
+
+    let cur = ztb_inferer.voxcpm_lm.zeros_f32(2048u64 * t_frames)
+    causal_conv1d(h0.view_of(), 64u64, t_frames, dec.l1_w.view_of(), dec.l1_b.view_of(), 2048u64, 1u64, 1u64, false, mut cur)
+    let cur_len: u64 = t_frames
+
+    let s: u64 = 0u64
+    while s < 6u64 {
+        let st = dec.stages[s]
+        // SampleRateConditionLayer: x = x * scale + bias
+        let c: u64 = 0u64
+        while c < st.in_c {
+            let sc: f32 = st.sr_scale[c]
+            let bi: f32 = st.sr_bias[c]
+            let ti: u64 = 0u64
+            while ti < cur_len {
+                cur[c * cur_len + ti] = cur[c * cur_len + ti] * sc + bi
+                ti = ti + 1u64
+            }
+            c = c + 1u64
+        }
+        ztb_inferer.codecs.snake1d_in_place(mut cur, st.alpha_in.view_of(), st.in_c, cur_len)
+        let next_len: u64 = cur_len * st.rate
+        let nxt = ztb_inferer.voxcpm_lm.zeros_f32(st.out_c * next_len)
+        causal_conv_transpose1d(cur.view_of(), st.in_c, cur_len, st.up_w.view_of(), st.up_b.view_of(), st.out_c, 2u64 * st.rate, st.rate, mut nxt)
+        run_res_unit(mut nxt, st.out_c, next_len, st.res0)
+        run_res_unit(mut nxt, st.out_c, next_len, st.res1)
+        run_res_unit(mut nxt, st.out_c, next_len, st.res2)
+        cur = nxt
+        cur_len = next_len
+        s = s + 1u64
+    }
+
+    ztb_inferer.codecs.snake1d_in_place(mut cur, dec.l8_alpha.view_of(), 32u64, cur_len)
+    let pcm = ztb_inferer.voxcpm_lm.zeros_f32(cur_len)
+    causal_conv1d(cur.view_of(), 32u64, cur_len, dec.l9_w.view_of(), dec.l9_b.view_of(), 1u64, 7u64, 1u64, false, mut pcm)
+    let i: u64 = 0u64
+    while i < cur_len {
+        pcm[i] = pcm[i].tanh()
+        i = i + 1u64
+    }
+    pcm
 }
 
 test "voxcpm_vae weight_norm and causal_conv1d + conv_transpose1d" {
