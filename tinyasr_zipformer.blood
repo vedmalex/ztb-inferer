@@ -509,7 +509,7 @@ pub fn load_zipformer2(data: [u8], move mdl: ztb_inferer.tinyasr.TzfModel) -> Zi
     }
 }
 
-// Batched linear projection: x [t, cols] -> out [t, rows] using direct INT4/INT8/F32 + PoolTasks
+// Batched linear projection: x [t, cols] -> out [t, rows] using Metal GPU INT4 or direct CPU INT4/INT8/F32 + PoolTasks
 @overflow(wrap)
 fn apply_linear_batch(
     data: [u8],
@@ -517,12 +517,33 @@ fn apply_linear_batch(
     lin: TzfLinear,
     x: [f32],
     t_rows: u64,
-) -> Vec<f32> needs { std.tasks.Tasks } {
+    gpu_ctx: u64,
+) -> Vec<f32> needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
     let rows: u64 = lin.rows
     let cols: u64 = lin.cols
     let out = zeros(t_rows * rows)
     let ten = mdl.tensors[lin.w_idx]
     let has_b: bool = lin.bias.len() >= rows
+
+    if gpu_ctx != 0u64 && ten.is_int && ten.bits == 4u8 && (t_rows >= 4u64 || t_rows * rows * cols >= 262144u64) {
+        let sf16: u32 = if ten.scale_is_f16 { 1u32 } else { 0u32 }
+        if ztb_inferer.metal_gpu.MetalGpu.tzf_int4_matmul(
+            gpu_ctx,
+            ten.raw_off,
+            ten.scale_off,
+            sf16,
+            ten.group.to_u32(),
+            ten.row_padded.to_u32(),
+            x,
+            lin.bias.view_of(),
+            mut out,
+            t_rows.to_u32(),
+            rows.to_u32(),
+            cols.to_u32(),
+        ) == 1u32 {
+            return out
+        }
+    }
 
     let use_sdot: bool = ten.is_int && ten.bits == 4u8 && ten.group >= 32u64 && (ten.group % 32u64) == 0u64 && (cols % 32u64) == 0u64 && (ten.row_padded % 2u64) == 0u64
 
@@ -734,7 +755,7 @@ fn conv3_run(
 }
 
 @overflow(wrap)
-fn run_embed(data: [u8], mdl: ztb_inferer.tinyasr.TzfModel, emb: TzfEmbed, feats: [f32], t: u64) -> (Vec<f32>, u64) needs { std.tasks.Tasks } {
+fn run_embed(data: [u8], mdl: ztb_inferer.tinyasr.TzfModel, emb: TzfEmbed, feats: [f32], t: u64, gpu_ctx: u64) -> (Vec<f32>, u64) needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
     let (x0, t0, f0) = conv3_run(feats, t, 80u64, 1u64, emb.c0_w.view_of(), emb.c0_b.view_of(), 8u64, 1u64, 1u64, 1u64, 0u64)
     let (x1, t1, f1) = conv3_run(x0.view_of(), t0, f0, 8u64, emb.c1_w.view_of(), emb.c1_b.view_of(), 32u64, 2u64, 2u64, 0u64, 0u64)
     let (rows, tc, _) = conv3_run(x1.view_of(), t1, f1, 32u64, emb.c2_w.view_of(), emb.c2_b.view_of(), 128u64, 1u64, 2u64, 0u64, 3u64)
@@ -776,10 +797,10 @@ fn run_embed(data: [u8], mdl: ztb_inferer.tinyasr.TzfModel, emb: TzfEmbed, feats
         }
         i = i + 1u64
     }
-    let h = apply_linear_batch(data, mdl, emb.pw1, y.view_of(), tc * fw)
+    let h = apply_linear_batch(data, mdl, emb.pw1, y.view_of(), tc * fw, gpu_ctx)
     let k: u64 = 0u64
     while k < h.len() { h[k] = ztb_inferer.tinyasr.swoosh_l(h[k]); k = k + 1u64 }
-    let z = apply_linear_batch(data, mdl, emb.pw2, h.view_of(), tc * fw)
+    let z = apply_linear_batch(data, mdl, emb.pw2, h.view_of(), tc * fw, gpu_ctx)
     let r_start: u64 = 3u64 * row_sz
     k = 0u64
     while k < z.len() { z[k] = z[k] + rows[r_start + k]; k = k + 1u64 }
@@ -814,15 +835,16 @@ fn run_attn_weights(
     x: [f32],
     t: u64,
     pe: [f32],
-) -> Vec<f32> needs { std.tasks.Tasks } {
+    gpu_ctx: u64,
+) -> Vec<f32> needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
     let h: u64 = aw.heads
     let qd: u64 = aw.qd
     let pd: u64 = aw.pd
-    let y = apply_linear_batch(data, mdl, aw.in_proj, x, t)
+    let y = apply_linear_batch(data, mdl, aw.in_proj, x, t, gpu_ctx)
     let w_col: u64 = aw.in_proj.rows
     let qdim: u64 = h * qd
     let np: u64 = 2u64 * t - 1u64
-    let p = apply_linear_batch(data, mdl, aw.pos, pe, np)
+    let p = apply_linear_batch(data, mdl, aw.pos, pe, np, gpu_ctx)
 
     let out = zeros(h * t * t)
     std.tasks.par_for_chunks_mut(mut out[0u64..h * t * t], t * t, { hh, mut h_out =>
@@ -887,29 +909,29 @@ fn weighted_sum(wts: [f32], heads: u64, t: u64, v: [f32], d: u64) -> Vec<f32> {
 }
 
 @overflow(wrap)
-fn add_ff(data: [u8], mdl: ztb_inferer.tinyasr.TzfModel, ff: TzfFeedForward, mut x: [f32], t: u64) needs { std.tasks.Tasks } {
-    let h = apply_linear_batch(data, mdl, ff.inp, x, t)
+fn add_ff(data: [u8], mdl: ztb_inferer.tinyasr.TzfModel, ff: TzfFeedForward, mut x: [f32], t: u64, gpu_ctx: u64) needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
+    let h = apply_linear_batch(data, mdl, ff.inp, x, t, gpu_ctx)
     let i: u64 = 0u64
     while i < h.len() { h[i] = ztb_inferer.tinyasr.swoosh_l(h[i]); i = i + 1u64 }
-    let o = apply_linear_batch(data, mdl, ff.out, h.view_of(), t)
+    let o = apply_linear_batch(data, mdl, ff.out, h.view_of(), t, gpu_ctx)
     i = 0u64
     while i < x.len() { x[i] = x[i] + o[i]; i = i + 1u64 }
 }
 
 @overflow(wrap)
-fn add_self_attn(data: [u8], mdl: ztb_inferer.tinyasr.TzfModel, sa: TzfSelfAttn, mut x: [f32], t: u64, wts: [f32]) needs { std.tasks.Tasks } {
-    let v = apply_linear_batch(data, mdl, sa.inp, x, t)
+fn add_self_attn(data: [u8], mdl: ztb_inferer.tinyasr.TzfModel, sa: TzfSelfAttn, mut x: [f32], t: u64, wts: [f32], gpu_ctx: u64) needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
+    let v = apply_linear_batch(data, mdl, sa.inp, x, t, gpu_ctx)
     let d: u64 = sa.inp.rows / sa.heads
     let o = weighted_sum(wts, sa.heads, t, v.view_of(), d)
-    let y = apply_linear_batch(data, mdl, sa.out, o.view_of(), t)
+    let y = apply_linear_batch(data, mdl, sa.out, o.view_of(), t, gpu_ctx)
     let i: u64 = 0u64
     while i < x.len() { x[i] = x[i] + y[i]; i = i + 1u64 }
 }
 
 @overflow(wrap)
-fn add_nonlin_attn(data: [u8], mdl: ztb_inferer.tinyasr.TzfModel, na: TzfNonlinAttn, mut x: [f32], t: u64, wts: [f32]) needs { std.tasks.Tasks } {
+fn add_nonlin_attn(data: [u8], mdl: ztb_inferer.tinyasr.TzfModel, na: TzfNonlinAttn, mut x: [f32], t: u64, wts: [f32], gpu_ctx: u64) needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
     let hid: u64 = na.hid
-    let z = apply_linear_batch(data, mdl, na.inp, x, t)
+    let z = apply_linear_batch(data, mdl, na.inp, x, t, gpu_ctx)
     let xs = zeros(t * hid)
     let i: u64 = 0u64
     while i < t {
@@ -932,18 +954,18 @@ fn add_nonlin_attn(data: [u8], mdl: ztb_inferer.tinyasr.TzfModel, na: TzfNonlinA
         }
         i = i + 1u64
     }
-    let y = apply_linear_batch(data, mdl, na.out, o.view_of(), t)
+    let y = apply_linear_batch(data, mdl, na.out, o.view_of(), t, gpu_ctx)
     i = 0u64
     while i < x.len() { x[i] = x[i] + y[i]; i = i + 1u64 }
 }
 
 @overflow(wrap)
-fn add_conv(data: [u8], mdl: ztb_inferer.tinyasr.TzfModel, cv: TzfConv, mut x: [f32], t: u64) needs { std.tasks.Tasks } {
+fn add_conv(data: [u8], mdl: ztb_inferer.tinyasr.TzfModel, cv: TzfConv, mut x: [f32], t: u64, gpu_ctx: u64) needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
     let d: u64 = cv.dim
     let k: u64 = cv.kernel
     let lp: u64 = k / 2u64
     let half: u64 = lp + 1u64
-    let z = apply_linear_batch(data, mdl, cv.inp, x, t)
+    let z = apply_linear_batch(data, mdl, cv.inp, x, t, gpu_ctx)
     let g = zeros(t * d)
     let i: u64 = 0u64
     while i < t {
@@ -1026,7 +1048,7 @@ fn add_conv(data: [u8], mdl: ztb_inferer.tinyasr.TzfModel, cv: TzfConv, mut x: [
             ti = ti + 1u64
         }
     })
-    let y = apply_linear_batch(data, mdl, cv.out, yo.view_of(), t)
+    let y = apply_linear_batch(data, mdl, cv.out, yo.view_of(), t, gpu_ctx)
     i = 0u64
     while i < x.len() { x[i] = x[i] + y[i]; i = i + 1u64 }
 }
@@ -1062,7 +1084,8 @@ fn run_stack_layers(
     mut x: [f32],
     t: u64,
     pos_dim: u64,
-) needs { std.tasks.Tasks } {
+    gpu_ctx: u64,
+) needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
     let np: u64 = 2u64 * t - 1u64
     let pe = zeros(np * pos_dim)
     let p_i: u64 = 0u64
@@ -1076,32 +1099,33 @@ fn run_stack_layers(
         let ly = layers[l]
         let i: u64 = 0u64
         while i < x.len() { orig[i] = x[i]; i = i + 1u64 }
-        let w = run_attn_weights(data, mdl, ly.attn, x, t, pe.view_of())
-        add_ff(data, mdl, ly.ff1, mut x, t)
-        add_nonlin_attn(data, mdl, ly.nonlin, mut x, t, w.view_of())
-        add_self_attn(data, mdl, ly.sa1, mut x, t, w.view_of())
-        add_conv(data, mdl, ly.conv1, mut x, t)
-        add_ff(data, mdl, ly.ff2, mut x, t)
+        let w = run_attn_weights(data, mdl, ly.attn, x, t, pe.view_of(), gpu_ctx)
+        add_ff(data, mdl, ly.ff1, mut x, t, gpu_ctx)
+        add_nonlin_attn(data, mdl, ly.nonlin, mut x, t, w.view_of(), gpu_ctx)
+        add_self_attn(data, mdl, ly.sa1, mut x, t, w.view_of(), gpu_ctx)
+        add_conv(data, mdl, ly.conv1, mut x, t, gpu_ctx)
+        add_ff(data, mdl, ly.ff2, mut x, t, gpu_ctx)
         apply_bypass(orig.view_of(), mut x, ly.bypass_mid.view_of(), t)
-        add_self_attn(data, mdl, ly.sa2, mut x, t, w.view_of())
-        add_conv(data, mdl, ly.conv2, mut x, t)
-        add_ff(data, mdl, ly.ff3, mut x, t)
+        add_self_attn(data, mdl, ly.sa2, mut x, t, w.view_of(), gpu_ctx)
+        add_conv(data, mdl, ly.conv2, mut x, t, gpu_ctx)
+        add_ff(data, mdl, ly.ff3, mut x, t, gpu_ctx)
         apply_bn_in_place(ly.norm, mut x, t)
         apply_bypass(orig.view_of(), mut x, ly.bypass.view_of(), t)
         l = l + 1u64
     }
 }
 
-// Full-context Zipformer2 encode: fbank [t_frames, 80] -> [te_frames, 512]
+// Full-context Zipformer2 encode with optional Metal GPU acceleration: fbank [t_frames, 80] -> [te_frames, 512]
 @overflow(wrap)
-pub fn encode_full(
+pub fn encode_full_gpu(
     eng: Zipformer2Engine,
     data: [u8],
     feats: [f32],
     t_frames: u64,
     lang: u64,
-) -> (Vec<f32>, u64) needs { std.tasks.Tasks } {
-    let (cur, tc) = run_embed(data, eng.mdl, eng.embed, feats, t_frames)
+    gpu_ctx: u64,
+) -> (Vec<f32>, u64) needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
+    let (cur, tc) = run_embed(data, eng.mdl, eng.embed, feats, t_frames, gpu_ctx)
     // Add lang_embed[lang]
     let lv_off: u64 = lang * 192u64
     let ti: u64 = 0u64
@@ -1135,13 +1159,13 @@ pub fn encode_full(
             cd = st.dim
         }
         if st.ds == 1u64 {
-            run_stack_layers(data, eng.mdl, st.layers.view_of(), mut cur, tc, eng.pos_dim)
+            run_stack_layers(data, eng.mdl, st.layers.view_of(), mut cur, tc, eng.pos_dim, gpu_ctx)
         } else {
             let orig = zeros(cur.len())
             let k: u64 = 0u64
             while k < cur.len() { orig[k] = cur[k]; k = k + 1u64 }
             let (y, dt) = downsample_rows(cur.view_of(), tc, st.dim, st.down.view_of())
-            run_stack_layers(data, eng.mdl, st.layers.view_of(), mut y, dt, eng.pos_dim)
+            run_stack_layers(data, eng.mdl, st.layers.view_of(), mut y, dt, eng.pos_dim, gpu_ctx)
             let up = zeros(tc * st.dim)
             let i: u64 = 0u64
             while i < tc {
@@ -1179,6 +1203,18 @@ pub fn encode_full(
     downsample_rows(full.view_of(), tc, od, eng.out_down.view_of())
 }
 
+// Full-context Zipformer2 encode (CPU path)
+@overflow(wrap)
+pub fn encode_full(
+    eng: Zipformer2Engine,
+    data: [u8],
+    feats: [f32],
+    t_frames: u64,
+    lang: u64,
+) -> (Vec<f32>, u64) needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
+    encode_full_gpu(eng, data, feats, t_frames, lang, 0u64)
+}
+
 // Hybrid Stateless + LSTM decoder output -> joiner_dec projection [512]
 @overflow(wrap)
 fn compute_dec_out(
@@ -1187,7 +1223,8 @@ fn compute_dec_out(
     ctx0: u32,
     ctx1: u32,
     h: [f32],
-) -> Vec<f32> needs { std.tasks.Tasks } {
+    gpu_ctx: u64,
+) -> Vec<f32> needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
     let d: u64 = eng.dec_dim
     let rows = zeros(2u64 * d)
     let emb_t = eng.mdl.tensors[eng.dec_emb_idx]
@@ -1208,13 +1245,13 @@ fn compute_dec_out(
         y[o] = if a > 0.0f32 { a } else { 0.0f32 }
         o = o + 1u64
     }
-    let lp = apply_linear_batch(data, eng.mdl, eng.lstm.proj, h, 1u64)
+    let lp = apply_linear_batch(data, eng.mdl, eng.lstm.proj, h, 1u64, gpu_ctx)
     o = 0u64
     while o < d {
         y[o] = y[o] + eng.lstm.gate * lp[o]
         o = o + 1u64
     }
-    apply_linear_batch(data, eng.mdl, eng.joiner_dec, y.view_of(), 1u64)
+    apply_linear_batch(data, eng.mdl, eng.joiner_dec, y.view_of(), 1u64, gpu_ctx)
 }
 
 @overflow(wrap)
@@ -1224,13 +1261,14 @@ fn step_lstm(
     tok_id: u32,
     mut h: [f32],
     mut c: [f32],
-) needs { std.tasks.Tasks } {
+    gpu_ctx: u64,
+) needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
     let d: u64 = eng.dec_dim
     let hn: u64 = eng.lstm.hidden
     let x = zeros(d)
     dequant_tzf_row(data, eng.mdl.tensors[eng.dec_emb_idx], tok_id.to_u64(), mut x)
-    let g = apply_linear_batch(data, eng.mdl, eng.lstm.ih, x.view_of(), 1u64)
-    let r = apply_linear_batch(data, eng.mdl, eng.lstm.hh, h, 1u64)
+    let g = apply_linear_batch(data, eng.mdl, eng.lstm.ih, x.view_of(), 1u64, gpu_ctx)
+    let r = apply_linear_batch(data, eng.mdl, eng.lstm.hh, h, 1u64, gpu_ctx)
     let j: u64 = 0u64
     while j < hn {
         let ig: f32 = sigmoid(g[j] + r[j])
@@ -1243,22 +1281,23 @@ fn step_lstm(
     }
 }
 
-// Greedy TDT decoding on full encoder output [te, 512] -> token IDs
+// Greedy TDT decoding on full encoder output [te, 512] -> token IDs (optional Metal GPU)
 @overflow(wrap)
-pub fn greedy_tdt(
+pub fn greedy_tdt_gpu(
     eng: Zipformer2Engine,
     data: [u8],
     enc: [f32],
     te: u64,
     lang: u64,
-) -> Vec<u32> needs { std.tasks.Tasks } {
-    let ep = apply_linear_batch(data, eng.mdl, eng.joiner_enc, enc, te)
+    gpu_ctx: u64,
+) -> Vec<u32> needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
+    let ep = apply_linear_batch(data, eng.mdl, eng.joiner_enc, enc, te, gpu_ctx)
     let jd: u64 = eng.joiner_dim
     let ctx0: u32 = 0u32
     let ctx1: u32 = 0u32
     let h = zeros(eng.lstm.hidden)
     let c = zeros(eng.lstm.hidden)
-    let dec_out = compute_dec_out(eng, data, ctx0, ctx1, h.view_of())
+    let dec_out = compute_dec_out(eng, data, ctx0, ctx1, h.view_of(), gpu_ctx)
 
     let toks: Vec<u32> = Vec.with_capacity<u32>(te)
     let jh = zeros(jd)
@@ -1276,8 +1315,8 @@ pub fn greedy_tdt(
             jh[k] = (ep[e_off + k] + dec_out[k]).tanh()
             k = k + 1u64
         }
-        let logit = apply_linear_batch(data, eng.mdl, eng.joiner_out, jh.view_of(), 1u64)
-        let dl = apply_linear_batch(data, eng.mdl, eng.joiner_dur, jh.view_of(), 1u64)
+        let logit = apply_linear_batch(data, eng.mdl, eng.joiner_out, jh.view_of(), 1u64, gpu_ctx)
+        let dl = apply_linear_batch(data, eng.mdl, eng.joiner_dur, jh.view_of(), 1u64, gpu_ctx)
 
         // Mask to allowed tokens: [0..shared) U [en_lo..en_hi) U [lang_lo..lang_hi)
         let best_id: u32 = 0u32
@@ -1316,8 +1355,8 @@ pub fn greedy_tdt(
             toks.push(best_id)
             ctx0 = ctx1
             ctx1 = best_id
-            step_lstm(eng, data, best_id, mut h, mut c)
-            dec_out = compute_dec_out(eng, data, ctx0, ctx1, h.view_of())
+            step_lstm(eng, data, best_id, mut h, mut c, gpu_ctx)
+            dec_out = compute_dec_out(eng, data, ctx0, ctx1, h.view_of(), gpu_ctx)
             if dur == 0u64 {
                 run_zero = run_zero + 1u64
                 if run_zero >= 10u64 { dur = 1u64; run_zero = 0u64 }
@@ -1330,23 +1369,46 @@ pub fn greedy_tdt(
     toks
 }
 
-// End-to-end transcription of 16 kHz mono PCM [-1, 1] -> text
+// Greedy TDT decoding (CPU path)
+@overflow(wrap)
+pub fn greedy_tdt(
+    eng: Zipformer2Engine,
+    data: [u8],
+    enc: [f32],
+    te: u64,
+    lang: u64,
+) -> Vec<u32> needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
+    greedy_tdt_gpu(eng, data, enc, te, lang, 0u64)
+}
+
+// End-to-end transcription of 16 kHz mono PCM [-1, 1] -> text (optional Metal GPU)
+pub fn transcribe_pcm_16k_gpu(
+    eng: Zipformer2Engine,
+    data: [u8],
+    pcm: [f32],
+    lang: u64,
+    gpu_ctx: u64,
+) -> str needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
+    let fb = ztb_inferer.tinyasr_fbank.init_fbank()
+    let (feats, n_frames) = ztb_inferer.tinyasr_fbank.compute_frames_par(fb, pcm)
+    if n_frames < 16u64 { return "" }
+    let (enc, te) = encode_full_gpu(eng, data, feats.view_of(), n_frames, lang, gpu_ctx)
+    let toks = greedy_tdt_gpu(eng, data, enc.view_of(), te, lang, gpu_ctx)
+    ztb_inferer.tinyasr.decode_pieces(eng.mdl, toks.view_of())
+}
+
+// End-to-end transcription of 16 kHz mono PCM [-1, 1] -> text (CPU path)
 pub fn transcribe_pcm_16k(
     eng: Zipformer2Engine,
     data: [u8],
     pcm: [f32],
     lang: u64,
-) -> str needs { std.tasks.Tasks } {
-    let fb = ztb_inferer.tinyasr_fbank.init_fbank()
-    let (feats, n_frames) = ztb_inferer.tinyasr_fbank.compute_frames_par(fb, pcm)
-    if n_frames < 16u64 { return "" }
-    let (enc, te) = encode_full(eng, data, feats.view_of(), n_frames, lang)
-    let toks = greedy_tdt(eng, data, enc.view_of(), te, lang)
-    ztb_inferer.tinyasr.decode_pieces(eng.mdl, toks.view_of())
+) -> str needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
+    transcribe_pcm_16k_gpu(eng, data, pcm, lang, 0u64)
 }
 
-test "tinyasr_zipformer loads real 36MB en-ru-uk.tzf and encodes silence" {
-    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+test "tinyasr_zipformer loads real 36MB en-ru-uk.tzf and matches CPU vs Metal GPU" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, ztb_inferer.metal_gpu.MetalGpu } {
         let map = match try ztb_inferer.weights.load_mmap_ro(
             "/Users/vedmalex/work/ztb-inferer/models/tinyasr/en-ru-uk.tzf",
             1024u64,
@@ -1363,8 +1425,31 @@ test "tinyasr_zipformer loads real 36MB en-ru-uk.tzf and encodes silence" {
             .Err(_) => { let _ = try map.close(); assert false; return }
         }
         let silence = zeros(4000u64) // 0.25 s at 16 kHz
-        let txt = transcribe_pcm_16k(eng, map.view_of(), silence.view_of(), 0u64)
-        let _ = txt.len()
+        let fb = ztb_inferer.tinyasr_fbank.init_fbank()
+        let (feats, n_frames) = ztb_inferer.tinyasr_fbank.compute_frames_par(fb, silence.view_of())
+        assert n_frames >= 16u64
+        let (enc_cpu, te_cpu) = encode_full_gpu(eng, map.view_of(), feats.view_of(), n_frames, 0u64, 0u64)
+        let gpu_ctx: u64 = ztb_inferer.metal_gpu.MetalGpu.init()
+        if gpu_ctx != 0u64 && ztb_inferer.metal_gpu.MetalGpu.bind_weights(gpu_ctx, map.view_of()) == 1u32 {
+            let (enc_gpu, te_gpu) = encode_full_gpu(eng, map.view_of(), feats.view_of(), n_frames, 0u64, gpu_ctx)
+            ztb_inferer.metal_gpu.MetalGpu.unbind_weights(gpu_ctx)
+            assert te_gpu == te_cpu
+            assert enc_gpu.len() == enc_cpu.len()
+            let dot: f64 = 0.0f64
+            let na: f64 = 0.0f64
+            let nb: f64 = 0.0f64
+            let i: u64 = 0u64
+            while i < enc_cpu.len() {
+                let a: f64 = enc_cpu[i].to_f64()
+                let b: f64 = enc_gpu[i].to_f64()
+                dot = dot + a * b
+                na = na + a * a
+                nb = nb + b * b
+                i = i + 1u64
+            }
+            let cos: f64 = dot / (na.sqrt() * nb.sqrt())
+            assert cos > 0.999f64
+        }
         let _ = try map.close()
     }
 }

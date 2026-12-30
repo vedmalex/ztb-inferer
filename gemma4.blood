@@ -339,7 +339,49 @@ pub fn load_model(data: [u8], idx: ztb_inferer.gguf.GgufIndex, max_seq: u64) -> 
     }
 }
 
-pub fn forward_token(mut model: Gemma4Model, data: [u8], tok_id: u32, pos: u64, compute_logits: bool) -> Vec<f32> {
+fn qt_gpu_supported(qt: QuantTensor) -> bool {
+    if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0
+        || qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q5_0
+        || qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_0
+    {
+        return (qt.cols % 32u64) == 0u64
+    }
+    if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_K {
+        return (qt.cols % 256u64) == 0u64
+    }
+    false
+}
+
+@overflow(wrap)
+fn matvec_qt_gpu(
+    gpu_ctx: u64,
+    data: [u8],
+    qt: QuantTensor,
+    x_f32: [f32],
+    x_q8: [u8],
+    mut out: [f32],
+) needs { ztb_inferer.metal_gpu.MetalGpu } {
+    if gpu_ctx != 0u64 && qt_gpu_supported(qt) {
+        let empty_b: [f32; 0] = []
+        if ztb_inferer.metal_gpu.MetalGpu.quant_matmul(
+            gpu_ctx, qt.dtype, qt.off,
+            x_f32, empty_b, mut out,
+            1u32, qt.rows.to_u32(), qt.cols.to_u32(),
+        ) == 1u32 {
+            return
+        }
+    }
+    matvec_qt(data, qt, x_f32, x_q8, mut out)
+}
+
+pub fn forward_token_gpu(
+    mut model: Gemma4Model,
+    data: [u8],
+    tok_id: u32,
+    pos: u64,
+    compute_logits: bool,
+    gpu_ctx: u64,
+) -> Vec<f32> needs { ztb_inferer.metal_gpu.MetalGpu } {
     let cfg = model.config
     let h_dim: u64 = model.embed_tokens.cols
     let eps: f32 = cfg.rms_eps
@@ -369,10 +411,32 @@ pub fn forward_token(mut model: Gemma4Model, data: [u8], tok_id: u32, pos: u64, 
         let attn_scale: f32 = if model.has_ple { 1.0f32 } else { 1.0f32 / hd.to_f32().sqrt() }
 
         ztb_inferer.kernels.rms_norm_offset(h.view_of(), layer.input_ln.view_of(), mut x_norm, eps, noff)
-        ztb_inferer.kernels.quantize_q8_0(x_norm.view_of(), mut x_q8)
+        if gpu_ctx == 0u64 {
+            ztb_inferer.kernels.quantize_q8_0(x_norm.view_of(), mut x_q8)
+        }
 
         let q_buf = zeros_f32(q_dim)
-        matvec_qt(data, layer.q_proj, x_norm.view_of(), x_q8.view_of(), mut q_buf)
+        let k_buf = zeros_f32(kv_dim)
+        let v_buf = zeros_f32(kv_dim)
+        let fused_qkv_ok: bool = if !layer.is_shared_kv && gpu_ctx != 0u64
+            && layer.q_proj.dtype == layer.k_proj.dtype
+            && layer.q_proj.dtype == layer.v_proj.dtype
+            && qt_gpu_supported(layer.q_proj)
+        {
+            ztb_inferer.metal_gpu.MetalGpu.qkv_proj(
+                gpu_ctx, layer.q_proj.dtype,
+                layer.q_proj.off, q_dim.to_u32(),
+                layer.k_proj.off, kv_dim.to_u32(),
+                layer.v_proj.off, kv_dim.to_u32(),
+                x_norm.view_of(), mut q_buf, mut k_buf, mut v_buf,
+                1u32, h_dim.to_u32(),
+            ) == 1u32
+        } else { false }
+        if !fused_qkv_ok {
+            if gpu_ctx != 0u64 { ztb_inferer.kernels.quantize_q8_0(x_norm.view_of(), mut x_q8) }
+            matvec_qt_gpu(gpu_ctx, data, layer.q_proj, x_norm.view_of(), x_q8.view_of(), mut q_buf)
+        }
+
         let head_tmp = zeros_f32(hd)
         let hi: u64 = 0u64
         while hi < n_heads {
@@ -385,10 +449,10 @@ pub fn forward_token(mut model: Gemma4Model, data: [u8], tok_id: u32, pos: u64, 
         }
 
         if !layer.is_shared_kv {
-            let k_buf = zeros_f32(kv_dim)
-            let v_buf = zeros_f32(kv_dim)
-            matvec_qt(data, layer.k_proj, x_norm.view_of(), x_q8.view_of(), mut k_buf)
-            matvec_qt(data, layer.v_proj, x_norm.view_of(), x_q8.view_of(), mut v_buf)
+            if !fused_qkv_ok {
+                matvec_qt_gpu(gpu_ctx, data, layer.k_proj, x_norm.view_of(), x_q8.view_of(), mut k_buf)
+                matvec_qt_gpu(gpu_ctx, data, layer.v_proj, x_norm.view_of(), x_q8.view_of(), mut v_buf)
+            }
             let max_s: u64 = model.kv_caches[kv_src].max_seq
             let hk: u64 = 0u64
             while hk < n_kv {
@@ -444,24 +508,42 @@ pub fn forward_token(mut model: Gemma4Model, data: [u8], tok_id: u32, pos: u64, 
         }
 
         let q_q8 = zeros_u8((q_dim / 32u64) * 34u64)
-        ztb_inferer.kernels.quantize_q8_0(attn_out.view_of(), mut q_q8)
-        matvec_qt(data, layer.o_proj, attn_out.view_of(), q_q8.view_of(), mut tmp_h)
+        if gpu_ctx == 0u64 || !qt_gpu_supported(layer.o_proj) {
+            ztb_inferer.kernels.quantize_q8_0(attn_out.view_of(), mut q_q8)
+        }
+        matvec_qt_gpu(gpu_ctx, data, layer.o_proj, attn_out.view_of(), q_q8.view_of(), mut tmp_h)
         ztb_inferer.kernels.rms_norm_offset(tmp_h.view_of(), layer.post_attn_ln.view_of(), mut tmp_norm, eps, noff)
         let c: u64 = 0u64
         while c < h_dim { h[c] = h[c] + tmp_norm[c]; c = c + 1u64 }
 
         let n_ff: u64 = layer.gate_proj.rows
-        let gate_buf = zeros_f32(n_ff)
-        let up_buf = zeros_f32(n_ff)
-        let ff_q8 = zeros_u8((n_ff / 32u64) * 34u64)
         ztb_inferer.kernels.rms_norm_offset(h.view_of(), layer.pre_ffn_ln.view_of(), mut x_norm, eps, noff)
-        ztb_inferer.kernels.quantize_q8_0(x_norm.view_of(), mut x_q8)
-        matvec_qt(data, layer.gate_proj, x_norm.view_of(), x_q8.view_of(), mut gate_buf)
-        matvec_qt(data, layer.up_proj, x_norm.view_of(), x_q8.view_of(), mut up_buf)
-        c = 0u64
-        while c < n_ff { gate_buf[c] = gelu_tanh(gate_buf[c]) * up_buf[c]; c = c + 1u64 }
-        ztb_inferer.kernels.quantize_q8_0(gate_buf.view_of(), mut ff_q8)
-        matvec_qt(data, layer.down_proj, gate_buf.view_of(), ff_q8.view_of(), mut tmp_h)
+        let ffn_ok: bool = if gpu_ctx != 0u64
+            && qt_gpu_supported(layer.gate_proj)
+            && qt_gpu_supported(layer.up_proj)
+            && qt_gpu_supported(layer.down_proj)
+        {
+            ztb_inferer.metal_gpu.MetalGpu.ffn_geglu(
+                gpu_ctx,
+                layer.gate_proj.dtype, layer.gate_proj.off,
+                layer.up_proj.dtype,   layer.up_proj.off,
+                layer.down_proj.dtype, layer.down_proj.off,
+                x_norm.view_of(), mut tmp_h,
+                1u32, h_dim.to_u32(), n_ff.to_u32(),
+            ) == 1u32
+        } else { false }
+        if !ffn_ok {
+            let gate_buf = zeros_f32(n_ff)
+            let up_buf = zeros_f32(n_ff)
+            let ff_q8 = zeros_u8((n_ff / 32u64) * 34u64)
+            ztb_inferer.kernels.quantize_q8_0(x_norm.view_of(), mut x_q8)
+            matvec_qt_gpu(gpu_ctx, data, layer.gate_proj, x_norm.view_of(), x_q8.view_of(), mut gate_buf)
+            matvec_qt_gpu(gpu_ctx, data, layer.up_proj, x_norm.view_of(), x_q8.view_of(), mut up_buf)
+            c = 0u64
+            while c < n_ff { gate_buf[c] = gelu_tanh(gate_buf[c]) * up_buf[c]; c = c + 1u64 }
+            ztb_inferer.kernels.quantize_q8_0(gate_buf.view_of(), mut ff_q8)
+            matvec_qt_gpu(gpu_ctx, data, layer.down_proj, gate_buf.view_of(), ff_q8.view_of(), mut tmp_h)
+        }
         ztb_inferer.kernels.rms_norm_offset(tmp_h.view_of(), layer.post_ffn_ln.view_of(), mut tmp_norm, eps, noff)
         c = 0u64
         while c < h_dim { h[c] = h[c] + tmp_norm[c]; c = c + 1u64 }
@@ -477,13 +559,19 @@ pub fn forward_token(mut model: Gemma4Model, data: [u8], tok_id: u32, pos: u64, 
         return zeros_f32(0u64)
     }
     ztb_inferer.kernels.rms_norm_offset(h.view_of(), model.final_norm.view_of(), mut tmp_norm, eps, noff)
-    ztb_inferer.kernels.quantize_q8_0(tmp_norm.view_of(), mut x_q8)
+    if gpu_ctx == 0u64 || !qt_gpu_supported(model.embed_tokens) {
+        ztb_inferer.kernels.quantize_q8_0(tmp_norm.view_of(), mut x_q8)
+    }
     let logits = zeros_f32(model.embed_tokens.rows)
-    matvec_qt(data, model.embed_tokens, tmp_norm.view_of(), x_q8.view_of(), mut logits)
+    matvec_qt_gpu(gpu_ctx, data, model.embed_tokens, tmp_norm.view_of(), x_q8.view_of(), mut logits)
     logits
 }
 
-pub fn generate_greedy(mut model: Gemma4Model, data: [u8], prompt: str, max_new_tokens: u64) -> Vec<u32> {
+pub fn forward_token(mut model: Gemma4Model, data: [u8], tok_id: u32, pos: u64, compute_logits: bool) -> Vec<f32> needs { ztb_inferer.metal_gpu.MetalGpu } {
+    forward_token_gpu(mut model, data, tok_id, pos, compute_logits, 0u64)
+}
+
+pub fn generate_greedy_gpu(mut model: Gemma4Model, data: [u8], prompt: str, max_new_tokens: u64, gpu_ctx: u64) -> Vec<u32> needs { ztb_inferer.metal_gpu.MetalGpu } {
     let prompt_ids = ztb_inferer.tokenizer.encode(model.tok, data, prompt)
     let generated: Vec<u32> = Vec.with_capacity<u32>(max_new_tokens)
     if prompt_ids.len() == 0u64 { return generated }
@@ -492,7 +580,7 @@ pub fn generate_greedy(mut model: Gemma4Model, data: [u8], prompt: str, max_new_
     let logits = zeros_f32(0u64)
     while pos < prompt_ids.len() {
         let is_last: bool = (pos + 1u64) == prompt_ids.len()
-        logits = forward_token(mut model, data, prompt_ids[pos], pos, is_last)
+        logits = forward_token_gpu(mut model, data, prompt_ids[pos], pos, is_last, gpu_ctx)
         pos = pos + 1u64
     }
 
@@ -502,7 +590,7 @@ pub fn generate_greedy(mut model: Gemma4Model, data: [u8], prompt: str, max_new_
         generated.push(next_tok)
         if next_tok == model.tok.eos_id { break }
         if step + 1u64 < max_new_tokens {
-            logits = forward_token(mut model, data, next_tok, pos, true)
+            logits = forward_token_gpu(mut model, data, next_tok, pos, true, gpu_ctx)
             pos = pos + 1u64
         }
         step = step + 1u64
@@ -510,8 +598,12 @@ pub fn generate_greedy(mut model: Gemma4Model, data: [u8], prompt: str, max_new_
     generated
 }
 
+pub fn generate_greedy(mut model: Gemma4Model, data: [u8], prompt: str, max_new_tokens: u64) -> Vec<u32> needs { ztb_inferer.metal_gpu.MetalGpu } {
+    generate_greedy_gpu(mut model, data, prompt, max_new_tokens, 0u64)
+}
+
 test "gemma4 greedy generation on real functiongemma_270m_it_q5mix.gguf" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, ztb_inferer.metal_gpu.MetalGpu } {
         let map = match try ztb_inferer.weights.load_mmap_ro(
             "/Users/vedmalex/work/z-infer/models/functiongemma_270m_it_q5mix.gguf",
             1024u64,
@@ -530,6 +622,19 @@ test "gemma4 greedy generation on real functiongemma_270m_it_q5mix.gguf" {
         let gen = generate_greedy(mut model, map.view_of(), "2 + 2 =", 4u64)
         assert gen.len() >= 1u64
         assert gen[0u64] < model.embed_tokens.rows.to_u32()
+        provide { ztb_inferer.metal_gpu.MetalGpu } {
+            let gpu_ctx: u64 = ztb_inferer.metal_gpu.MetalGpu.init()
+            if gpu_ctx != 0u64 && ztb_inferer.metal_gpu.MetalGpu.bind_weights(gpu_ctx, map.view_of()) == 1u32 {
+                let model2 = match try load_model(map.view_of(), idx, 64u64) {
+                    .Ok(m2) => m2
+                    .Err(_) => { ztb_inferer.metal_gpu.MetalGpu.unbind_weights(gpu_ctx); let _ = try map.close(); assert false; return }
+                }
+                let gen_gpu = generate_greedy_gpu(mut model2, map.view_of(), "2 + 2 =", 4u64, gpu_ctx)
+                ztb_inferer.metal_gpu.MetalGpu.unbind_weights(gpu_ctx)
+                assert gen_gpu.len() >= 1u64
+                assert gen_gpu[0u64] == gen[0u64]
+            }
+        }
         let _ = try map.close()
     }
 }

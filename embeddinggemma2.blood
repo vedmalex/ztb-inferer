@@ -302,7 +302,51 @@ pub fn load_model(data: [u8], idx: ztb_inferer.gguf.GgufIndex) -> EmbeddingGemma
     }
 }
 
-pub fn embed_text(model: EmbeddingGemma2, data: [u8], text: str, out_dims: u64) -> Vec<f32> {
+fn qt_gpu_supported(qt: QuantTensor) -> bool {
+    if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0
+        || qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q5_0
+        || qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_0
+    {
+        return (qt.cols % 32u64) == 0u64
+    }
+    if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_K {
+        return (qt.cols % 256u64) == 0u64
+    }
+    false
+}
+
+@overflow(wrap)
+fn matmul_qt_batch_gpu(
+    gpu_ctx: u64,
+    data: [u8],
+    qt: QuantTensor,
+    x_batch: [f32],
+    batch: u64,
+    mut out_batch: [f32],
+) needs { ztb_inferer.metal_gpu.MetalGpu } {
+    if gpu_ctx != 0u64 && qt_gpu_supported(qt) {
+        let empty_b: [f32; 0] = []
+        if ztb_inferer.metal_gpu.MetalGpu.quant_matmul(
+            gpu_ctx, qt.dtype, qt.off,
+            x_batch, empty_b, mut out_batch,
+            batch.to_u32(), qt.rows.to_u32(), qt.cols.to_u32(),
+        ) == 1u32 {
+            return
+        }
+    }
+    let x_q8 = zeros_u8((qt.cols / 32u64) * 34u64)
+    let bi: u64 = 0u64
+    while bi < batch {
+        let xr = x_batch[bi * qt.cols..(bi + 1u64) * qt.cols]
+        if qt.dtype != ztb_inferer.gguf.GGUF_TYPE_F32 {
+            ztb_inferer.kernels.quantize_q8_0(xr, mut x_q8)
+        }
+        matvec_qt(data, qt, xr, x_q8.view_of(), mut out_batch[bi * qt.rows..(bi + 1u64) * qt.rows])
+        bi = bi + 1u64
+    }
+}
+
+pub fn embed_text_gpu(model: EmbeddingGemma2, data: [u8], text: str, out_dims: u64, gpu_ctx: u64) -> Vec<f32> needs { ztb_inferer.metal_gpu.MetalGpu } {
     let tokens = ztb_inferer.tokenizer.encode(model.tok, data, text)
     let cfg = model.config
     let h_dim: u64 = model.embed_tokens.cols
@@ -320,24 +364,20 @@ pub fn embed_text(model: EmbeddingGemma2, data: [u8], text: str, out_dims: u64) 
         t = t + 1u64
     }
 
-    let x_norm = zeros_f32(h_dim)
-    let x_q8 = zeros_u8((h_dim / 32u64) * 34u64)
-    let tmp_h = zeros_f32(h_dim)
+    let norm_all = zeros_f32(seq_len * h_dim)
+    let proj_all = zeros_f32(seq_len * h_dim)
     let tmp_norm = zeros_f32(h_dim)
 
-    // Optional PLE precompute
+    // Optional PLE precompute (batched on Metal GPU when active)
     let ple_total: u64 = if model.has_ple { seq_len * cfg.block_count * model.ple_dim } else { 0u64 }
     let ple_all = zeros_f32(ple_total)
     if model.has_ple {
         let inv_sqrt_h: f32 = 1.0f32 / embd_scale
         let ple_tmp = zeros_f32(model.ple_dim)
+        matmul_qt_batch_gpu(gpu_ctx, data, model.ple_model_proj, h.view_of(), seq_len, mut ple_all)
         t = 0u64
         while t < seq_len {
-            let hr = h.view_of()[t * h_dim..(t + 1u64) * h_dim]
-            ztb_inferer.kernels.quantize_q8_0(hr, mut x_q8)
             let p_off: u64 = t * cfg.block_count * model.ple_dim
-            let p_len: u64 = cfg.block_count * model.ple_dim
-            matvec_qt(data, model.ple_model_proj, hr, x_q8.view_of(), mut ple_all.slice_mut(p_off, p_off + p_len))
             let l_idx: u64 = 0u64
             while l_idx < cfg.block_count {
                 let s_off: u64 = p_off + l_idx * model.ple_dim
@@ -372,17 +412,36 @@ pub fn embed_text(model: EmbeddingGemma2, data: [u8], text: str, out_dims: u64) 
         let v_all = zeros_f32(seq_len * kv_dim)
         let attn_out = zeros_f32(seq_len * q_dim)
         let head_tmp = zeros_f32(hd)
-        let q_q8 = zeros_u8((q_dim / 32u64) * 34u64)
 
         t = 0u64
         while t < seq_len {
             let hr = h.view_of()[t * h_dim..(t + 1u64) * h_dim]
-            ztb_inferer.kernels.rms_norm(hr, layer.input_ln.view_of(), mut x_norm, eps)
-            ztb_inferer.kernels.quantize_q8_0(x_norm.view_of(), mut x_q8)
-            matvec_qt(data, layer.q_proj, x_norm.view_of(), x_q8.view_of(), mut q_all.slice_mut(t * q_dim, (t + 1u64) * q_dim))
-            matvec_qt(data, layer.k_proj, x_norm.view_of(), x_q8.view_of(), mut k_all.slice_mut(t * kv_dim, (t + 1u64) * kv_dim))
-            matvec_qt(data, layer.v_proj, x_norm.view_of(), x_q8.view_of(), mut v_all.slice_mut(t * kv_dim, (t + 1u64) * kv_dim))
+            ztb_inferer.kernels.rms_norm(hr, layer.input_ln.view_of(), mut norm_all.slice_mut(t * h_dim, (t + 1u64) * h_dim), eps)
+            t = t + 1u64
+        }
 
+        let qkv_fused: bool = gpu_ctx != 0u64
+            && layer.q_proj.dtype == layer.k_proj.dtype
+            && layer.q_proj.dtype == layer.v_proj.dtype
+            && qt_gpu_supported(layer.q_proj)
+        let qkv_ok: bool = if qkv_fused {
+            ztb_inferer.metal_gpu.MetalGpu.qkv_proj(
+                gpu_ctx, layer.q_proj.dtype,
+                layer.q_proj.off, q_dim.to_u32(),
+                layer.k_proj.off, kv_dim.to_u32(),
+                layer.v_proj.off, kv_dim.to_u32(),
+                norm_all.view_of(), mut q_all, mut k_all, mut v_all,
+                seq_len.to_u32(), h_dim.to_u32(),
+            ) == 1u32
+        } else { false }
+        if !qkv_ok {
+            matmul_qt_batch_gpu(gpu_ctx, data, layer.q_proj, norm_all.view_of(), seq_len, mut q_all)
+            matmul_qt_batch_gpu(gpu_ctx, data, layer.k_proj, norm_all.view_of(), seq_len, mut k_all)
+            matmul_qt_batch_gpu(gpu_ctx, data, layer.v_proj, norm_all.view_of(), seq_len, mut v_all)
+        }
+
+        t = 0u64
+        while t < seq_len {
             let hi: u64 = 0u64
             while hi < n_heads {
                 let qoff: u64 = t * q_dim + hi * hd
@@ -443,57 +502,73 @@ pub fn embed_text(model: EmbeddingGemma2, data: [u8], text: str, out_dims: u64) 
             i = i + 1u64
         }
 
-        // Residual 1 (Attn Out) + Residual 2 (GeGLU MLP) + Optional Residual 3 (PLE) + layer_scalar
-        let n_ff: u64 = layer.gate_proj.rows
-        let gate_buf = zeros_f32(n_ff)
-        let up_buf = zeros_f32(n_ff)
-        let ff_q8 = zeros_u8((n_ff / 32u64) * 34u64)
-        let ple_buf = zeros_f32(model.ple_dim)
-        let ple_q8 = zeros_u8((model.ple_dim / 32u64) * 34u64)
-
+        // Residual 1 (Attn Out)
+        matmul_qt_batch_gpu(gpu_ctx, data, layer.o_proj, attn_out.view_of(), seq_len, mut proj_all)
         t = 0u64
         while t < seq_len {
-            let ao = attn_out.view_of()[t * q_dim..(t + 1u64) * q_dim]
-            ztb_inferer.kernels.quantize_q8_0(ao, mut q_q8)
-            matvec_qt(data, layer.o_proj, ao, q_q8.view_of(), mut tmp_h)
-            ztb_inferer.kernels.rms_norm(tmp_h.view_of(), layer.post_attn_ln.view_of(), mut tmp_norm, eps)
+            ztb_inferer.kernels.rms_norm(proj_all.view_of()[t * h_dim..(t + 1u64) * h_dim], layer.post_attn_ln.view_of(), mut tmp_norm, eps)
             let c: u64 = 0u64
             while c < h_dim { h[t * h_dim + c] = h[t * h_dim + c] + tmp_norm[c]; c = c + 1u64 }
+            ztb_inferer.kernels.rms_norm(h.view_of()[t * h_dim..(t + 1u64) * h_dim], layer.pre_ffn_ln.view_of(), mut norm_all.slice_mut(t * h_dim, (t + 1u64) * h_dim), eps)
+            t = t + 1u64
+        }
 
-            ztb_inferer.kernels.rms_norm(h.view_of()[t * h_dim..(t + 1u64) * h_dim], layer.pre_ffn_ln.view_of(), mut x_norm, eps)
-            ztb_inferer.kernels.quantize_q8_0(x_norm.view_of(), mut x_q8)
-            matvec_qt(data, layer.gate_proj, x_norm.view_of(), x_q8.view_of(), mut gate_buf)
-            matvec_qt(data, layer.up_proj, x_norm.view_of(), x_q8.view_of(), mut up_buf)
-            c = 0u64
-            while c < n_ff { gate_buf[c] = gelu_tanh(gate_buf[c]) * up_buf[c]; c = c + 1u64 }
-            ztb_inferer.kernels.quantize_q8_0(gate_buf.view_of(), mut ff_q8)
-            matvec_qt(data, layer.down_proj, gate_buf.view_of(), ff_q8.view_of(), mut tmp_h)
-            ztb_inferer.kernels.rms_norm(tmp_h.view_of(), layer.post_ffn_ln.view_of(), mut tmp_norm, eps)
-            c = 0u64
+        // Residual 2 (GeGLU MLP — fused 1-cmdbuf Metal GPU path across mixed quant dtypes!)
+        let n_ff: u64 = layer.gate_proj.rows
+        let ffn_ok: bool = if gpu_ctx != 0u64 && qt_gpu_supported(layer.gate_proj) && qt_gpu_supported(layer.up_proj) && qt_gpu_supported(layer.down_proj) {
+            ztb_inferer.metal_gpu.MetalGpu.ffn_geglu(
+                gpu_ctx,
+                layer.gate_proj.dtype, layer.gate_proj.off,
+                layer.up_proj.dtype,   layer.up_proj.off,
+                layer.down_proj.dtype, layer.down_proj.off,
+                norm_all.view_of(), mut proj_all,
+                seq_len.to_u32(), h_dim.to_u32(), n_ff.to_u32(),
+            ) == 1u32
+        } else { false }
+        if !ffn_ok {
+            let gate_all = zeros_f32(seq_len * n_ff)
+            let up_all = zeros_f32(seq_len * n_ff)
+            matmul_qt_batch_gpu(gpu_ctx, data, layer.gate_proj, norm_all.view_of(), seq_len, mut gate_all)
+            matmul_qt_batch_gpu(gpu_ctx, data, layer.up_proj, norm_all.view_of(), seq_len, mut up_all)
+            let k: u64 = 0u64
+            while k < seq_len * n_ff { gate_all[k] = gelu_tanh(gate_all[k]) * up_all[k]; k = k + 1u64 }
+            matmul_qt_batch_gpu(gpu_ctx, data, layer.down_proj, gate_all.view_of(), seq_len, mut proj_all)
+        }
+        t = 0u64
+        while t < seq_len {
+            ztb_inferer.kernels.rms_norm(proj_all.view_of()[t * h_dim..(t + 1u64) * h_dim], layer.post_ffn_ln.view_of(), mut tmp_norm, eps)
+            let c: u64 = 0u64
             while c < h_dim { h[t * h_dim + c] = h[t * h_dim + c] + tmp_norm[c]; c = c + 1u64 }
+            t = t + 1u64
+        }
 
-            if layer.has_ple {
-                let hr = h.view_of()[t * h_dim..(t + 1u64) * h_dim]
-                ztb_inferer.kernels.quantize_q8_0(hr, mut x_q8)
-                matvec_qt(data, layer.ple_gate, hr, x_q8.view_of(), mut ple_buf)
+        // Optional Residual 3 (PLE)
+        if layer.has_ple {
+            let ple_batch = zeros_f32(seq_len * model.ple_dim)
+            matmul_qt_batch_gpu(gpu_ctx, data, layer.ple_gate, h.view_of(), seq_len, mut ple_batch)
+            t = 0u64
+            while t < seq_len {
                 let p_off: u64 = (t * cfg.block_count + l) * model.ple_dim
-                c = 0u64
+                let c: u64 = 0u64
                 while c < model.ple_dim {
-                    ple_buf[c] = gelu_tanh(ple_buf[c]) * ple_all[p_off + c]
+                    ple_batch[t * model.ple_dim + c] = gelu_tanh(ple_batch[t * model.ple_dim + c]) * ple_all[p_off + c]
                     c = c + 1u64
                 }
-                ztb_inferer.kernels.quantize_q8_0(ple_buf.view_of(), mut ple_q8)
-                matvec_qt(data, layer.ple_proj, ple_buf.view_of(), ple_q8.view_of(), mut tmp_h)
-                ztb_inferer.kernels.rms_norm(tmp_h.view_of(), layer.post_ple_ln.view_of(), mut tmp_norm, eps)
-                c = 0u64
+                t = t + 1u64
+            }
+            matmul_qt_batch_gpu(gpu_ctx, data, layer.ple_proj, ple_batch.view_of(), seq_len, mut proj_all)
+            t = 0u64
+            while t < seq_len {
+                ztb_inferer.kernels.rms_norm(proj_all.view_of()[t * h_dim..(t + 1u64) * h_dim], layer.post_ple_ln.view_of(), mut tmp_norm, eps)
+                let c: u64 = 0u64
                 while c < h_dim { h[t * h_dim + c] = h[t * h_dim + c] + tmp_norm[c]; c = c + 1u64 }
+                t = t + 1u64
             }
+        }
 
-            if layer.layer_scalar != 1.0f32 {
-                c = 0u64
-                while c < h_dim { h[t * h_dim + c] = h[t * h_dim + c] * layer.layer_scalar; c = c + 1u64 }
-            }
-            t = t + 1u64
+        if layer.layer_scalar != 1.0f32 {
+            let k: u64 = 0u64
+            while k < seq_len * h_dim { h[k] = h[k] * layer.layer_scalar; k = k + 1u64 }
         }
         l = l + 1u64
     }
@@ -514,8 +589,7 @@ pub fn embed_text(model: EmbeddingGemma2, data: [u8], text: str, out_dims: u64) 
     // Embedding projection + Matryoshka slice + L2 normalize
     let proj_dim: u64 = model.embed_proj.rows
     let full_emb = zeros_f32(proj_dim)
-    ztb_inferer.kernels.quantize_q8_0(pooled.view_of(), mut x_q8)
-    matvec_qt(data, model.embed_proj, pooled.view_of(), x_q8.view_of(), mut full_emb)
+    matmul_qt_batch_gpu(gpu_ctx, data, model.embed_proj, pooled.view_of(), 1u64, mut full_emb)
 
     let k_out: u64 = if out_dims > proj_dim { proj_dim } else { out_dims }
     let res = zeros_f32(k_out)
@@ -535,8 +609,12 @@ pub fn embed_text(model: EmbeddingGemma2, data: [u8], text: str, out_dims: u64) 
     res
 }
 
+pub fn embed_text(model: EmbeddingGemma2, data: [u8], text: str, out_dims: u64) -> Vec<f32> needs { ztb_inferer.metal_gpu.MetalGpu } {
+    embed_text_gpu(model, data, text, out_dims, 0u64)
+}
+
 test "embeddinggemma2 end-to-end forward on real 578MB q5mix GGUF" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, ztb_inferer.metal_gpu.MetalGpu } {
         let map = match try ztb_inferer.weights.load_mmap_ro(
             "/Users/vedmalex/work/z-infer/models/embeddinggemma2_q5mix.gguf",
             1024u64,
@@ -559,6 +637,15 @@ test "embeddinggemma2 end-to-end forward on real 578MB q5mix GGUF" {
         let cos_diff = ztb_inferer.kernels.dot_f32(v1.view_of(), v2.view_of())
         assert (cos_self - 1.0f32).abs() <= 1.0e-4f32
         assert cos_diff < 0.85f32
+        provide { ztb_inferer.metal_gpu.MetalGpu } {
+            let gpu_ctx: u64 = ztb_inferer.metal_gpu.MetalGpu.init()
+            if gpu_ctx != 0u64 && ztb_inferer.metal_gpu.MetalGpu.bind_weights(gpu_ctx, map.view_of()) == 1u32 {
+                let v_gpu = embed_text_gpu(model, map.view_of(), "hello world", 256u64, gpu_ctx)
+                ztb_inferer.metal_gpu.MetalGpu.unbind_weights(gpu_ctx)
+                let cos_gpu = ztb_inferer.kernels.dot_f32(v1.view_of(), v_gpu.view_of())
+                assert cos_gpu >= 0.999f32
+            }
+        }
         let _ = try map.close()
     }
 }

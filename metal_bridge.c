@@ -691,6 +691,573 @@ static const char *ZTB_MSL_SRC =
 "    }\n"
 "}\n"
 "\n"
+"// ==================== Q4_0 (GGUF type 2: 18 bytes / 32 elems: f16 d + qs[16]) ====================\n"
+"kernel void q4_0_matmul(\n"
+"    device const uchar *w_raw [[buffer(0)]],\n"
+"    device const float *x     [[buffer(1)]],\n"
+"    device const float *bias  [[buffer(2)]],\n"
+"    device float *out         [[buffer(3)]],\n"
+"    constant MatmulParams &p  [[buffer(4)]],\n"
+"    uint3 tgid                [[threadgroup_position_in_grid]],\n"
+"    uint tid                  [[thread_index_in_threadgroup]]\n"
+") {\n"
+"    uint r = tgid.x;\n"
+"    uint b = tgid.y;\n"
+"    if (r >= p.rows || b >= p.batch) return;\n"
+"    uint n_blocks = p.cols / 32;\n"
+"    uint row_bytes = n_blocks * 18;\n"
+"    device const uchar *w_row = w_raw + (ulong)r * row_bytes;\n"
+"    device const float *x_row = x + (ulong)b * p.cols;\n"
+"    uint j = tid & 15;\n"
+"    float acc = 0.0f;\n"
+"    for (uint blk = 0; blk < n_blocks; ++blk) {\n"
+"        device const uchar *bp = w_row + blk * 18;\n"
+"        ushort d_bits = (ushort)bp[0] | ((ushort)bp[1] << 8);\n"
+"        float d = float(as_type<half>(d_bits));\n"
+"        uchar byte = bp[2 + j];\n"
+"        int q = (tid < 16) ? (int(byte & 0x0Fu) - 8) : (int(byte >> 4) - 8);\n"
+"        acc = fma(d * float(q), x_row[blk * 32 + tid], acc);\n"
+"    }\n"
+"    float sum = simd_sum(acc);\n"
+"    if (tid == 0) {\n"
+"        if (p.has_bias != 0) sum += bias[r];\n"
+"        out[(ulong)b * p.rows + r] = sum;\n"
+"    }\n"
+"}\n"
+"\n"
+"kernel void q4_0_matvec_r4(\n"
+"    device const uchar *w_raw [[buffer(0)]],\n"
+"    device const float *x     [[buffer(1)]],\n"
+"    device const float *bias  [[buffer(2)]],\n"
+"    device float *out         [[buffer(3)]],\n"
+"    constant MatmulParams &p  [[buffer(4)]],\n"
+"    uint3 tgid                [[threadgroup_position_in_grid]],\n"
+"    uint lane                 [[thread_index_in_simdgroup]],\n"
+"    uint sgid                 [[simdgroup_index_in_threadgroup]]\n"
+") {\n"
+"    uint r0 = (tgid.x * 2 + sgid) * 4;\n"
+"    if (r0 >= p.rows) return;\n"
+"    uint n_blocks = p.cols / 32;\n"
+"    uint row_bytes = n_blocks * 18;\n"
+"    device const uchar *w0 = w_raw + (ulong)r0 * row_bytes;\n"
+"    device const uchar *w1 = w_raw + (ulong)min(r0 + 1, p.rows - 1) * row_bytes;\n"
+"    device const uchar *w2 = w_raw + (ulong)min(r0 + 2, p.rows - 1) * row_bytes;\n"
+"    device const uchar *w3 = w_raw + (ulong)min(r0 + 3, p.rows - 1) * row_bytes;\n"
+"    uint j = lane & 15;\n"
+"    float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;\n"
+"    for (uint blk = 0; blk < n_blocks; ++blk) {\n"
+"        uint bo = blk * 18;\n"
+"        float xv = x[blk * 32 + lane];\n"
+"        device const uchar *p0 = w0 + bo, *p1 = w1 + bo, *p2 = w2 + bo, *p3 = w3 + bo;\n"
+"        uchar b0 = p0[2 + j], b1 = p1[2 + j], b2 = p2[2 + j], b3 = p3[2 + j];\n"
+"        int q0 = (lane < 16) ? (int(b0 & 0x0Fu) - 8) : (int(b0 >> 4) - 8);\n"
+"        int q1 = (lane < 16) ? (int(b1 & 0x0Fu) - 8) : (int(b1 >> 4) - 8);\n"
+"        int q2 = (lane < 16) ? (int(b2 & 0x0Fu) - 8) : (int(b2 >> 4) - 8);\n"
+"        int q3 = (lane < 16) ? (int(b3 & 0x0Fu) - 8) : (int(b3 >> 4) - 8);\n"
+"        a0 = fma(float(*(device const half *)p0) * float(q0), xv, a0);\n"
+"        a1 = fma(float(*(device const half *)p1) * float(q1), xv, a1);\n"
+"        a2 = fma(float(*(device const half *)p2) * float(q2), xv, a2);\n"
+"        a3 = fma(float(*(device const half *)p3) * float(q3), xv, a3);\n"
+"    }\n"
+"    float s0 = simd_sum(a0), s1 = simd_sum(a1), s2 = simd_sum(a2), s3 = simd_sum(a3);\n"
+"    if (lane == 0) {\n"
+"        out[r0] = s0 + ((p.has_bias != 0) ? bias[r0] : 0.0f);\n"
+"        if (r0 + 1 < p.rows) out[r0 + 1] = s1 + ((p.has_bias != 0) ? bias[r0 + 1] : 0.0f);\n"
+"        if (r0 + 2 < p.rows) out[r0 + 2] = s2 + ((p.has_bias != 0) ? bias[r0 + 2] : 0.0f);\n"
+"        if (r0 + 3 < p.rows) out[r0 + 3] = s3 + ((p.has_bias != 0) ? bias[r0 + 3] : 0.0f);\n"
+"    }\n"
+"}\n"
+"\n"
+"kernel void q4_0_matmul_b4(\n"
+"    device const uchar *w_raw [[buffer(0)]],\n"
+"    device const float *x     [[buffer(1)]],\n"
+"    device const float *bias  [[buffer(2)]],\n"
+"    device float *out         [[buffer(3)]],\n"
+"    constant MatmulParams &p  [[buffer(4)]],\n"
+"    uint3 tgid                [[threadgroup_position_in_grid]],\n"
+"    uint lane                 [[thread_index_in_simdgroup]],\n"
+"    uint sgid                 [[simdgroup_index_in_threadgroup]]\n"
+") {\n"
+"    uint b0 = tgid.x * 4;\n"
+"    uint r  = tgid.y * 4 + sgid;\n"
+"    if (r >= p.rows || b0 >= p.batch) return;\n"
+"    uint cols = p.cols;\n"
+"    uint n_blocks = cols / 32;\n"
+"    uint row_bytes = n_blocks * 18;\n"
+"    device const uchar *w_row = w_raw + (ulong)r * row_bytes;\n"
+"    device const float *xb = x + (ulong)b0 * cols;\n"
+"    uint o1 = (b0 + 1 < p.batch) ? cols : 0;\n"
+"    uint o2 = (b0 + 2 < p.batch) ? (cols * 2) : 0;\n"
+"    uint o3 = (b0 + 3 < p.batch) ? (cols * 3) : 0;\n"
+"    uint j = lane & 15;\n"
+"    float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;\n"
+"    for (uint blk = 0; blk < n_blocks; ++blk) {\n"
+"        device const uchar *bp = w_row + blk * 18;\n"
+"        ushort d_bits = (ushort)bp[0] | ((ushort)bp[1] << 8);\n"
+"        uchar byte = bp[2 + j];\n"
+"        int q = (lane < 16) ? (int(byte & 0x0Fu) - 8) : (int(byte >> 4) - 8);\n"
+"        float w = float(as_type<half>(d_bits)) * float(q);\n"
+"        uint xi = blk * 32 + lane;\n"
+"        a0 = fma(w, xb[xi],      a0);\n"
+"        a1 = fma(w, xb[xi + o1], a1);\n"
+"        a2 = fma(w, xb[xi + o2], a2);\n"
+"        a3 = fma(w, xb[xi + o3], a3);\n"
+"    }\n"
+"    float s0 = simd_sum(a0), s1 = simd_sum(a1), s2 = simd_sum(a2), s3 = simd_sum(a3);\n"
+"    if (lane == 0) {\n"
+"        float bv = (p.has_bias != 0) ? bias[r] : 0.0f;\n"
+"        out[(ulong)b0 * p.rows + r] = s0 + bv;\n"
+"        if (b0 + 1 < p.batch) out[(ulong)(b0 + 1) * p.rows + r] = s1 + bv;\n"
+"        if (b0 + 2 < p.batch) out[(ulong)(b0 + 2) * p.rows + r] = s2 + bv;\n"
+"        if (b0 + 3 < p.batch) out[(ulong)(b0 + 3) * p.rows + r] = s3 + bv;\n"
+"    }\n"
+"}\n"
+"\n"
+"kernel void q4_0_matmul_mm64_h16(\n"
+"    device const uchar *w_raw [[buffer(0)]],\n"
+"    device const float *x     [[buffer(1)]],\n"
+"    device const float *bias  [[buffer(2)]],\n"
+"    device float *out         [[buffer(3)]],\n"
+"    constant MatmulParams &p  [[buffer(4)]],\n"
+"    uint3 tgid                [[threadgroup_position_in_grid]],\n"
+"    uint lane                 [[thread_index_in_simdgroup]],\n"
+"    uint sgid                 [[simdgroup_index_in_threadgroup]]\n"
+") {\n"
+"    uint b_base = tgid.x * 32;\n"
+"    uint r_base = tgid.y * 64;\n"
+"    if (r_base >= p.rows || b_base >= p.batch) return;\n"
+"    uint cols = p.cols;\n"
+"    uint n_blocks = cols / 32;\n"
+"    uint row_bytes = n_blocks * 18;\n"
+"    uint n_valid = min(32u, p.batch - b_base);\n"
+"    threadgroup half smem[4096];\n"
+"    threadgroup half *sa = smem;\n"
+"    threadgroup half *sb = smem + 2048;\n"
+"    simdgroup_float8x8 c0 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);\n"
+"    simdgroup_float8x8 c1 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);\n"
+"    simdgroup_float8x8 c2 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);\n"
+"    simdgroup_float8x8 c3 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);\n"
+"    bool do_c1 = (n_valid > 8), do_c2 = (n_valid > 16), do_c3 = (n_valid > 24);\n"
+"    uint n_load = do_c3 ? 32 : (do_c2 ? 24 : (do_c1 ? 16 : 8));\n"
+"    uint a_row = sgid * 8;\n"
+"    uint j = lane & 15;\n"
+"    for (uint blk = 0; blk < n_blocks; ++blk) {\n"
+"        uint blk_off = blk * 18;\n"
+"        for (uint i = 0; i < 8; ++i) {\n"
+"            uint r = r_base + a_row + i;\n"
+"            half wv = half(0.0f);\n"
+"            if (r < p.rows) {\n"
+"                device const uchar *bp = w_raw + (ulong)r * row_bytes + blk_off;\n"
+"                float d = float(*(device const half *)bp);\n"
+"                uchar byte = bp[2 + j];\n"
+"                int q = (lane < 16) ? (int(byte & 0x0Fu) - 8) : (int(byte >> 4) - 8);\n"
+"                wv = half(d * float(q));\n"
+"            }\n"
+"            sa[(a_row + i) * 32 + lane] = wv;\n"
+"        }\n"
+"        uint x_col = blk * 32 + lane;\n"
+"        for (uint n_loc = sgid; n_loc < n_load; n_loc += 8) {\n"
+"            sb[n_loc * 32 + lane] = (n_loc < n_valid) ? half(x[(ulong)(b_base + n_loc) * cols + x_col]) : half(0.0f);\n"
+"        }\n"
+"        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"        for (uint kk = 0; kk < 32; kk += 8) {\n"
+"            simdgroup_half8x8 ma, mb;\n"
+"            simdgroup_load(ma, sa + a_row * 32 + kk, 32);\n"
+"            simdgroup_load(mb, sb + 0 * 32 + kk, 32, ulong2(0), true);\n"
+"            simdgroup_multiply_accumulate(c0, ma, mb, c0);\n"
+"            if (do_c1) { simdgroup_load(mb, sb + 8 * 32 + kk, 32, ulong2(0), true); simdgroup_multiply_accumulate(c1, ma, mb, c1); }\n"
+"            if (do_c2) { simdgroup_load(mb, sb + 16 * 32 + kk, 32, ulong2(0), true); simdgroup_multiply_accumulate(c2, ma, mb, c2); }\n"
+"            if (do_c3) { simdgroup_load(mb, sb + 24 * 32 + kk, 32, ulong2(0), true); simdgroup_multiply_accumulate(c3, ma, mb, c3); }\n"
+"        }\n"
+"        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"    }\n"
+"    threadgroup float *sc = (threadgroup float *)smem;\n"
+"    simdgroup_store(c0, sc + a_row * 32 + 0, 32);\n"
+"    if (do_c1) simdgroup_store(c1, sc + a_row * 32 + 8, 32);\n"
+"    if (do_c2) simdgroup_store(c2, sc + a_row * 32 + 16, 32);\n"
+"    if (do_c3) simdgroup_store(c3, sc + a_row * 32 + 24, 32);\n"
+"    simdgroup_barrier(mem_flags::mem_threadgroup);\n"
+"    if (lane < n_valid) {\n"
+"        uint b = b_base + lane;\n"
+"        for (uint i = 0; i < 8; ++i) {\n"
+"            uint r_loc = a_row + i;\n"
+"            uint r = r_base + r_loc;\n"
+"            if (r < p.rows) {\n"
+"                float val = sc[r_loc * 32 + lane];\n"
+"                if (p.has_bias != 0) val += bias[r];\n"
+"                out[(ulong)b * p.rows + r] = val;\n"
+"            }\n"
+"        }\n"
+"    }\n"
+"}\n"
+"\n"
+"// ==================== Q5_0 (GGUF type 6: 22 bytes / 32 elems: f16 d + qh[4] + qs[16]) ====================\n"
+"inline int decode_q5_0_lane(device const uchar *bp, uint lane) {\n"
+"    uint qh = (uint)bp[2] | ((uint)bp[3] << 8) | ((uint)bp[4] << 16) | ((uint)bp[5] << 24);\n"
+"    uchar byte = bp[6 + (lane & 15)];\n"
+"    uint nib = (lane < 16) ? (byte & 0x0Fu) : (byte >> 4);\n"
+"    uint hi  = ((qh >> lane) & 1u) << 4;\n"
+"    return int(nib | hi) - 16;\n"
+"}\n"
+"\n"
+"kernel void q5_0_matmul(\n"
+"    device const uchar *w_raw [[buffer(0)]],\n"
+"    device const float *x     [[buffer(1)]],\n"
+"    device const float *bias  [[buffer(2)]],\n"
+"    device float *out         [[buffer(3)]],\n"
+"    constant MatmulParams &p  [[buffer(4)]],\n"
+"    uint3 tgid                [[threadgroup_position_in_grid]],\n"
+"    uint tid                  [[thread_index_in_threadgroup]]\n"
+") {\n"
+"    uint r = tgid.x;\n"
+"    uint b = tgid.y;\n"
+"    if (r >= p.rows || b >= p.batch) return;\n"
+"    uint n_blocks = p.cols / 32;\n"
+"    uint row_bytes = n_blocks * 22;\n"
+"    device const uchar *w_row = w_raw + (ulong)r * row_bytes;\n"
+"    device const float *x_row = x + (ulong)b * p.cols;\n"
+"    float acc = 0.0f;\n"
+"    for (uint blk = 0; blk < n_blocks; ++blk) {\n"
+"        device const uchar *bp = w_row + blk * 22;\n"
+"        ushort d_bits = (ushort)bp[0] | ((ushort)bp[1] << 8);\n"
+"        float d = float(as_type<half>(d_bits));\n"
+"        acc = fma(d * float(decode_q5_0_lane(bp, tid)), x_row[blk * 32 + tid], acc);\n"
+"    }\n"
+"    float sum = simd_sum(acc);\n"
+"    if (tid == 0) {\n"
+"        if (p.has_bias != 0) sum += bias[r];\n"
+"        out[(ulong)b * p.rows + r] = sum;\n"
+"    }\n"
+"}\n"
+"\n"
+"kernel void q5_0_matvec_r4(\n"
+"    device const uchar *w_raw [[buffer(0)]],\n"
+"    device const float *x     [[buffer(1)]],\n"
+"    device const float *bias  [[buffer(2)]],\n"
+"    device float *out         [[buffer(3)]],\n"
+"    constant MatmulParams &p  [[buffer(4)]],\n"
+"    uint3 tgid                [[threadgroup_position_in_grid]],\n"
+"    uint lane                 [[thread_index_in_simdgroup]],\n"
+"    uint sgid                 [[simdgroup_index_in_threadgroup]]\n"
+") {\n"
+"    uint r0 = (tgid.x * 2 + sgid) * 4;\n"
+"    if (r0 >= p.rows) return;\n"
+"    uint n_blocks = p.cols / 32;\n"
+"    uint row_bytes = n_blocks * 22;\n"
+"    device const uchar *w0 = w_raw + (ulong)r0 * row_bytes;\n"
+"    device const uchar *w1 = w_raw + (ulong)min(r0 + 1, p.rows - 1) * row_bytes;\n"
+"    device const uchar *w2 = w_raw + (ulong)min(r0 + 2, p.rows - 1) * row_bytes;\n"
+"    device const uchar *w3 = w_raw + (ulong)min(r0 + 3, p.rows - 1) * row_bytes;\n"
+"    float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;\n"
+"    for (uint blk = 0; blk < n_blocks; ++blk) {\n"
+"        uint bo = blk * 22;\n"
+"        float xv = x[blk * 32 + lane];\n"
+"        device const uchar *p0 = w0 + bo, *p1 = w1 + bo, *p2 = w2 + bo, *p3 = w3 + bo;\n"
+"        a0 = fma(float(*(device const half *)p0) * float(decode_q5_0_lane(p0, lane)), xv, a0);\n"
+"        a1 = fma(float(*(device const half *)p1) * float(decode_q5_0_lane(p1, lane)), xv, a1);\n"
+"        a2 = fma(float(*(device const half *)p2) * float(decode_q5_0_lane(p2, lane)), xv, a2);\n"
+"        a3 = fma(float(*(device const half *)p3) * float(decode_q5_0_lane(p3, lane)), xv, a3);\n"
+"    }\n"
+"    float s0 = simd_sum(a0), s1 = simd_sum(a1), s2 = simd_sum(a2), s3 = simd_sum(a3);\n"
+"    if (lane == 0) {\n"
+"        out[r0] = s0 + ((p.has_bias != 0) ? bias[r0] : 0.0f);\n"
+"        if (r0 + 1 < p.rows) out[r0 + 1] = s1 + ((p.has_bias != 0) ? bias[r0 + 1] : 0.0f);\n"
+"        if (r0 + 2 < p.rows) out[r0 + 2] = s2 + ((p.has_bias != 0) ? bias[r0 + 2] : 0.0f);\n"
+"        if (r0 + 3 < p.rows) out[r0 + 3] = s3 + ((p.has_bias != 0) ? bias[r0 + 3] : 0.0f);\n"
+"    }\n"
+"}\n"
+"\n"
+"kernel void q5_0_matmul_b4(\n"
+"    device const uchar *w_raw [[buffer(0)]],\n"
+"    device const float *x     [[buffer(1)]],\n"
+"    device const float *bias  [[buffer(2)]],\n"
+"    device float *out         [[buffer(3)]],\n"
+"    constant MatmulParams &p  [[buffer(4)]],\n"
+"    uint3 tgid                [[threadgroup_position_in_grid]],\n"
+"    uint lane                 [[thread_index_in_simdgroup]],\n"
+"    uint sgid                 [[simdgroup_index_in_threadgroup]]\n"
+") {\n"
+"    uint b0 = tgid.x * 4;\n"
+"    uint r  = tgid.y * 4 + sgid;\n"
+"    if (r >= p.rows || b0 >= p.batch) return;\n"
+"    uint cols = p.cols;\n"
+"    uint n_blocks = cols / 32;\n"
+"    uint row_bytes = n_blocks * 22;\n"
+"    device const uchar *w_row = w_raw + (ulong)r * row_bytes;\n"
+"    device const float *xb = x + (ulong)b0 * cols;\n"
+"    uint o1 = (b0 + 1 < p.batch) ? cols : 0;\n"
+"    uint o2 = (b0 + 2 < p.batch) ? (cols * 2) : 0;\n"
+"    uint o3 = (b0 + 3 < p.batch) ? (cols * 3) : 0;\n"
+"    float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;\n"
+"    for (uint blk = 0; blk < n_blocks; ++blk) {\n"
+"        device const uchar *bp = w_row + blk * 22;\n"
+"        ushort d_bits = (ushort)bp[0] | ((ushort)bp[1] << 8);\n"
+"        float w = float(as_type<half>(d_bits)) * float(decode_q5_0_lane(bp, lane));\n"
+"        uint xi = blk * 32 + lane;\n"
+"        a0 = fma(w, xb[xi],      a0);\n"
+"        a1 = fma(w, xb[xi + o1], a1);\n"
+"        a2 = fma(w, xb[xi + o2], a2);\n"
+"        a3 = fma(w, xb[xi + o3], a3);\n"
+"    }\n"
+"    float s0 = simd_sum(a0), s1 = simd_sum(a1), s2 = simd_sum(a2), s3 = simd_sum(a3);\n"
+"    if (lane == 0) {\n"
+"        float bv = (p.has_bias != 0) ? bias[r] : 0.0f;\n"
+"        out[(ulong)b0 * p.rows + r] = s0 + bv;\n"
+"        if (b0 + 1 < p.batch) out[(ulong)(b0 + 1) * p.rows + r] = s1 + bv;\n"
+"        if (b0 + 2 < p.batch) out[(ulong)(b0 + 2) * p.rows + r] = s2 + bv;\n"
+"        if (b0 + 3 < p.batch) out[(ulong)(b0 + 3) * p.rows + r] = s3 + bv;\n"
+"    }\n"
+"}\n"
+"\n"
+"kernel void q5_0_matmul_mm64_h16(\n"
+"    device const uchar *w_raw [[buffer(0)]],\n"
+"    device const float *x     [[buffer(1)]],\n"
+"    device const float *bias  [[buffer(2)]],\n"
+"    device float *out         [[buffer(3)]],\n"
+"    constant MatmulParams &p  [[buffer(4)]],\n"
+"    uint3 tgid                [[threadgroup_position_in_grid]],\n"
+"    uint lane                 [[thread_index_in_simdgroup]],\n"
+"    uint sgid                 [[simdgroup_index_in_threadgroup]]\n"
+") {\n"
+"    uint b_base = tgid.x * 32;\n"
+"    uint r_base = tgid.y * 64;\n"
+"    if (r_base >= p.rows || b_base >= p.batch) return;\n"
+"    uint cols = p.cols;\n"
+"    uint n_blocks = cols / 32;\n"
+"    uint row_bytes = n_blocks * 22;\n"
+"    uint n_valid = min(32u, p.batch - b_base);\n"
+"    threadgroup half smem[4096];\n"
+"    threadgroup half *sa = smem;\n"
+"    threadgroup half *sb = smem + 2048;\n"
+"    simdgroup_float8x8 c0 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);\n"
+"    simdgroup_float8x8 c1 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);\n"
+"    simdgroup_float8x8 c2 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);\n"
+"    simdgroup_float8x8 c3 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);\n"
+"    bool do_c1 = (n_valid > 8), do_c2 = (n_valid > 16), do_c3 = (n_valid > 24);\n"
+"    uint n_load = do_c3 ? 32 : (do_c2 ? 24 : (do_c1 ? 16 : 8));\n"
+"    uint a_row = sgid * 8;\n"
+"    for (uint blk = 0; blk < n_blocks; ++blk) {\n"
+"        uint blk_off = blk * 22;\n"
+"        for (uint i = 0; i < 8; ++i) {\n"
+"            uint r = r_base + a_row + i;\n"
+"            half wv = half(0.0f);\n"
+"            if (r < p.rows) {\n"
+"                device const uchar *bp = w_raw + (ulong)r * row_bytes + blk_off;\n"
+"                float d = float(*(device const half *)bp);\n"
+"                wv = half(d * float(decode_q5_0_lane(bp, lane)));\n"
+"            }\n"
+"            sa[(a_row + i) * 32 + lane] = wv;\n"
+"        }\n"
+"        uint x_col = blk * 32 + lane;\n"
+"        for (uint n_loc = sgid; n_loc < n_load; n_loc += 8) {\n"
+"            sb[n_loc * 32 + lane] = (n_loc < n_valid) ? half(x[(ulong)(b_base + n_loc) * cols + x_col]) : half(0.0f);\n"
+"        }\n"
+"        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"        for (uint kk = 0; kk < 32; kk += 8) {\n"
+"            simdgroup_half8x8 ma, mb;\n"
+"            simdgroup_load(ma, sa + a_row * 32 + kk, 32);\n"
+"            simdgroup_load(mb, sb + 0 * 32 + kk, 32, ulong2(0), true);\n"
+"            simdgroup_multiply_accumulate(c0, ma, mb, c0);\n"
+"            if (do_c1) { simdgroup_load(mb, sb + 8 * 32 + kk, 32, ulong2(0), true); simdgroup_multiply_accumulate(c1, ma, mb, c1); }\n"
+"            if (do_c2) { simdgroup_load(mb, sb + 16 * 32 + kk, 32, ulong2(0), true); simdgroup_multiply_accumulate(c2, ma, mb, c2); }\n"
+"            if (do_c3) { simdgroup_load(mb, sb + 24 * 32 + kk, 32, ulong2(0), true); simdgroup_multiply_accumulate(c3, ma, mb, c3); }\n"
+"        }\n"
+"        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"    }\n"
+"    threadgroup float *sc = (threadgroup float *)smem;\n"
+"    simdgroup_store(c0, sc + a_row * 32 + 0, 32);\n"
+"    if (do_c1) simdgroup_store(c1, sc + a_row * 32 + 8, 32);\n"
+"    if (do_c2) simdgroup_store(c2, sc + a_row * 32 + 16, 32);\n"
+"    if (do_c3) simdgroup_store(c3, sc + a_row * 32 + 24, 32);\n"
+"    simdgroup_barrier(mem_flags::mem_threadgroup);\n"
+"    if (lane < n_valid) {\n"
+"        uint b = b_base + lane;\n"
+"        for (uint i = 0; i < 8; ++i) {\n"
+"            uint r_loc = a_row + i;\n"
+"            uint r = r_base + r_loc;\n"
+"            if (r < p.rows) {\n"
+"                float val = sc[r_loc * 32 + lane];\n"
+"                if (p.has_bias != 0) val += bias[r];\n"
+"                out[(ulong)b * p.rows + r] = val;\n"
+"            }\n"
+"        }\n"
+"    }\n"
+"}\n"
+"\n"
+"// ==================== TZF INT4 (TinyASR Zipformer2 grouped INT4) ====================\n"
+"struct TzfInt4Params {\n"
+"    uint rows;\n"
+"    uint cols;\n"
+"    uint batch;\n"
+"    uint group;\n"
+"    uint row_padded;\n"
+"    uint scale_is_f16;\n"
+"    uint has_bias;\n"
+"};\n"
+"\n"
+"inline float read_tzf_scale(device const uchar *scale_buf, ulong sc_idx, uint scale_is_f16) {\n"
+"    if (scale_is_f16 != 0) {\n"
+"        device const uchar *sp = scale_buf + sc_idx * 2;\n"
+"        ushort bits = (ushort)sp[0] | ((ushort)sp[1] << 8);\n"
+"        return float(as_type<half>(bits));\n"
+"    } else {\n"
+"        device const uchar *sp = scale_buf + sc_idx * 4;\n"
+"        uint bits = (uint)sp[0] | ((uint)sp[1] << 8) | ((uint)sp[2] << 16) | ((uint)sp[3] << 24);\n"
+"        return as_type<float>(bits);\n"
+"    }\n"
+"}\n"
+"\n"
+"kernel void tzf_int4_matmul(\n"
+"    device const uchar *raw_buf   [[buffer(0)]],\n"
+"    device const uchar *scale_buf [[buffer(1)]],\n"
+"    device const float *x         [[buffer(2)]],\n"
+"    device const float *bias      [[buffer(3)]],\n"
+"    device float *out             [[buffer(4)]],\n"
+"    constant TzfInt4Params &p     [[buffer(5)]],\n"
+"    uint3 tgid                    [[threadgroup_position_in_grid]],\n"
+"    uint lane                     [[thread_index_in_simdgroup]]\n"
+") {\n"
+"    uint r = tgid.x;\n"
+"    uint b = tgid.y;\n"
+"    if (r >= p.rows || b >= p.batch) return;\n"
+"    uint gpr = p.row_padded / p.group;\n"
+"    device const float *x_row = x + (ulong)b * p.cols;\n"
+"    float acc = 0.0f;\n"
+"    for (uint c = lane; c < p.cols; c += 32) {\n"
+"        ulong idx = (ulong)r * p.row_padded + c;\n"
+"        uchar byte = raw_buf[idx >> 1];\n"
+"        uint nib = ((idx & 1) == 0) ? (byte & 0x0Fu) : (byte >> 4);\n"
+"        float sc = read_tzf_scale(scale_buf, (ulong)r * gpr + (c / p.group), p.scale_is_f16);\n"
+"        acc = fma(float(int(nib) - 8) * sc, x_row[c], acc);\n"
+"    }\n"
+"    float sum = simd_sum(acc);\n"
+"    if (lane == 0) {\n"
+"        if (p.has_bias != 0) sum += bias[r];\n"
+"        out[(ulong)b * p.rows + r] = sum;\n"
+"    }\n"
+"}\n"
+"\n"
+"kernel void tzf_int4_matmul_b4(\n"
+"    device const uchar *raw_buf   [[buffer(0)]],\n"
+"    device const uchar *scale_buf [[buffer(1)]],\n"
+"    device const float *x         [[buffer(2)]],\n"
+"    device const float *bias      [[buffer(3)]],\n"
+"    device float *out             [[buffer(4)]],\n"
+"    constant TzfInt4Params &p     [[buffer(5)]],\n"
+"    uint3 tgid                    [[threadgroup_position_in_grid]],\n"
+"    uint lane                     [[thread_index_in_simdgroup]],\n"
+"    uint sgid                     [[simdgroup_index_in_threadgroup]]\n"
+") {\n"
+"    uint b0 = tgid.x * 4;\n"
+"    uint r  = tgid.y * 4 + sgid;\n"
+"    if (r >= p.rows || b0 >= p.batch) return;\n"
+"    uint cols = p.cols;\n"
+"    uint gpr = p.row_padded / p.group;\n"
+"    device const float *xb = x + (ulong)b0 * cols;\n"
+"    uint o1 = (b0 + 1 < p.batch) ? cols : 0;\n"
+"    uint o2 = (b0 + 2 < p.batch) ? (cols * 2) : 0;\n"
+"    uint o3 = (b0 + 3 < p.batch) ? (cols * 3) : 0;\n"
+"    float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;\n"
+"    for (uint c = lane; c < cols; c += 32) {\n"
+"        ulong idx = (ulong)r * p.row_padded + c;\n"
+"        uchar byte = raw_buf[idx >> 1];\n"
+"        uint nib = ((idx & 1) == 0) ? (byte & 0x0Fu) : (byte >> 4);\n"
+"        float sc = read_tzf_scale(scale_buf, (ulong)r * gpr + (c / p.group), p.scale_is_f16);\n"
+"        float w = float(int(nib) - 8) * sc;\n"
+"        a0 = fma(w, xb[c],      a0);\n"
+"        a1 = fma(w, xb[c + o1], a1);\n"
+"        a2 = fma(w, xb[c + o2], a2);\n"
+"        a3 = fma(w, xb[c + o3], a3);\n"
+"    }\n"
+"    float s0 = simd_sum(a0), s1 = simd_sum(a1), s2 = simd_sum(a2), s3 = simd_sum(a3);\n"
+"    if (lane == 0) {\n"
+"        float bv = (p.has_bias != 0) ? bias[r] : 0.0f;\n"
+"        out[(ulong)b0 * p.rows + r] = s0 + bv;\n"
+"        if (b0 + 1 < p.batch) out[(ulong)(b0 + 1) * p.rows + r] = s1 + bv;\n"
+"        if (b0 + 2 < p.batch) out[(ulong)(b0 + 2) * p.rows + r] = s2 + bv;\n"
+"        if (b0 + 3 < p.batch) out[(ulong)(b0 + 3) * p.rows + r] = s3 + bv;\n"
+"    }\n"
+"}\n"
+"\n"
+"kernel void tzf_int4_matmul_mm64_h16(\n"
+"    device const uchar *raw_buf   [[buffer(0)]],\n"
+"    device const uchar *scale_buf [[buffer(1)]],\n"
+"    device const float *x         [[buffer(2)]],\n"
+"    device const float *bias      [[buffer(3)]],\n"
+"    device float *out             [[buffer(4)]],\n"
+"    constant TzfInt4Params &p     [[buffer(5)]],\n"
+"    uint3 tgid                    [[threadgroup_position_in_grid]],\n"
+"    uint lane                     [[thread_index_in_simdgroup]],\n"
+"    uint sgid                     [[simdgroup_index_in_threadgroup]]\n"
+") {\n"
+"    uint b_base = tgid.x * 32;\n"
+"    uint r_base = tgid.y * 64;\n"
+"    if (r_base >= p.rows || b_base >= p.batch) return;\n"
+"    uint cols = p.cols;\n"
+"    uint n_kblocks = (cols + 31) / 32;\n"
+"    uint gpr = p.row_padded / p.group;\n"
+"    uint n_valid = min(32u, p.batch - b_base);\n"
+"    threadgroup half smem[4096];\n"
+"    threadgroup half *sa = smem;\n"
+"    threadgroup half *sb = smem + 2048;\n"
+"    simdgroup_float8x8 c0 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);\n"
+"    simdgroup_float8x8 c1 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);\n"
+"    simdgroup_float8x8 c2 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);\n"
+"    simdgroup_float8x8 c3 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);\n"
+"    bool do_c1 = (n_valid > 8), do_c2 = (n_valid > 16), do_c3 = (n_valid > 24);\n"
+"    uint n_load = do_c3 ? 32 : (do_c2 ? 24 : (do_c1 ? 16 : 8));\n"
+"    uint a_row = sgid * 8;\n"
+"    for (uint kb = 0; kb < n_kblocks; ++kb) {\n"
+"        uint c = kb * 32 + lane;\n"
+"        bool c_ok = (c < cols);\n"
+"        uint g = c_ok ? (c / p.group) : 0;\n"
+"        for (uint i = 0; i < 8; ++i) {\n"
+"            uint r = r_base + a_row + i;\n"
+"            half wv = half(0.0f);\n"
+"            if (r < p.rows && c_ok) {\n"
+"                ulong idx = (ulong)r * p.row_padded + c;\n"
+"                uchar byte = raw_buf[idx >> 1];\n"
+"                uint nib = ((idx & 1) == 0) ? (byte & 0x0Fu) : (byte >> 4);\n"
+"                float sc = read_tzf_scale(scale_buf, (ulong)r * gpr + g, p.scale_is_f16);\n"
+"                wv = half(float(int(nib) - 8) * sc);\n"
+"            }\n"
+"            sa[(a_row + i) * 32 + lane] = wv;\n"
+"        }\n"
+"        for (uint n_loc = sgid; n_loc < n_load; n_loc += 8) {\n"
+"            sb[n_loc * 32 + lane] = (n_loc < n_valid && c_ok) ? half(x[(ulong)(b_base + n_loc) * cols + c]) : half(0.0f);\n"
+"        }\n"
+"        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"        for (uint kk = 0; kk < 32; kk += 8) {\n"
+"            simdgroup_half8x8 ma, mb;\n"
+"            simdgroup_load(ma, sa + a_row * 32 + kk, 32);\n"
+"            simdgroup_load(mb, sb + 0 * 32 + kk, 32, ulong2(0), true);\n"
+"            simdgroup_multiply_accumulate(c0, ma, mb, c0);\n"
+"            if (do_c1) { simdgroup_load(mb, sb + 8 * 32 + kk, 32, ulong2(0), true); simdgroup_multiply_accumulate(c1, ma, mb, c1); }\n"
+"            if (do_c2) { simdgroup_load(mb, sb + 16 * 32 + kk, 32, ulong2(0), true); simdgroup_multiply_accumulate(c2, ma, mb, c2); }\n"
+"            if (do_c3) { simdgroup_load(mb, sb + 24 * 32 + kk, 32, ulong2(0), true); simdgroup_multiply_accumulate(c3, ma, mb, c3); }\n"
+"        }\n"
+"        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+"    }\n"
+"    threadgroup float *sc = (threadgroup float *)smem;\n"
+"    simdgroup_store(c0, sc + a_row * 32 + 0, 32);\n"
+"    if (do_c1) simdgroup_store(c1, sc + a_row * 32 + 8, 32);\n"
+"    if (do_c2) simdgroup_store(c2, sc + a_row * 32 + 16, 32);\n"
+"    if (do_c3) simdgroup_store(c3, sc + a_row * 32 + 24, 32);\n"
+"    simdgroup_barrier(mem_flags::mem_threadgroup);\n"
+"    if (lane < n_valid) {\n"
+"        uint b = b_base + lane;\n"
+"        for (uint i = 0; i < 8; ++i) {\n"
+"            uint r_loc = a_row + i;\n"
+"            uint r = r_base + r_loc;\n"
+"            if (r < p.rows) {\n"
+"                float val = sc[r_loc * 32 + lane];\n"
+"                if (p.has_bias != 0) val += bias[r];\n"
+"                out[(ulong)b * p.rows + r] = val;\n"
+"            }\n"
+"        }\n"
+"    }\n"
+"}\n"
+"\n"
 "// AudioVAE V2: Pointwise Conv1d (k=1): x[in_c, seq_len] * w[out_c, in_c] -> out[out_c, seq_len]\n"
 "struct Conv1dParams {\n"
 "    uint in_c;\n"
@@ -796,6 +1363,18 @@ static const char *ZTB_MSL_SRC =
 "    if (gid >= n) return;\n"
 "    float g = gate[gid];\n"
 "    gate[gid] = (g / (1.0f + exp(-g))) * up[gid];\n"
+"}\n"
+"\n"
+"kernel void gelu_tanh_mul_in_place(\n"
+"    device float *gate       [[buffer(0)]],\n"
+"    device const float *up   [[buffer(1)]],\n"
+"    constant uint &n         [[buffer(2)]],\n"
+"    uint gid                 [[thread_position_in_grid]]\n"
+") {\n"
+"    if (gid >= n) return;\n"
+"    float g = gate[gid];\n"
+"    float inner = clamp(0.7978845608f * (g + 0.044715f * g * g * g), -15.0f, 15.0f);\n"
+"    gate[gid] = (0.5f * g * (1.0f + tanh(inner))) * up[gid];\n"
 "}\n"
 "\n"
 "kernel void add_in_place(\n"
@@ -1144,11 +1723,23 @@ typedef struct {
     id pso_q4_k_b4;
     id pso_q4_k_b8;
     id pso_q4_k_mm64_h16;
+    id pso_q4_0;
+    id pso_q4_0_r4;
+    id pso_q4_0_b4;
+    id pso_q4_0_mm64_h16;
+    id pso_q5_0;
+    id pso_q5_0_r4;
+    id pso_q5_0_b4;
+    id pso_q5_0_mm64_h16;
+    id pso_tzf_int4;
+    id pso_tzf_int4_b4;
+    id pso_tzf_int4_mm64_h16;
     id pso_conv1d_k1;
     id pso_conv1d_dw;
     id pso_conv_tr1d;
     id pso_snake1d;
     id pso_silu_mul;
+    id pso_gelu_mul;
     id pso_add;
     id pso_rms_norm;
     id pso_rope;
@@ -1286,25 +1877,40 @@ uint64_t ztb_metal_init(void) {
     ctx->pso_q4_k_r4        = make_pso(ctx, "q4_k_matvec_r4");
     ctx->pso_q4_k_b4        = make_pso(ctx, "q4_k_matmul_b4");
     ctx->pso_q4_k_b8        = make_pso(ctx, "q4_k_matmul_b8");
-    ctx->pso_q4_k_mm64_h16  = make_pso(ctx, "q4_k_matmul_mm64_h16");
-    ctx->pso_conv1d_k1      = make_pso(ctx, "vae_conv1d_k1");
-    ctx->pso_conv1d_dw      = make_pso(ctx, "vae_conv1d_dw");
-    ctx->pso_conv_tr1d      = make_pso(ctx, "vae_conv_transpose1d");
-    ctx->pso_snake1d        = make_pso(ctx, "vae_snake1d");
-    ctx->pso_silu_mul       = make_pso(ctx, "silu_mul_in_place");
-    ctx->pso_add            = make_pso(ctx, "add_in_place");
-    ctx->pso_rms_norm       = make_pso(ctx, "rms_norm_batch");
-    ctx->pso_rope           = make_pso(ctx, "apply_rope_batch");
-    ctx->pso_bidir_attn     = make_pso(ctx, "bidir_gqa_attn");
-    ctx->pso_causal_rope_kv = make_pso(ctx, "causal_rope_kv_write");
-    ctx->pso_causal_attn    = make_pso(ctx, "causal_gqa_attn");
+    ctx->pso_q4_k_mm64_h16    = make_pso(ctx, "q4_k_matmul_mm64_h16");
+    ctx->pso_q4_0             = make_pso(ctx, "q4_0_matmul");
+    ctx->pso_q4_0_r4          = make_pso(ctx, "q4_0_matvec_r4");
+    ctx->pso_q4_0_b4          = make_pso(ctx, "q4_0_matmul_b4");
+    ctx->pso_q4_0_mm64_h16    = make_pso(ctx, "q4_0_matmul_mm64_h16");
+    ctx->pso_q5_0             = make_pso(ctx, "q5_0_matmul");
+    ctx->pso_q5_0_r4          = make_pso(ctx, "q5_0_matvec_r4");
+    ctx->pso_q5_0_b4          = make_pso(ctx, "q5_0_matmul_b4");
+    ctx->pso_q5_0_mm64_h16    = make_pso(ctx, "q5_0_matmul_mm64_h16");
+    ctx->pso_tzf_int4         = make_pso(ctx, "tzf_int4_matmul");
+    ctx->pso_tzf_int4_b4      = make_pso(ctx, "tzf_int4_matmul_b4");
+    ctx->pso_tzf_int4_mm64_h16 = make_pso(ctx, "tzf_int4_matmul_mm64_h16");
+    ctx->pso_conv1d_k1        = make_pso(ctx, "vae_conv1d_k1");
+    ctx->pso_conv1d_dw        = make_pso(ctx, "vae_conv1d_dw");
+    ctx->pso_conv_tr1d        = make_pso(ctx, "vae_conv_transpose1d");
+    ctx->pso_snake1d          = make_pso(ctx, "vae_snake1d");
+    ctx->pso_silu_mul         = make_pso(ctx, "silu_mul_in_place");
+    ctx->pso_gelu_mul         = make_pso(ctx, "gelu_tanh_mul_in_place");
+    ctx->pso_add              = make_pso(ctx, "add_in_place");
+    ctx->pso_rms_norm         = make_pso(ctx, "rms_norm_batch");
+    ctx->pso_rope             = make_pso(ctx, "apply_rope_batch");
+    ctx->pso_bidir_attn       = make_pso(ctx, "bidir_gqa_attn");
+    ctx->pso_causal_rope_kv   = make_pso(ctx, "causal_rope_kv_write");
+    ctx->pso_causal_attn      = make_pso(ctx, "causal_gqa_attn");
     objc_autoreleasePoolPop(pool);
 
     if (!ctx->pso_q8_0 || !ctx->pso_q8_0_r4
         || !ctx->pso_q8_0_b4 || !ctx->pso_q8_0_b8 || !ctx->pso_q8_0_mm64_h16
         || !ctx->pso_q4_k || !ctx->pso_q4_k_r4 || !ctx->pso_q4_k_b4 || !ctx->pso_q4_k_b8 || !ctx->pso_q4_k_mm64_h16
+        || !ctx->pso_q4_0 || !ctx->pso_q4_0_r4 || !ctx->pso_q4_0_b4 || !ctx->pso_q4_0_mm64_h16
+        || !ctx->pso_q5_0 || !ctx->pso_q5_0_r4 || !ctx->pso_q5_0_b4 || !ctx->pso_q5_0_mm64_h16
+        || !ctx->pso_tzf_int4 || !ctx->pso_tzf_int4_b4 || !ctx->pso_tzf_int4_mm64_h16
         || !ctx->pso_conv1d_k1 || !ctx->pso_conv1d_dw || !ctx->pso_conv_tr1d
-        || !ctx->pso_snake1d || !ctx->pso_silu_mul || !ctx->pso_add
+        || !ctx->pso_snake1d || !ctx->pso_silu_mul || !ctx->pso_gelu_mul || !ctx->pso_add
         || !ctx->pso_rms_norm || !ctx->pso_rope || !ctx->pso_bidir_attn
         || !ctx->pso_causal_rope_kv || !ctx->pso_causal_attn) {
         free(ctx);
@@ -1353,11 +1959,49 @@ typedef struct {
     uint32_t has_bias;
 } CMatmulParams;
 
-// Empirically tuned Apple M1 dispatch policy:
-//   batch > 8  (e.g. LocDiT CFG batch=22, Prefill batch=16): 64x32 hardware simdgroup_half8x8->float8x8 MMA
-//   batch 5..8 (e.g. LocEnc batch=5):                        8-way scalar register kernel (1 pass, 0 barriers)
-//   batch 2..4:                                              4-way scalar register kernel
-//   batch == 1:                                              1-way simdgroup reduction
+static inline int is_supported_quant(uint32_t dt) {
+    return dt == 2 || dt == 6 || dt == 8 || dt == 12;
+}
+
+static inline id pick_mm64_pso(ZtbMetalCtx *ctx, uint32_t dt) {
+    if (dt == 8)  return ctx->pso_q8_0_mm64_h16;
+    if (dt == 12) return ctx->pso_q4_k_mm64_h16;
+    if (dt == 6)  return ctx->pso_q5_0_mm64_h16;
+    if (dt == 2)  return ctx->pso_q4_0_mm64_h16;
+    return NULL;
+}
+
+static inline id pick_b8_pso(ZtbMetalCtx *ctx, uint32_t dt) {
+    if (dt == 8)  return ctx->pso_q8_0_b8;
+    if (dt == 12) return ctx->pso_q4_k_b8;
+    return NULL;
+}
+
+static inline id pick_b4_pso(ZtbMetalCtx *ctx, uint32_t dt) {
+    if (dt == 8)  return ctx->pso_q8_0_b4;
+    if (dt == 12) return ctx->pso_q4_k_b4;
+    if (dt == 6)  return ctx->pso_q5_0_b4;
+    if (dt == 2)  return ctx->pso_q4_0_b4;
+    return NULL;
+}
+
+static inline id pick_r4_pso(ZtbMetalCtx *ctx, uint32_t dt) {
+    if (dt == 8)  return ctx->pso_q8_0_r4;
+    if (dt == 12) return ctx->pso_q4_k_r4;
+    if (dt == 6)  return ctx->pso_q5_0_r4;
+    if (dt == 2)  return ctx->pso_q4_0_r4;
+    return NULL;
+}
+
+static inline id pick_1way_pso(ZtbMetalCtx *ctx, uint32_t dt) {
+    if (dt == 8)  return ctx->pso_q8_0;
+    if (dt == 12) return ctx->pso_q4_k;
+    if (dt == 6)  return ctx->pso_q5_0;
+    if (dt == 2)  return ctx->pso_q4_0;
+    return NULL;
+}
+
+// Empirically tuned Apple M1 dispatch policy across Q8_0 (8), Q4_K (12), Q5_0 (6), Q4_0 (2):
 static void encode_quant_matmul(
     ZtbMetalCtx *ctx,
     id enc,
@@ -1371,7 +2015,7 @@ static void encode_quant_matmul(
 ) {
     CMatmulParams mp = { rows, cols, batch, has_bias };
     if (batch > 8 && (w_off & 1) == 0) {
-        id pso = (dtype == 8) ? ctx->pso_q8_0_mm64_h16 : ctx->pso_q4_k_mm64_h16;
+        id pso = pick_mm64_pso(ctx, dtype);
         MSG1_V(enc, ctx->sel_setPso, pso);
         MSG3_VPUU(enc, ctx->sel_setBuf, ctx->buf_weights, (size_t)w_off, 0);
         MSG3_VPUU(enc, ctx->sel_setBuf, buf_in, 0, 1);
@@ -1381,8 +2025,8 @@ static void encode_quant_matmul(
         MTLSize grid = { (batch + 31) / 32, (rows + 63) / 64, 1 };
         MTLSize tg   = { 256, 1, 1 };
         MSG2_VSIZE(enc, ctx->sel_dispatchTG, grid, tg);
-    } else if (batch >= 5) {
-        id pso = (dtype == 8) ? ctx->pso_q8_0_b8 : ctx->pso_q4_k_b8;
+    } else if (batch >= 5 && (dtype == 8 || dtype == 12)) {
+        id pso = pick_b8_pso(ctx, dtype);
         MSG1_V(enc, ctx->sel_setPso, pso);
         MSG3_VPUU(enc, ctx->sel_setBuf, ctx->buf_weights, (size_t)w_off, 0);
         MSG3_VPUU(enc, ctx->sel_setBuf, buf_in, 0, 1);
@@ -1393,7 +2037,7 @@ static void encode_quant_matmul(
         MTLSize tg   = { 128, 1, 1 };
         MSG2_VSIZE(enc, ctx->sel_dispatchTG, grid, tg);
     } else if (batch >= 2) {
-        id pso = (dtype == 8) ? ctx->pso_q8_0_b4 : ctx->pso_q4_k_b4;
+        id pso = pick_b4_pso(ctx, dtype);
         MSG1_V(enc, ctx->sel_setPso, pso);
         MSG3_VPUU(enc, ctx->sel_setBuf, ctx->buf_weights, (size_t)w_off, 0);
         MSG3_VPUU(enc, ctx->sel_setBuf, buf_in, 0, 1);
@@ -1404,7 +2048,7 @@ static void encode_quant_matmul(
         MTLSize tg   = { 128, 1, 1 };
         MSG2_VSIZE(enc, ctx->sel_dispatchTG, grid, tg);
     } else if (batch == 1 && (w_off & 1) == 0) {
-        id pso = (dtype == 8) ? ctx->pso_q8_0_r4 : ctx->pso_q4_k_r4;
+        id pso = pick_r4_pso(ctx, dtype);
         MSG1_V(enc, ctx->sel_setPso, pso);
         MSG3_VPUU(enc, ctx->sel_setBuf, ctx->buf_weights, (size_t)w_off, 0);
         MSG3_VPUU(enc, ctx->sel_setBuf, buf_in, 0, 1);
@@ -1415,7 +2059,7 @@ static void encode_quant_matmul(
         MTLSize tg   = { 64, 1, 1 };
         MSG2_VSIZE(enc, ctx->sel_dispatchTG, grid, tg);
     } else {
-        id pso = (dtype == 8) ? ctx->pso_q8_0 : ctx->pso_q4_k;
+        id pso = pick_1way_pso(ctx, dtype);
         MSG1_V(enc, ctx->sel_setPso, pso);
         MSG3_VPUU(enc, ctx->sel_setBuf, ctx->buf_weights, (size_t)w_off, 0);
         MSG3_VPUU(enc, ctx->sel_setBuf, buf_in, 0, 1);
@@ -1438,7 +2082,10 @@ static uint32_t run_quant_matmul(
     uint32_t batch, uint32_t rows, uint32_t cols
 ) {
     ZtbMetalCtx *ctx = (ZtbMetalCtx *)(uintptr_t)ctx_h;
-    if (!ctx || !ctx->buf_weights || !x || !out || batch == 0 || rows == 0 || cols == 0) return 0;
+    if (!ctx || !ctx->buf_weights || !x || !out || !is_supported_quant(dtype)) return 0;
+    if (batch == 0 || rows == 0 || cols == 0) return 0;
+    if (dtype == 12 && (cols % 256) != 0) return 0;
+    if (dtype != 12 && (cols % 32) != 0) return 0;
     size_t x_bytes = (size_t)batch * cols * sizeof(float);
     size_t o_bytes = (size_t)batch * rows * sizeof(float);
     if (x_len < (size_t)batch * cols || out_len < (size_t)batch * rows) return 0;
@@ -1488,6 +2135,107 @@ uint32_t ztb_metal_q4_k_matmul(
     uint32_t batch, uint32_t rows, uint32_t cols
 ) {
     return run_quant_matmul(ctx_h, 12, w_off, x, x_len, bias, bias_len, out, out_len, batch, rows, cols);
+}
+
+uint32_t ztb_metal_quant_matmul(
+    uint64_t ctx_h, uint32_t dtype, uint64_t w_off,
+    const float *x, size_t x_len,
+    const float *bias, size_t bias_len,
+    float *out, size_t out_len,
+    uint32_t batch, uint32_t rows, uint32_t cols
+) {
+    return run_quant_matmul(ctx_h, dtype, w_off, x, x_len, bias, bias_len, out, out_len, batch, rows, cols);
+}
+
+typedef struct {
+    uint32_t rows;
+    uint32_t cols;
+    uint32_t batch;
+    uint32_t group;
+    uint32_t row_padded;
+    uint32_t scale_is_f16;
+    uint32_t has_bias;
+} CTzfInt4Params;
+
+uint32_t ztb_metal_tzf_int4_matmul(
+    uint64_t ctx_h,
+    uint64_t raw_off,
+    uint64_t scale_off,
+    uint32_t scale_is_f16,
+    uint32_t group,
+    uint32_t row_padded,
+    const float *x, size_t x_len,
+    const float *bias, size_t bias_len,
+    float *out, size_t out_len,
+    uint32_t batch, uint32_t rows, uint32_t cols
+) {
+    ZtbMetalCtx *ctx = (ZtbMetalCtx *)(uintptr_t)ctx_h;
+    if (!ctx || !ctx->buf_weights || !x || !out) return 0;
+    if (batch == 0 || rows == 0 || cols == 0 || group == 0 || row_padded < cols) return 0;
+    if (x_len < (size_t)batch * cols || out_len < (size_t)batch * rows) return 0;
+
+    size_t xb = (size_t)batch * cols * sizeof(float);
+    size_t ob = (size_t)batch * rows * sizeof(float);
+    size_t bb = (bias && bias_len >= rows) ? (size_t)rows * sizeof(float) : 16;
+    ensure_buf(ctx, &ctx->buf_x, &ctx->cap_x, xb);
+    ensure_buf(ctx, &ctx->buf_out, &ctx->cap_out, ob);
+    ensure_buf(ctx, &ctx->buf_bias, &ctx->cap_bias, bb);
+
+    memcpy(MSG0_P(ctx->buf_x, ctx->sel_contents), x, xb);
+    uint32_t has_b = 0;
+    if (bias && bias_len >= rows) {
+        memcpy(MSG0_P(ctx->buf_bias, ctx->sel_contents), bias, bb);
+        has_b = 1;
+    }
+
+    CTzfInt4Params tp = { rows, cols, batch, group, row_padded, scale_is_f16, has_b };
+
+    void *pool = objc_autoreleasePoolPush();
+    id cmd = MSG0(ctx->queue, ctx->sel_cmdBuf);
+    id enc = MSG0(cmd, ctx->sel_computeEnc);
+    if (batch > 8) {
+        MSG1_V(enc, ctx->sel_setPso, ctx->pso_tzf_int4_mm64_h16);
+        MSG3_VPUU(enc, ctx->sel_setBuf, ctx->buf_weights, (size_t)raw_off, 0);
+        MSG3_VPUU(enc, ctx->sel_setBuf, ctx->buf_weights, (size_t)scale_off, 1);
+        MSG3_VPUU(enc, ctx->sel_setBuf, ctx->buf_x, 0, 2);
+        MSG3_VPUU(enc, ctx->sel_setBuf, ctx->buf_bias, 0, 3);
+        MSG3_VPUU(enc, ctx->sel_setBuf, ctx->buf_out, 0, 4);
+        MSG3_VCPUU(enc, ctx->sel_setBytes, &tp, sizeof(tp), 5);
+        MTLSize grid = { (batch + 31) / 32, (rows + 63) / 64, 1 };
+        MTLSize tg   = { 256, 1, 1 };
+        MSG2_VSIZE(enc, ctx->sel_dispatchTG, grid, tg);
+    } else if (batch >= 2) {
+        MSG1_V(enc, ctx->sel_setPso, ctx->pso_tzf_int4_b4);
+        MSG3_VPUU(enc, ctx->sel_setBuf, ctx->buf_weights, (size_t)raw_off, 0);
+        MSG3_VPUU(enc, ctx->sel_setBuf, ctx->buf_weights, (size_t)scale_off, 1);
+        MSG3_VPUU(enc, ctx->sel_setBuf, ctx->buf_x, 0, 2);
+        MSG3_VPUU(enc, ctx->sel_setBuf, ctx->buf_bias, 0, 3);
+        MSG3_VPUU(enc, ctx->sel_setBuf, ctx->buf_out, 0, 4);
+        MSG3_VCPUU(enc, ctx->sel_setBytes, &tp, sizeof(tp), 5);
+        MTLSize grid = { (batch + 3) / 4, (rows + 3) / 4, 1 };
+        MTLSize tg   = { 128, 1, 1 };
+        MSG2_VSIZE(enc, ctx->sel_dispatchTG, grid, tg);
+    } else {
+        MSG1_V(enc, ctx->sel_setPso, ctx->pso_tzf_int4);
+        MSG3_VPUU(enc, ctx->sel_setBuf, ctx->buf_weights, (size_t)raw_off, 0);
+        MSG3_VPUU(enc, ctx->sel_setBuf, ctx->buf_weights, (size_t)scale_off, 1);
+        MSG3_VPUU(enc, ctx->sel_setBuf, ctx->buf_x, 0, 2);
+        MSG3_VPUU(enc, ctx->sel_setBuf, ctx->buf_bias, 0, 3);
+        MSG3_VPUU(enc, ctx->sel_setBuf, ctx->buf_out, 0, 4);
+        MSG3_VCPUU(enc, ctx->sel_setBytes, &tp, sizeof(tp), 5);
+        MTLSize grid = { rows, batch, 1 };
+        MTLSize tg   = { 32, 1, 1 };
+        MSG2_VSIZE(enc, ctx->sel_dispatchTG, grid, tg);
+    }
+    MSG0_V(enc, ctx->sel_endEnc);
+    MSG0_V(cmd, ctx->sel_commit);
+    MSG0_V(cmd, ctx->sel_wait);
+    size_t st = MSG0_U(cmd, ctx->sel_status);
+    objc_autoreleasePoolPop(pool);
+    if (st != 4) return 0;
+
+    memcpy(out, MSG0_P(ctx->buf_out, ctx->sel_contents), ob);
+    return 1;
 }
 
 typedef struct {
@@ -1635,7 +2383,7 @@ uint32_t ztb_metal_qkv_proj(
     uint32_t batch, uint32_t cols
 ) {
     ZtbMetalCtx *ctx = (ZtbMetalCtx *)(uintptr_t)ctx_h;
-    if (!ctx || !ctx->buf_weights || (dtype != 8 && dtype != 12) || batch == 0) return 0;
+    if (!ctx || !ctx->buf_weights || !is_supported_quant(dtype) || batch == 0) return 0;
     size_t xb = (size_t)batch * cols * sizeof(float);
     size_t qb = (size_t)batch * q_rows * sizeof(float);
     size_t kb = (size_t)batch * k_rows * sizeof(float);
@@ -1676,7 +2424,7 @@ uint32_t ztb_metal_ffn_swiglu(
     uint32_t batch, uint32_t d_model, uint32_t ffn_dim
 ) {
     ZtbMetalCtx *ctx = (ZtbMetalCtx *)(uintptr_t)ctx_h;
-    if (!ctx || !ctx->buf_weights || (dtype != 8 && dtype != 12) || batch == 0) return 0;
+    if (!ctx || !ctx->buf_weights || !is_supported_quant(dtype) || batch == 0) return 0;
     size_t xb = (size_t)batch * d_model * sizeof(float);
     size_t fb = (size_t)batch * ffn_dim * sizeof(float);
     if (x_len < (size_t)batch * d_model || out_len < (size_t)batch * d_model) return 0;
@@ -1709,7 +2457,62 @@ uint32_t ztb_metal_ffn_swiglu(
     MSG0_V(enc, ctx->sel_endEnc);
     MSG0_V(cmd, ctx->sel_commit);
     MSG0_V(cmd, ctx->sel_wait);
+    size_t st = MSG0_U(cmd, ctx->sel_status);
     objc_autoreleasePoolPop(pool);
+    if (st != 4) return 0;
+
+    memcpy(out, MSG0_P(ctx->buf_out3, ctx->sel_contents), xb);
+    return 1;
+}
+
+// Fused GeGLU FFN: down(gelu_tanh(gate(x)) * up(x)) in ONE command buffer (EmbeddingGemma / Gemma4)!
+uint32_t ztb_metal_ffn_geglu(
+    uint64_t ctx_h,
+    uint32_t dtype_gate, uint64_t wgate_off,
+    uint32_t dtype_up,   uint64_t wup_off,
+    uint32_t dtype_down, uint64_t wdown_off,
+    const float *x, size_t x_len,
+    float *out, size_t out_len,
+    uint32_t batch, uint32_t d_model, uint32_t ffn_dim
+) {
+    ZtbMetalCtx *ctx = (ZtbMetalCtx *)(uintptr_t)ctx_h;
+    if (!ctx || !ctx->buf_weights || batch == 0) return 0;
+    if (!is_supported_quant(dtype_gate) || !is_supported_quant(dtype_up) || !is_supported_quant(dtype_down)) return 0;
+    size_t xb = (size_t)batch * d_model * sizeof(float);
+    size_t fb = (size_t)batch * ffn_dim * sizeof(float);
+    if (x_len < (size_t)batch * d_model || out_len < (size_t)batch * d_model) return 0;
+
+    ensure_buf(ctx, &ctx->buf_x, &ctx->cap_x, xb);
+    ensure_buf(ctx, &ctx->buf_bias, &ctx->cap_bias, 16);
+    ensure_buf(ctx, &ctx->buf_out, &ctx->cap_out, fb);   // gate
+    ensure_buf(ctx, &ctx->buf_out2, &ctx->cap_out2, fb); // up
+    ensure_buf(ctx, &ctx->buf_out3, &ctx->cap_out3, xb); // down
+    memcpy(MSG0_P(ctx->buf_x, ctx->sel_contents), x, xb);
+
+    void *pool = objc_autoreleasePoolPush();
+    id cmd = MSG0(ctx->queue, ctx->sel_cmdBuf);
+    id enc = MSG0(cmd, ctx->sel_computeEnc);
+
+    encode_quant_matmul(ctx, enc, dtype_gate, wgate_off, ctx->buf_x, ctx->buf_bias, ctx->buf_out,  batch, ffn_dim, d_model, 0);
+    encode_quant_matmul(ctx, enc, dtype_up,   wup_off,   ctx->buf_x, ctx->buf_bias, ctx->buf_out2, batch, ffn_dim, d_model, 0);
+
+    uint32_t n_ffn = batch * ffn_dim;
+    MSG1_V(enc, ctx->sel_setPso, ctx->pso_gelu_mul);
+    MSG3_VPUU(enc, ctx->sel_setBuf, ctx->buf_out, 0, 0);
+    MSG3_VPUU(enc, ctx->sel_setBuf, ctx->buf_out2, 0, 1);
+    MSG3_VCPUU(enc, ctx->sel_setBytes, &n_ffn, sizeof(n_ffn), 2);
+    MTLSize gs = { n_ffn, 1, 1 };
+    MTLSize ts = { 256, 1, 1 };
+    MSG2_VSIZE(enc, ctx->sel_dispatchT, gs, ts);
+
+    encode_quant_matmul(ctx, enc, dtype_down, wdown_off, ctx->buf_out, ctx->buf_bias, ctx->buf_out3, batch, d_model, ffn_dim, 0);
+
+    MSG0_V(enc, ctx->sel_endEnc);
+    MSG0_V(cmd, ctx->sel_commit);
+    MSG0_V(cmd, ctx->sel_wait);
+    size_t st = MSG0_U(cmd, ctx->sel_status);
+    objc_autoreleasePoolPop(pool);
+    if (st != 4) return 0;
 
     memcpy(out, MSG0_P(ctx->buf_out3, ctx->sel_contents), xb);
     return 1;
@@ -1874,8 +2677,7 @@ uint32_t ztb_metal_bidir_stack(
     }
 
     for (uint32_t i = 0; i < n_layers * 7; ++i) {
-        uint32_t dt = w_dtypes[i];
-        if (dt != 8 && dt != 12) return 0;
+        if (!is_supported_quant(w_dtypes[i])) return 0;
     }
 
     size_t xb     = (size_t)batch * d_model * sizeof(float);
@@ -2131,8 +2933,7 @@ uint32_t ztb_metal_causal_stack(
         if (cos_len < (size_t)n_toks * half_d || sin_len < (size_t)n_toks * half_d) return 0;
     }
     for (uint32_t i = 0; i < n_layers * 7; ++i) {
-        uint32_t dt = w_dtypes[i];
-        if (dt != 8 && dt != 12) return 0;
+        if (!is_supported_quant(w_dtypes[i])) return 0;
     }
 
     size_t xb     = (size_t)n_toks * d_model * sizeof(float);

@@ -117,7 +117,48 @@ fn matvec_qt(data: [u8], qt: ztb_inferer.gemma4.QuantTensor, x_q8: [u8], mut out
     }
 }
 
-pub fn decode_embedding(mut lm: CausalLm, data: [u8], emb: [f32], compute_logits: bool) -> Vec<f32> {
+fn qt_gpu_ok(qt: ztb_inferer.gemma4.QuantTensor) -> bool {
+    if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0
+        || qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q5_0
+        || qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_0
+    {
+        return (qt.cols % 32u64) == 0u64
+    }
+    if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_K {
+        return (qt.cols % 256u64) == 0u64
+    }
+    false
+}
+
+@overflow(wrap)
+fn matvec_qt_gpu(
+    gpu_ctx: u64,
+    data: [u8],
+    qt: ztb_inferer.gemma4.QuantTensor,
+    x_f32: [f32],
+    x_q8: [u8],
+    mut out: [f32],
+) needs { ztb_inferer.metal_gpu.MetalGpu } {
+    if gpu_ctx != 0u64 && qt_gpu_ok(qt) {
+        let empty_b: [f32; 0] = []
+        if ztb_inferer.metal_gpu.MetalGpu.quant_matmul(
+            gpu_ctx, qt.dtype, qt.off,
+            x_f32, empty_b, mut out,
+            1u32, qt.rows.to_u32(), qt.cols.to_u32(),
+        ) == 1u32 {
+            return
+        }
+    }
+    matvec_qt(data, qt, x_q8, mut out)
+}
+
+pub fn decode_embedding_gpu(
+    mut lm: CausalLm,
+    data: [u8],
+    emb: [f32],
+    compute_logits: bool,
+    gpu_ctx: u64,
+) -> Vec<f32> needs { ztb_inferer.metal_gpu.MetalGpu } {
     let cfg = lm.config
     let d: u64 = cfg.hidden_dim
     let hd: u64 = cfg.head_dim
@@ -150,11 +191,26 @@ pub fn decode_embedding(mut lm: CausalLm, data: [u8], emb: [f32], compute_logits
     while l < cfg.n_layers {
         let layer = lm.layers[l]
         ztb_inferer.kernels.rms_norm(x.view_of(), layer.input_norm.view_of(), mut norm_buf, cfg.rms_eps)
-        ztb_inferer.kernels.quantize_q8_0(norm_buf.view_of(), mut x_q8)
-
-        matvec_qt(data, layer.q_proj, x_q8.view_of(), mut q_buf)
-        matvec_qt(data, layer.k_proj, x_q8.view_of(), mut k_buf)
-        matvec_qt(data, layer.v_proj, x_q8.view_of(), mut v_buf)
+        let qkv_ok: bool = if gpu_ctx != 0u64
+            && layer.q_proj.dtype == layer.k_proj.dtype
+            && layer.q_proj.dtype == layer.v_proj.dtype
+            && qt_gpu_ok(layer.q_proj)
+        {
+            ztb_inferer.metal_gpu.MetalGpu.qkv_proj(
+                gpu_ctx, layer.q_proj.dtype,
+                layer.q_proj.off, q_dim.to_u32(),
+                layer.k_proj.off, kv_dim.to_u32(),
+                layer.v_proj.off, kv_dim.to_u32(),
+                norm_buf.view_of(), mut q_buf, mut k_buf, mut v_buf,
+                1u32, d.to_u32(),
+            ) == 1u32
+        } else { false }
+        if !qkv_ok {
+            ztb_inferer.kernels.quantize_q8_0(norm_buf.view_of(), mut x_q8)
+            matvec_qt_gpu(gpu_ctx, data, layer.q_proj, norm_buf.view_of(), x_q8.view_of(), mut q_buf)
+            matvec_qt_gpu(gpu_ctx, data, layer.k_proj, norm_buf.view_of(), x_q8.view_of(), mut k_buf)
+            matvec_qt_gpu(gpu_ctx, data, layer.v_proj, norm_buf.view_of(), x_q8.view_of(), mut v_buf)
+        }
 
         let hi: u64 = 0u64
         while hi < cfg.n_heads {
@@ -224,22 +280,38 @@ pub fn decode_embedding(mut lm: CausalLm, data: [u8], emb: [f32], compute_logits
             hi = hi + 1u64
         }
 
-        ztb_inferer.kernels.quantize_q8_0(attn_out.view_of(), mut q_q8)
-        matvec_qt(data, layer.o_proj, q_q8.view_of(), mut proj_out)
+        if gpu_ctx == 0u64 || !qt_gpu_ok(layer.o_proj) {
+            ztb_inferer.kernels.quantize_q8_0(attn_out.view_of(), mut q_q8)
+        }
+        matvec_qt_gpu(gpu_ctx, data, layer.o_proj, attn_out.view_of(), q_q8.view_of(), mut proj_out)
         let c: u64 = 0u64
         while c < d { x[c] = x[c] + proj_out[c]; c = c + 1u64 }
 
         ztb_inferer.kernels.rms_norm(x.view_of(), layer.post_attn_norm.view_of(), mut norm_buf, cfg.rms_eps)
-        ztb_inferer.kernels.quantize_q8_0(norm_buf.view_of(), mut x_q8)
-        matvec_qt(data, layer.gate_proj, x_q8.view_of(), mut gate_buf)
-        matvec_qt(data, layer.up_proj, x_q8.view_of(), mut up_buf)
-        c = 0u64
-        while c < cfg.intermediate_dim {
-            gate_buf[c] = silu(gate_buf[c]) * up_buf[c]
-            c = c + 1u64
+        let ffn_ok: bool = if gpu_ctx != 0u64
+            && layer.gate_proj.dtype == layer.up_proj.dtype
+            && layer.gate_proj.dtype == layer.down_proj.dtype
+            && qt_gpu_ok(layer.gate_proj)
+        {
+            ztb_inferer.metal_gpu.MetalGpu.ffn_swiglu(
+                gpu_ctx, layer.gate_proj.dtype,
+                layer.gate_proj.off, layer.up_proj.off, layer.down_proj.off,
+                norm_buf.view_of(), mut proj_out,
+                1u32, d.to_u32(), cfg.intermediate_dim.to_u32(),
+            ) == 1u32
+        } else { false }
+        if !ffn_ok {
+            ztb_inferer.kernels.quantize_q8_0(norm_buf.view_of(), mut x_q8)
+            matvec_qt_gpu(gpu_ctx, data, layer.gate_proj, norm_buf.view_of(), x_q8.view_of(), mut gate_buf)
+            matvec_qt_gpu(gpu_ctx, data, layer.up_proj, norm_buf.view_of(), x_q8.view_of(), mut up_buf)
+            c = 0u64
+            while c < cfg.intermediate_dim {
+                gate_buf[c] = silu(gate_buf[c]) * up_buf[c]
+                c = c + 1u64
+            }
+            ztb_inferer.kernels.quantize_q8_0(gate_buf.view_of(), mut ff_q8)
+            matvec_qt_gpu(gpu_ctx, data, layer.down_proj, gate_buf.view_of(), ff_q8.view_of(), mut proj_out)
         }
-        ztb_inferer.kernels.quantize_q8_0(gate_buf.view_of(), mut ff_q8)
-        matvec_qt(data, layer.down_proj, ff_q8.view_of(), mut proj_out)
         c = 0u64
         while c < d { x[c] = x[c] + proj_out[c]; c = c + 1u64 }
         l = l + 1u64
@@ -249,10 +321,16 @@ pub fn decode_embedding(mut lm: CausalLm, data: [u8], emb: [f32], compute_logits
     if !compute_logits { return zeros_f32(0u64) }
 
     ztb_inferer.kernels.rms_norm(x.view_of(), lm.final_norm.view_of(), mut norm_buf, cfg.rms_eps)
-    ztb_inferer.kernels.quantize_q8_0(norm_buf.view_of(), mut x_q8)
+    if gpu_ctx == 0u64 || !qt_gpu_ok(lm.lm_head) {
+        ztb_inferer.kernels.quantize_q8_0(norm_buf.view_of(), mut x_q8)
+    }
     let logits = zeros_f32(cfg.vocab_size)
-    matvec_qt(data, lm.lm_head, x_q8.view_of(), mut logits)
+    matvec_qt_gpu(gpu_ctx, data, lm.lm_head, norm_buf.view_of(), x_q8.view_of(), mut logits)
     logits
+}
+
+pub fn decode_embedding(mut lm: CausalLm, data: [u8], emb: [f32], compute_logits: bool) -> Vec<f32> needs { ztb_inferer.metal_gpu.MetalGpu } {
+    decode_embedding_gpu(mut lm, data, emb, compute_logits, 0u64)
 }
 
 test "causal_lm kv cache init and reset" {

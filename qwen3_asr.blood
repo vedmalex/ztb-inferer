@@ -247,8 +247,112 @@ pub fn has_repetition_loop(tokens: [u32]) -> bool {
     false
 }
 
-test "qwen3_asr loads real 555MB qwen3_asr_06b_mahanidhi_q5.gguf" {
-    provide { std.sys.Host } {
+fn qwen3_qt_gpu_ok(qt: ztb_inferer.gemma4.QuantTensor) -> bool {
+    if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0
+        || qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q5_0
+        || qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_0
+    {
+        return (qt.cols % 32u64) == 0u64
+    }
+    if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_K {
+        return (qt.cols % 256u64) == 0u64
+    }
+    false
+}
+
+@overflow(wrap)
+fn linear_qt_batch_gpu(
+    gpu_ctx: u64,
+    data: [u8],
+    qt: ztb_inferer.gemma4.QuantTensor,
+    x: [f32],
+    mut out: [f32],
+    batch: u64,
+) needs { ztb_inferer.metal_gpu.MetalGpu } {
+    if gpu_ctx != 0u64 && qwen3_qt_gpu_ok(qt) {
+        let empty_b: [f32; 0] = []
+        if ztb_inferer.metal_gpu.MetalGpu.quant_matmul(
+            gpu_ctx, qt.dtype, qt.off,
+            x, empty_b, mut out,
+            batch.to_u32(), qt.rows.to_u32(), qt.cols.to_u32(),
+        ) == 1u32 {
+            return
+        }
+    }
+    let w = data[qt.off..qt.off + qt.len]
+    let x_q8: Vec<u8> = Vec.with_capacity<u8>((qt.cols / 32u64) * 34u64)
+    let qi: u64 = 0u64
+    while qi < (qt.cols / 32u64) * 34u64 { x_q8.push(0u8); qi = qi + 1u64 }
+    let t: u64 = 0u64
+    while t < batch {
+        let x_row = x[t * qt.cols..(t + 1u64) * qt.cols]
+        let o_off: u64 = t * qt.rows
+        if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
+            ztb_inferer.kernels.quantize_q8_0(x_row, mut x_q8)
+            ztb_inferer.kernels.matvec_q8_0(w, x_q8.view_of(), mut out[o_off..o_off + qt.rows], qt.rows, qt.cols)
+        } else if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q5_0 {
+            ztb_inferer.kernels.quantize_q8_0(x_row, mut x_q8)
+            ztb_inferer.kernels.matvec_q5_0_q8_0(w, x_q8.view_of(), mut out[o_off..o_off + qt.rows], qt.rows, qt.cols)
+        } else if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_0 {
+            ztb_inferer.kernels.quantize_q8_0(x_row, mut x_q8)
+            ztb_inferer.kernels.matvec_q4_0_q8_0(w, x_q8.view_of(), mut out[o_off..o_off + qt.rows], qt.rows, qt.cols)
+        } else if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_F32 {
+            let r: u64 = 0u64
+            while r < qt.rows {
+                let sum: f32 = 0.0f32
+                let c: u64 = 0u64
+                let base: u64 = r * qt.cols * 4u64
+                while c < qt.cols { sum = sum + read_f32_le(w, base + c * 4u64) * x_row[c]; c = c + 1u64 }
+                out[o_off + r] = sum
+                r = r + 1u64
+            }
+        }
+        t = t + 1u64
+    }
+}
+
+// Project audio encoder frames through enc_proj1 -> GELU -> enc_proj2 on Metal GPU (or CPU fallback).
+@overflow(wrap)
+pub fn project_encoder_gpu(
+    model: Qwen3AsrModel,
+    data: [u8],
+    x: [f32],
+    n_frames: u64,
+    gpu_ctx: u64,
+) -> Vec<f32> needs { ztb_inferer.metal_gpu.MetalGpu } {
+    let hid_len: u64 = n_frames * model.enc_proj1.rows
+    let hid: Vec<f32> = Vec.with_capacity<f32>(hid_len)
+    let i: u64 = 0u64
+    while i < hid_len { hid.push(0.0f32); i = i + 1u64 }
+    linear_qt_batch_gpu(gpu_ctx, data, model.enc_proj1, x, mut hid, n_frames)
+    let c: f32 = 0.7978845608f32
+    i = 0u64
+    while i < hid_len {
+        let v: f32 = hid[i]
+        hid[i] = 0.5f32 * v * (1.0f32 + (c * (v + 0.044715f32 * v * v * v)).tanh())
+        i = i + 1u64
+    }
+    let out_len: u64 = n_frames * model.enc_proj2.rows
+    let out: Vec<f32> = Vec.with_capacity<f32>(out_len)
+    i = 0u64
+    while i < out_len { out.push(0.0f32); i = i + 1u64 }
+    linear_qt_batch_gpu(gpu_ctx, data, model.enc_proj2, hid.view_of(), mut out, n_frames)
+    out
+}
+
+// Single-step Qwen3-ASR causal LM decode with optional Metal GPU acceleration.
+pub fn decode_step_gpu(
+    mut model: Qwen3AsrModel,
+    data: [u8],
+    emb: [f32],
+    compute_logits: bool,
+    gpu_ctx: u64,
+) -> Vec<f32> needs { ztb_inferer.metal_gpu.MetalGpu } {
+    ztb_inferer.causal_lm.decode_embedding_gpu(mut model.dec, data, emb, compute_logits, gpu_ctx)
+}
+
+test "qwen3_asr loads real 555MB qwen3_asr_06b_mahanidhi_q5.gguf and matches CPU vs GPU" {
+    provide { std.sys.Host, ztb_inferer.metal_gpu.MetalGpu } {
         let map = match try ztb_inferer.weights.load_mmap_ro(
             "/Users/vedmalex/work/z-infer/models/qwen3_asr_06b_mahanidhi_q5.gguf",
             1024u64,
@@ -266,6 +370,34 @@ test "qwen3_asr loads real 555MB qwen3_asr_06b_mahanidhi_q5.gguf" {
         }
         assert model.dec.layers.len() == 28u64
         assert model.dec.token_embd.cols == 1024u64
+        // Verify enc_proj1 -> GELU -> enc_proj2 GPU vs CPU parity
+        let n_fr: u64 = 4u64
+        let x: Vec<f32> = Vec.with_capacity<f32>(n_fr * model.enc_proj1.cols)
+        let i: u64 = 0u64
+        while i < n_fr * model.enc_proj1.cols {
+            x.push((((i * 31u64 + 7u64) % 97u64).to_f32() - 48.0f32) * 0.01f32)
+            i = i + 1u64
+        }
+        let cpu_out = project_encoder_gpu(model, map.view_of(), x.view_of(), n_fr, 0u64)
+        let gpu_ctx: u64 = ztb_inferer.metal_gpu.MetalGpu.init()
+        if gpu_ctx != 0u64 && ztb_inferer.metal_gpu.MetalGpu.bind_weights(gpu_ctx, map.view_of()) == 1u32 {
+            let gpu_out = project_encoder_gpu(model, map.view_of(), x.view_of(), n_fr, gpu_ctx)
+            ztb_inferer.metal_gpu.MetalGpu.unbind_weights(gpu_ctx)
+            let dot: f64 = 0.0f64
+            let na: f64 = 0.0f64
+            let nb: f64 = 0.0f64
+            i = 0u64
+            while i < cpu_out.len() {
+                let a: f64 = cpu_out[i].to_f64()
+                let b: f64 = gpu_out[i].to_f64()
+                dot = dot + a * b
+                na = na + a * a
+                nb = nb + b * b
+                i = i + 1u64
+            }
+            let cos: f64 = dot / (na.sqrt() * nb.sqrt())
+            assert cos > 0.999f64
+        }
         let _ = try map.close()
     }
 }

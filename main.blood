@@ -198,7 +198,7 @@ fn run_voxcpm2_text_cli(args: [str], base: u64) needs { std.sys.Stdio, std.sys.F
     run_voxcpm2_with_tokens(model_path, out_wav, max_patches, dit_steps, tokens.view_of())?
 }
 
-fn run_tinyasr_cli(args: [str], base: u64) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+fn run_tinyasr_cli(args: [str], base: u64) needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } fails { std.sys.IoError } {
     if args.len() < base + 4u64 {
         std.sys.Stdio.write_err_bytes("usage: ztb_inferer tinyasr <model.tzf> <audio.wav> <lang:en|ru|uk>\n")?
         return
@@ -241,6 +241,20 @@ fn run_tinyasr_cli(args: [str], base: u64) needs { std.sys.Stdio, std.sys.Fs, st
             return
         }
     }
+    let use_gpu: bool = true
+    match std.sys.Env.var("ZTB_GPU") {
+        .Some(v) => { if v == "0" { use_gpu = false } }
+        .None => {}
+    }
+    let gpu_ctx: u64 = 0u64
+    let weights_bound: bool = false
+    if use_gpu {
+        let g: u64 = ztb_inferer.metal_gpu.MetalGpu.init()
+        if g != 0u64 && ztb_inferer.metal_gpu.MetalGpu.bind_weights(g, map.view_of()) == 1u32 {
+            gpu_ctx = g
+            weights_bound = true
+        }
+    }
     let load_ms: u64 = (std.perf.now_ns() - t0) / 1000000u64
     // Resample to 16 kHz mono if needed (simple box filter for 48k -> 16k or linear for other rates)
     let pcm16: Vec<f32> = if wav.sample_rate == 16000u32 {
@@ -269,12 +283,14 @@ fn run_tinyasr_cli(args: [str], base: u64) needs { std.sys.Stdio, std.sys.Fs, st
     }
 
     let t1: u64 = std.perf.now_ns()
-    let text = ztb_inferer.tinyasr_zipformer.transcribe_pcm_16k(eng, map.view_of(), pcm16.view_of(), lang)
+    let text = ztb_inferer.tinyasr_zipformer.transcribe_pcm_16k_gpu(eng, map.view_of(), pcm16.view_of(), lang, gpu_ctx)
     let asr_ms: u64 = (std.perf.now_ns() - t1) / 1000000u64
+    if weights_bound { ztb_inferer.metal_gpu.MetalGpu.unbind_weights(gpu_ctx) }
     let _ = try map.close()
 
+    let backend = if gpu_ctx != 0u64 { "metal_gpu" } else { "cpu_sdot" }
     let audio_ms: u64 = (pcm16.len() * 1000u64) / 16000u64
-    let stats = "blood_tinyasr lang=$lang_s audio_ms=$audio_ms load_ms=$load_ms asr_ms=$asr_ms\n"
+    let stats = "blood_tinyasr backend=$backend lang=$lang_s audio_ms=$audio_ms load_ms=$load_ms asr_ms=$asr_ms\n"
     std.sys.Stdio.write_err_bytes(stats)?
     std.sys.Stdio.write_out("${text}\n")?
 }
@@ -282,13 +298,13 @@ fn run_tinyasr_cli(args: [str], base: u64) needs { std.sys.Stdio, std.sys.Fs, st
 pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.len() >= 1u64 && args[0u64] == "tinyasr" {
-        provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.tasks.Tasks = std.tasks.PoolTasks, ztb_inferer.metal_gpu.MetalGpu } {
             run_tinyasr_cli(args.view_of(), 0u64)?
         }
         return
     }
     if args.len() >= 2u64 && args[1u64] == "tinyasr" {
-        provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.tasks.Tasks = std.tasks.PoolTasks, ztb_inferer.metal_gpu.MetalGpu } {
             run_tinyasr_cli(args.view_of(), 1u64)?
         }
         return
@@ -345,11 +361,29 @@ pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.I
             return
         }
     }
+    let use_gpu: bool = true
+    match std.sys.Env.var("ZTB_GPU") {
+        .Some(v) => { if v == "0" { use_gpu = false } }
+        .None => {}
+    }
     let load_ms: u64 = (std.perf.now_ns() - t0) / 1000000u64
 
     let t1: u64 = std.perf.now_ns()
-    let vec768 = provide { std.tasks.Tasks = std.tasks.PoolTasks } {
-        ztb_inferer.embeddinggemma.embed_text(model, map.view_of(), text)
+    let used_gpu: bool = false
+    let vec768 = provide { std.tasks.Tasks = std.tasks.PoolTasks, ztb_inferer.metal_gpu.MetalGpu } {
+        let gpu_ctx: u64 = 0u64
+        let bound: bool = false
+        if use_gpu {
+            let g: u64 = ztb_inferer.metal_gpu.MetalGpu.init()
+            if g != 0u64 && ztb_inferer.metal_gpu.MetalGpu.bind_weights(g, map.view_of()) == 1u32 {
+                gpu_ctx = g
+                bound = true
+                used_gpu = true
+            }
+        }
+        let v = ztb_inferer.embeddinggemma.embed_text_gpu(model, map.view_of(), text, gpu_ctx)
+        if bound { ztb_inferer.metal_gpu.MetalGpu.unbind_weights(gpu_ctx) }
+        v
     }
     let vec256 = l2_norm_256(vec768.view_of())
     let embed_ms: u64 = (std.perf.now_ns() - t1) / 1000000u64
@@ -371,6 +405,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.I
         .Err(_) => "[]\n"
     }
     std.sys.Stdio.write_out(out_str)?
-    let stats = "load_ms=$load_ms embed_ms=$embed_ms\n"
+    let backend = if used_gpu { "metal_gpu" } else { "cpu" }
+    let stats = "backend=$backend load_ms=$load_ms embed_ms=$embed_ms\n"
     std.sys.Stdio.write_err_bytes(stats)?
 }

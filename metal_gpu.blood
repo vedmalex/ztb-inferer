@@ -17,6 +17,26 @@ pub shareable extern service MetalGpu {
         x: [f32], bias: [f32], mut out: [f32],
         batch: u32, rows: u32, cols: u32,
     ) -> u32 = "ztb_metal_q4_k_matmul"
+    fn quant_matmul(
+        ctx: u64, dtype: u32, w_off: u64,
+        x: [f32], bias: [f32], mut out: [f32],
+        batch: u32, rows: u32, cols: u32,
+    ) -> u32 = "ztb_metal_quant_matmul"
+    fn tzf_int4_matmul(
+        ctx: u64,
+        raw_off: u64, scale_off: u64,
+        scale_is_f16: u32, group: u32, row_padded: u32,
+        x: [f32], bias: [f32], mut out: [f32],
+        batch: u32, rows: u32, cols: u32,
+    ) -> u32 = "ztb_metal_tzf_int4_matmul"
+    fn ffn_geglu(
+        ctx: u64,
+        dtype_gate: u32, wgate_off: u64,
+        dtype_up: u32,   wup_off: u64,
+        dtype_down: u32, wdown_off: u64,
+        x: [f32], mut out: [f32],
+        batch: u32, d_model: u32, ffn_dim: u32,
+    ) -> u32 = "ztb_metal_ffn_geglu"
     fn vae_conv1d_k1(
         ctx: u64,
         x: [f32], w: [f32], b: [f32], mut out: [f32],
@@ -361,5 +381,187 @@ test "metal_gpu causal_stack prefill+decode parity vs CPU on real RALM (voxcpm2-
         }
         let cos_st: f64 = ds / ((nsa * nsb).sqrt() + 1.0e-12f64)
         assert cos_st > 0.998f64
+    }
+}
+
+test "metal_gpu Q5_0, Q4_0, and TZF INT4 parity vs CPU (cos > 0.999)" {
+    provide { std.sys.Host, MetalGpu } {
+        let ctx: u64 = MetalGpu.init()
+        assert ctx != 0u64
+
+        // 1. Real Q5_0 + Q4_0 / Q8_0 mixed layers from embeddinggemma2_q5mix.gguf (batch=1 and batch=10)
+        match try ztb_inferer.weights.load_mmap_ro(
+            "/Users/vedmalex/work/z-infer/models/embeddinggemma2_q5mix.gguf",
+            1024u64,
+        ) {
+            .Ok(map) => {
+                let idx = match try ztb_inferer.gguf.parse_gguf(map.view_of()) {
+                    .Ok(v) => v
+                    .Err(_) => { let _ = try map.close(); assert false; return }
+                }
+                assert MetalGpu.bind_weights(ctx, map.view_of()) == 1u32
+                let empty_b: [f32; 0] = []
+                let tested_q5: bool = false
+                let tested_q4: bool = false
+                let ti: u64 = 0u64
+                while ti < idx.tensors.len() && (!tested_q5 || !tested_q4) {
+                    let t = idx.tensors[ti]
+                    if t.n_dims == 2u32 && (t.dims[0u64] % 32u64) == 0u64 && t.dims[1u64] <= 4096u64 {
+                        if (!tested_q5 && t.dtype == ztb_inferer.gguf.GGUF_TYPE_Q5_0) || (!tested_q4 && t.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_0) {
+                            let rows: u64 = t.dims[1u64]
+                            let cols: u64 = t.dims[0u64]
+                            let off: u64 = idx.data_start + t.offset
+                            let batch: u64 = 10u64
+                            let x = ztb_inferer.voxcpm_lm.zeros_f32(batch * cols)
+                            let k: u64 = 0u64
+                            while k < batch * cols {
+                                x[k] = (((k * 37u64 + 13u64) % 83u64).to_f32() - 41.0f32) * 0.02f32
+                                k = k + 1u64
+                            }
+                            let gpu_o = ztb_inferer.voxcpm_lm.zeros_f32(batch * rows)
+                            assert MetalGpu.quant_matmul(ctx, t.dtype, off, x.view_of(), empty_b, mut gpu_o, batch.to_u32(), rows.to_u32(), cols.to_u32()) == 1u32
+
+                            let x_q8: Vec<u8> = Vec.with_capacity<u8>((cols / 32u64) * 34u64)
+                            k = 0u64
+                            while k < (cols / 32u64) * 34u64 { x_q8.push(0u8); k = k + 1u64 }
+                            ztb_inferer.kernels.quantize_q8_0(x.view_of()[9u64 * cols..10u64 * cols], mut x_q8)
+                            let cpu_o = ztb_inferer.voxcpm_lm.zeros_f32(rows)
+                            let ws = map.view_of()[off..off + t.byte_len]
+                            if t.dtype == ztb_inferer.gguf.GGUF_TYPE_Q5_0 {
+                                ztb_inferer.kernels.matvec_q5_0_q8_0(ws, x_q8.view_of(), mut cpu_o, rows, cols)
+                                tested_q5 = true
+                            } else {
+                                ztb_inferer.kernels.matvec_q4_0_q8_0(ws, x_q8.view_of(), mut cpu_o, rows, cols)
+                                tested_q4 = true
+                            }
+                            let dot: f64 = 0.0f64
+                            let na: f64 = 0.0f64
+                            let nb: f64 = 0.0f64
+                            let r: u64 = 0u64
+                            while r < rows {
+                                let a: f64 = cpu_o[r].to_f64()
+                                let b: f64 = gpu_o[9u64 * rows + r].to_f64()
+                                dot = dot + a * b
+                                na = na + a * a
+                                nb = nb + b * b
+                                r = r + 1u64
+                            }
+                            let cos: f64 = dot / ((na * nb).sqrt() + 1.0e-12f64)
+                            assert cos > 0.999f64
+
+                            // Also verify batch=1 matvec_r4 parity
+                            let gpu1 = ztb_inferer.voxcpm_lm.zeros_f32(rows)
+                            assert MetalGpu.quant_matmul(ctx, t.dtype, off, x.view_of()[9u64 * cols..10u64 * cols], empty_b, mut gpu1, 1u32, rows.to_u32(), cols.to_u32()) == 1u32
+                            let d1: f64 = 0.0f64
+                            let a1: f64 = 0.0f64
+                            let b1: f64 = 0.0f64
+                            r = 0u64
+                            while r < rows {
+                                let va: f64 = cpu_o[r].to_f64()
+                                let vb: f64 = gpu1[r].to_f64()
+                                d1 = d1 + va * vb; a1 = a1 + va * va; b1 = b1 + vb * vb
+                                r = r + 1u64
+                            }
+                            let cos1: f64 = d1 / ((a1 * b1).sqrt() + 1.0e-12f64)
+                            assert cos1 > 0.999f64
+                        }
+                    }
+                    ti = ti + 1u64
+                }
+                MetalGpu.unbind_weights(ctx)
+                let _ = try map.close()
+                assert tested_q5
+            }
+            .Err(_) => {}
+        }
+
+        // 2. Synthetic Q4_0 parity (guarantees Q4_0 is always tested even if GGUF only had Q5_0/Q8_0)
+        let q4_w: Vec<u8> = Vec.with_capacity<u8>(36u64)
+        let i: u64 = 0u64
+        while i < 36u64 { q4_w.push(0u8); i = i + 1u64 }
+        // 2 rows x 32 cols: d = 0.5 (f16 = 0x3800)
+        q4_w[0u64] = 0x00u8; q4_w[1u64] = 0x38u8
+        q4_w[18u64] = 0x00u8; q4_w[19u64] = 0x38u8
+        i = 0u64
+        while i < 16u64 {
+            q4_w[2u64 + i] = (((i * 3u64 + 1u64) % 16u64) | (((i * 5u64 + 2u64) % 16u64) << 4u64)).to_u8()
+            q4_w[20u64 + i] = (((i * 7u64 + 3u64) % 16u64) | (((i * 2u64 + 9u64) % 16u64) << 4u64)).to_u8()
+            i = i + 1u64
+        }
+        let xq4_f: [f32; 32] = [0.0f32; 32]
+        i = 0u64
+        while i < 32u64 { xq4_f[i] = (i.to_f32() - 12.0f32) * 0.05f32; i = i + 1u64 }
+        let xq4_q8: Vec<u8> = Vec.with_capacity<u8>(34u64)
+        i = 0u64
+        while i < 34u64 { xq4_q8.push(0u8); i = i + 1u64 }
+        ztb_inferer.kernels.quantize_q8_0(xq4_f, mut xq4_q8)
+        let cpu_q4: [f32; 2] = [0.0f32, 0.0f32]
+        ztb_inferer.kernels.matvec_q4_0_q8_0(q4_w.view_of(), xq4_q8.view_of(), mut cpu_q4, 2u64, 32u64)
+        assert MetalGpu.bind_weights(ctx, q4_w.view_of()) == 1u32
+        let gpu_q4: [f32; 2] = [0.0f32, 0.0f32]
+        let empty_q4: [f32; 0] = []
+        assert MetalGpu.quant_matmul(ctx, ztb_inferer.gguf.GGUF_TYPE_Q4_0, 0u64, xq4_f, empty_q4, mut gpu_q4, 1u32, 2u32, 32u32) == 1u32
+        MetalGpu.unbind_weights(ctx)
+        assert (gpu_q4[0u64] - cpu_q4[0u64]).abs() < 0.1f32
+        assert (gpu_q4[1u64] - cpu_q4[1u64]).abs() < 0.1f32
+
+        // 3. Real TZF INT4 parity on Telegram en-ru-uk.tzf (batch=12 -> mm64_h16 & batch=4 -> b4)
+        match try ztb_inferer.weights.load_mmap_ro(
+            "/Users/vedmalex/work/ztb-inferer/models/tinyasr/en-ru-uk.tzf",
+            1024u64,
+        ) {
+            .Ok(map_t) => {
+                let mdl = match try ztb_inferer.tinyasr.parse_tzf(map_t.view_of()) {
+                    .Ok(v) => v
+                    .Err(_) => { let _ = try map_t.close(); assert false; return }
+                }
+                assert MetalGpu.bind_weights(ctx, map_t.view_of()) == 1u32
+                let found_t: bool = false
+                let ti: u64 = 0u64
+                while ti < mdl.tensors.len() && !found_t {
+                    let t = mdl.tensors[ti]
+                    if t.is_int && t.bits == 4u8 && t.rows >= 128u64 && t.cols >= 128u64 {
+                        let batch: u64 = 12u64
+                        let x = ztb_inferer.voxcpm_lm.zeros_f32(batch * t.cols)
+                        let k: u64 = 0u64
+                        while k < batch * t.cols {
+                            x[k] = (((k * 29u64 + 7u64) % 79u64).to_f32() - 39.0f32) * 0.02f32
+                            k = k + 1u64
+                        }
+                        let bias = ztb_inferer.voxcpm_lm.zeros_f32(t.rows)
+                        k = 0u64
+                        while k < t.rows { bias[k] = (k.to_f32() * 0.001f32) - 0.1f32; k = k + 1u64 }
+                        let gpu_o = ztb_inferer.voxcpm_lm.zeros_f32(batch * t.rows)
+                        assert MetalGpu.tzf_int4_matmul(
+                            ctx, t.raw_off, t.scale_off,
+                            if t.scale_is_f16 { 1u32 } else { 0u32 },
+                            t.group.to_u32(), t.row_padded.to_u32(),
+                            x.view_of(), bias.view_of(), mut gpu_o,
+                            batch.to_u32(), t.rows.to_u32(), t.cols.to_u32(),
+                        ) == 1u32
+                        let cpu_o = ztb_inferer.voxcpm_lm.zeros_f32(t.rows)
+                        ztb_inferer.tinyasr.matvec_tzf_int4(map_t.view_of(), t, x.view_of()[11u64 * t.cols..12u64 * t.cols], mut cpu_o)
+                        let dot: f64 = 0.0f64
+                        let na: f64 = 0.0f64
+                        let nb: f64 = 0.0f64
+                        let r: u64 = 0u64
+                        while r < t.rows {
+                            let a: f64 = (cpu_o[r] + bias[r]).to_f64()
+                            let b: f64 = gpu_o[11u64 * t.rows + r].to_f64()
+                            dot = dot + a * b; na = na + a * a; nb = nb + b * b
+                            r = r + 1u64
+                        }
+                        let cos: f64 = dot / ((na * nb).sqrt() + 1.0e-12f64)
+                        assert cos > 0.9999f64
+                        found_t = true
+                    }
+                    ti = ti + 1u64
+                }
+                MetalGpu.unbind_weights(ctx)
+                let _ = try map_t.close()
+                assert found_t
+            }
+            .Err(_) => {}
+        }
     }
 }
