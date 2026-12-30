@@ -5,6 +5,8 @@ pub const GGUF_TYPE_F16: u32 = 1u32
 pub const GGUF_TYPE_Q4_0: u32 = 2u32
 pub const GGUF_TYPE_Q5_0: u32 = 6u32
 pub const GGUF_TYPE_Q8_0: u32 = 8u32
+pub const GGUF_TYPE_Q4_K: u32 = 12u32
+pub const GGUF_TYPE_Q6_K: u32 = 14u32
 
 pub enum GgufError {
     BadMagic
@@ -184,6 +186,8 @@ fn tensor_byte_len(dtype: u32, ne: u64) -> u64 {
     if dtype == GGUF_TYPE_Q4_0 { return (ne / 32u64) * 18u64 }
     if dtype == GGUF_TYPE_Q5_0 { return (ne / 32u64) * 22u64 }
     if dtype == GGUF_TYPE_Q8_0 { return (ne / 32u64) * 34u64 }
+    if dtype == GGUF_TYPE_Q4_K { return (ne / 256u64) * 144u64 }
+    if dtype == GGUF_TYPE_Q6_K { return (ne / 256u64) * 210u64 }
     0u64
 }
 

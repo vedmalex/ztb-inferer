@@ -124,21 +124,26 @@ test "voxcpm fsq_quantize and cfm_cfg_euler_step" {
     assert (lat[1u64] - 5.0f32).abs() < 1.0e-5f32
 }
 
-test "voxcpm2 zero-copy mmap loads real 4.3GB model.safetensors" {
+test "voxcpm zero-copy mmap loads all three Q4_K GGUF models (0.5B, 1.5, 2)" {
+    let paths: [str; 3] = [
+        "/Users/vedmalex/work/ztb-inferer/models/voxcpm-0.5b/voxcpm-0.5b-q4_k.gguf",
+        "/Users/vedmalex/work/ztb-inferer/models/voxcpm1.5/voxcpm1.5-q4_k.gguf",
+        "/Users/vedmalex/work/ztb-inferer/models/voxcpm2/voxcpm2-q4_k.gguf",
+    ]
     provide { std.sys.Host } {
-        let map = match try ztb_inferer.weights.load_mmap_ro(
-            "/Users/vedmalex/work/ztb-inferer/models/voxcpm2/model.safetensors",
-            1024u64,
-        ) {
-            .Ok(m) => m
-            .Err(_) => return
+        let i: u64 = 0u64
+        while i < 3u64 {
+            let map = match try ztb_inferer.weights.load_mmap_ro(paths[i], 1024u64) {
+                .Ok(m) => m
+                .Err(_) => { i = i + 1u64; continue }
+            }
+            let idx = match try ztb_inferer.gguf.parse_gguf(map.view_of()) {
+                .Ok(v) => v
+                .Err(_) => { let _ = try map.close(); assert false; return }
+            }
+            assert idx.tensors.len() > 200u64
+            let _ = try map.close()
+            i = i + 1u64
         }
-        let w = match try load_voxcpm2_safetensors(map.view_of()) {
-            .Ok(v) => v
-            .Err(_) => { let _ = try map.close(); assert false; return }
-        }
-        assert w.n_tensors > 200u64
-        assert w.data_base > 1000u64
-        let _ = try map.close()
     }
 }
