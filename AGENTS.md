@@ -65,3 +65,6 @@
   - `blood lint` — 0 критических предупреждений.
   - `blood build` — сборка без ошибок.
   - Symlinks `.agents/skills`, `.claude/skills`, `.codex/skills` → `../skills` целы.
+- **UI-разработка (`blood-ui`, `blood-ui-testing`, `ui-workflow-qa`, `actor-workflow-da`):**
+  - При любых запросах или изменениях в UI (`ui_app/`) **автоматически** (без напоминания пользователя) фиксировать новые требования, экраны, ключи `wf_*` и гарды в `workflows/UI_ACTIONS.md` и `workflows/server-ui.yaml` синхронно с кодом.
+  - Для изменений переходов/гардов state-machine прогонять `actor-workflow-da`, а после правок UI — headless-тесты `blood test` в `ui_app/` по `blood-ui-testing` и `ui-workflow-qa`.
