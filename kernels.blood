@@ -186,6 +186,97 @@ pub fn matvec_q8_0_par(w_blocks: [u8], x_blocks: [u8], mut out: [f32], rows: u64
     })
 }
 
+// Batched Q8_0 GEMM: reads each weight row ONCE across all `batch` Q8_0 input vectors.
+// Writes output in row-major [rows, batch] layout (out[r * batch + bi]) for lock-free row parallelism.
+// Processes 4 batch vectors per weight block load to maximize L1/register reuse.
+@overflow(wrap)
+pub fn matmul_q8_0_batch_par(
+    w_blocks: [u8],
+    x_blocks: [u8],
+    mut out_rb: [f32],
+    batch: u64,
+    rows: u64,
+    cols: u64,
+) needs { std.tasks.Tasks } {
+    if rows == 0u64 || cols == 0u64 || batch == 0u64 { return }
+    let blocks_per_row: u64 = cols / Q8_0_BLOCK_ELEMS
+    let row_bytes: u64 = blocks_per_row * Q8_0_BLOCK_BYTES
+    if out_rb.len() < rows * batch || x_blocks.len() < batch * row_bytes || w_blocks.len() < rows * row_bytes {
+        return
+    }
+    let r_chunk: u64 = if rows >= 1024u64 { 64u64 } else if rows >= 256u64 { 32u64 } else { 16u64 }
+    let zero_acc: simd<i32, 8> = std.simd.i32x8.splat(0i32)
+
+    std.tasks.par_for_chunks_mut(mut out_rb[0u64..rows * batch], r_chunk * batch, { chunk_idx, mut o_chunk =>
+        let base_row: u64 = chunk_idx * r_chunk
+        let n_r: u64 = o_chunk.len() / batch
+        let lr: u64 = 0u64
+        while lr < n_r {
+            let w_row_off: u64 = (base_row + lr) * row_bytes
+            let o_row_off: u64 = lr * batch
+            let bi: u64 = 0u64
+            while bi + 4u64 <= batch {
+                let s0: f32 = 0.0f32
+                let s1: f32 = 0.0f32
+                let s2: f32 = 0.0f32
+                let s3: f32 = 0.0f32
+                let xb0: u64 = bi * row_bytes
+                let xb1: u64 = (bi + 1u64) * row_bytes
+                let xb2: u64 = (bi + 2u64) * row_bytes
+                let xb3: u64 = (bi + 3u64) * row_bytes
+                let b: u64 = 0u64
+                while b < blocks_per_row {
+                    let boff: u64 = b * Q8_0_BLOCK_BYTES
+                    let woff: u64 = w_row_off + boff
+                    let dw: f32 = read_f16_le(w_blocks, woff)
+                    let vw: simd<i8, 32> = std.simd.i8x32.load(w_blocks, woff + 2u64)
+
+                    let x0: u64 = xb0 + boff
+                    let x1: u64 = xb1 + boff
+                    let x2: u64 = xb2 + boff
+                    let x3: u64 = xb3 + boff
+
+                    let d0: f32 = read_f16_le(x_blocks, x0)
+                    let d1: f32 = read_f16_le(x_blocks, x1)
+                    let d2: f32 = read_f16_le(x_blocks, x2)
+                    let d3: f32 = read_f16_le(x_blocks, x3)
+
+                    let vx0: simd<i8, 32> = std.simd.i8x32.load(x_blocks, x0 + 2u64)
+                    let vx1: simd<i8, 32> = std.simd.i8x32.load(x_blocks, x1 + 2u64)
+                    let vx2: simd<i8, 32> = std.simd.i8x32.load(x_blocks, x2 + 2u64)
+                    let vx3: simd<i8, 32> = std.simd.i8x32.load(x_blocks, x3 + 2u64)
+
+                    let i0: i32 = std.simd.i32x8.reduce_add(std.simd.i8x32.sdot(zero_acc, vw, vx0))
+                    let i1: i32 = std.simd.i32x8.reduce_add(std.simd.i8x32.sdot(zero_acc, vw, vx1))
+                    let i2: i32 = std.simd.i32x8.reduce_add(std.simd.i8x32.sdot(zero_acc, vw, vx2))
+                    let i3: i32 = std.simd.i32x8.reduce_add(std.simd.i8x32.sdot(zero_acc, vw, vx3))
+
+                    s0 = s0 + (dw * d0) * i0.to_f32()
+                    s1 = s1 + (dw * d1) * i1.to_f32()
+                    s2 = s2 + (dw * d2) * i2.to_f32()
+                    s3 = s3 + (dw * d3) * i3.to_f32()
+                    b = b + 1u64
+                }
+                o_chunk[o_row_off + bi] = s0
+                o_chunk[o_row_off + bi + 1u64] = s1
+                o_chunk[o_row_off + bi + 2u64] = s2
+                o_chunk[o_row_off + bi + 3u64] = s3
+                bi = bi + 4u64
+            }
+            while bi < batch {
+                let x_off: u64 = bi * row_bytes
+                o_chunk[o_row_off + bi] = dot_q8_0(
+                    w_blocks[w_row_off..w_row_off + row_bytes],
+                    x_blocks[x_off..x_off + row_bytes],
+                    blocks_per_row,
+                )
+                bi = bi + 1u64
+            }
+            lr = lr + 1u64
+        }
+    })
+}
+
 @overflow(wrap)
 @inline
 pub fn dot_q4_0_q8_0(w_blocks: [u8], x_blocks: [u8], n_blocks: u64) -> f32 {

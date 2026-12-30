@@ -100,7 +100,8 @@ fn run_voxcpm2_with_tokens(
     let load_ms: u64 = (std.perf.now_ns() - t0) / 1000000u64
 
     let t1: u64 = std.perf.now_ns()
-    let latents = ztb_inferer.voxcpm.synthesize_latents(mut eng, map.view_of(), tokens, max_patches, dit_steps, 2.0f32)
+    let ph: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
+    let latents = ztb_inferer.voxcpm.synthesize_latents_timed(mut eng, map.view_of(), tokens, max_patches, dit_steps, 2.0f32, mut ph)
     let latents_ms: u64 = (std.perf.now_ns() - t1) / 1000000u64
     let _ = try map.close()
 
@@ -114,7 +115,11 @@ fn run_voxcpm2_with_tokens(
 
     let audio_ms: u64 = (pcm.len() * 1000u64) / 48000u64
     let n_tok: u64 = tokens.len()
-    let msg = "blood_voxcpm2 tokens=$n_tok frames=$t_frames audio_ms=$audio_ms load_ms=$load_ms latents_ms=$latents_ms vae_ms=$vae_ms out=$out_wav\n"
+    let pf_ms: u64 = ph[0u64]
+    let dit_ms: u64 = ph[1u64]
+    let enc_ms: u64 = ph[2u64]
+    let lms_ms: u64 = ph[3u64]
+    let msg = "blood_voxcpm2 tokens=$n_tok frames=$t_frames audio_ms=$audio_ms load_ms=$load_ms latents_ms=$latents_ms (prefill=$pf_ms dit=$dit_ms enc=$enc_ms lm_step=$lms_ms) vae_ms=$vae_ms out=$out_wav\n"
     std.sys.Stdio.write_out(msg)?
 }
 
