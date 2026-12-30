@@ -2,6 +2,19 @@
 
 Журнал волн разработки, baseline-замеров, коммитов и вердиктов DA/LV (Rule 4).
 
+## 2026-12-30 — Full Metal GPU Coverage Across All Models (`Q5_0`, `Q4_0`, `TZF INT4`, `Gemma 4`, `EmbeddingGemma`, `TinyASR`, `Qwen3`)
+
+- **Новые MSL-шейдеры (`metal_bridge.c`, `metal_gpu.blood`):**
+  - Добавлены `Q5_0` (GGUF type 6) и `Q4_0` (GGUF type 2) во всех вариантах (`1way`, `r4`, `b4`, `mm64_h16`), `gelu_tanh_mul_in_place` (с `clamp(-15, 15)` для защиты от fast-math `tanh` overflow `NaN`), `ztb_metal_ffn_geglu` и `ztb_metal_quant_matmul`.
+  - Добавлены шейдеры `TZF INT4` (`tzf_int4_matmul`, `tzf_int4_matmul_b4`, `tzf_int4_matmul_mm64_h16`) для прямого инференса `TinyASR` по zero-copy `mmap` весам `en-ru-uk.tzf`.
+- **Подключение GPU во все оставшиеся модели (с автоматическим CPU fallback и флагом `ZTB_GPU=0`):**
+  - `tinyasr_zipformer.blood` + `main.blood`: **`402 ms`** за `4.0 s` RU (**`9.95× realtime`** vs `476 ms` CPU) и **`3.09 s`** за `30.0 s` EN `mns-1.mp4` (**`9.72× realtime`** vs `4.36 s` CPU, **+41% быстрее CPU**).
+  - `gemma4.blood`: `qkv_proj` + `ffn_geglu` + `quant_matmul` (`Q8_0`/`Q5_0`/`Q4_0`), проверен точный greedy token parity на `functiongemma_270m_it_q5mix.gguf`.
+  - `embeddinggemma.blood`, `embeddinggemma2.blood`, `causal_lm.blood`, `qwen3_asr.blood`, `qwen3_tts.blood`: подключены `MetalGpu` пути.
+- **Quality Gates:** `blood check` PASS, **`40/40 blood test --release` PASS** (0 fail), коммит `ae34405`.
+
+---
+
 ## 2026-12-30 — 100% Apple Metal GPU Pipeline (`ztb_metal_causal_stack` + Persistent GPU KV-Cache: `2.39×–3.33× RTF`)
 
 - **Полный causal-граф `TSLM (28L) + RALM (8L)` в одном `MTLCommandBuffer` (`metal_bridge.c`, `metal_gpu.blood`, `voxcpm_lm.blood`, `voxcpm.blood`, `main.blood`):**
