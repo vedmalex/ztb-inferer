@@ -2,6 +2,22 @@
 
 Журнал волн разработки, baseline-замеров, коммитов и вердиктов DA/LV (Rule 4).
 
+## 2026-12-30 — Apple Metal Full-Stack GPU Graph (`ztb_metal_bidir_stack`) & Hardware `simdgroup_half8x8→float8x8` MMA (`3.33×–3.68× RTF`)
+
+- **Полный граф трансформера в одном `MTLCommandBuffer` (`metal_bridge.c`, `metal_gpu.blood`, `voxcpm_lm.blood`, `voxcpm.blood`, `main.blood`):**
+  - Устранены ~8,100 синхронизаций CPU↔GPU (`36` sync/step → **1 sync/step**): добавлены MSL-ядра `rms_norm_batch`, `apply_rope_batch`, `bidir_gqa_attn` (онлайн-softmax по `n_seqs` независимым последовательностям) и единая функция `ztb_metal_bidir_stack` (все 12 слоёв `LocDiT`/`LocEnc` + финальный `output_norm` за 1 `memcpy` in, 1 `commit+waitUntilCompleted`, 1 `memcpy` out).
+  - Оптимизированы `Q8_0` и `Q4_K` GEMM под Apple M1 GPU (A/B-свип 8 вариантов):
+    - `batch > 8` (`LocDiT` `b=22`): 8-simdgroup `64×32` hardware `simdgroup_half8x8 → simdgroup_float8x8` MMA (`q8_0_matmul_mm64_h16`, `q4_k_matmul_mm64_h16`, 8 KB TG mem) — **`24.5 ms`** за все 12 слоёв (**4.0× быстрее** 1-way `98.0 ms`, читает 210 MB весов ровно 1 раз).
+    - `batch 5..8` (`LocEnc` `b=5`): 8-way скалярная развёртка на регистрах без барьеров (`q8_0_matmul_b8`, `q4_k_matmul_b8`) — **`13.7 ms`** за все 12 слоёв.
+    - Добавлены `objc_autoreleasePoolPush/Pop`, проверка `MTLCommandBuffer.status == Completed` (безопасный fallback на CPU при GPU OOM) и защита `len >= 16384` в `newBufferWithBytesNoCopy`.
+  - В `main.blood` по умолчанию включён гибридный режим **`hybrid_metal_dit_vae+cpu_lm`** (Metal GPU для `LocDiT`, `LocEnc` и `AudioVAE V2`, CPU NEON `sdot` для `TSLM/RALM`; `ZTB_GPU_LM=1` для полного GPU, `ZTB_GPU_DIT=0` для отключения GPU DiT).
+- **Бенчмарк на фиксированном RU-промпте (`voxcpm2-q8_0.gguf`, `max_patches=45`, `BLOOD_THREADS=6`, под 12.5 GB host swap) + верификация native Blood `TinyASR`:**
+  - **`dit=10` (lossless, `~/Downloads/blood_metal_fullgraph_q8_0_dit10_ru.wav`):** `audio_ms=4160`, `latents_ms=13676` (`prefill=3771`, **`dit=7532`**, **`enc=444`**, `lm_step=1772`), `vae_ms=1616` → **`3.68× RTF`** (`LocDiT` **4.1× быстрее** пред. GPU `30.9 s` и **3.36× быстрее** CPU `25.3 s`; итого **2.52× быстрее** лучшего CPU `9.29×`). TinyASR RU (`612 ms`): *«Все различные отмарамы, особенно те из них, кто утвердился на пути самосознания.»* — **PASS**.
+  - **`dit=5` (fast, `~/Downloads/blood_metal_fullgraph_q8_0_dit5_ru.wav`):** `audio_ms=4000`, `latents_ms=11850` (`prefill=5112`, **`dit=4525`**, **`enc=387`**, `lm_step=1680`), `vae_ms=1479` → **`3.33× RTF`** (`LocDiT` **4.15× быстрее** пред. GPU `18.8 s` и **2.49× быстрее** CPU `11.3 s`; итого **1.86× быстрее** лучшего CPU `6.21×` и **3.65× быстрее** baseline `12.17×`). TinyASR RU (`898 ms`): *«Все различные атморамы, особенно те из них, кто утвердился на пути самосознания.»* — **PASS**.
+- **Quality Gates:** `blood check` PASS, `blood test --release` **38/38 PASS** (включая parity 12-слойного `LocDiT` Q8_0 `bidir_stack` и `Q4_K` `mm64_h16` `cos > 0.9999` vs CPU FP32); `$TMPDIR/ztb_inferer_target` очищен (Rule 7).
+
+---
+
 ## 2026-12-30 — Apple Metal GPU Backend (`metal_bridge.c` + `metal_gpu.blood`) & VoxCPM2 Optimisation
 
 - **Apple Metal GPU (`package.blood`, `metal_bridge.c`, `metal_gpu.blood`):**

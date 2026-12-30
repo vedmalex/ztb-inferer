@@ -33,6 +33,10 @@ pub struct MiniCpmStack {
     pub rope_inv_freq: Vec<f64>
     pub output_norm: Vec<f32>
     pub layers: Vec<MiniCpmLayer>
+    pub gpu_norms: Vec<f32>
+    pub gpu_w_offs: Vec<u64>
+    pub gpu_w_dtypes: Vec<u32>
+    pub gpu_quant_ok: bool
 }
 
 pub struct LmScratch {
@@ -221,6 +225,16 @@ fn linear_with_q8_par(
     }
 }
 
+fn qt_gpu_ok(qt: QTensor) -> bool {
+    if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q8_0 {
+        return (qt.cols % 32u64) == 0u64
+    }
+    if qt.dtype == ztb_inferer.gguf.GGUF_TYPE_Q4_K {
+        return (qt.cols % 256u64) == 0u64
+    }
+    false
+}
+
 pub fn load_stack(
     data: [u8],
     idx: ztb_inferer.gguf.GgufIndex,
@@ -235,23 +249,56 @@ pub fn load_stack(
     move rope_factors: Vec<f32>,
 ) -> MiniCpmStack fails { ztb_inferer.gguf.GgufError } {
     let layers: Vec<MiniCpmLayer> = Vec.with_capacity<MiniCpmLayer>(n_layers)
+    let gpu_norms: Vec<f32> = Vec.with_capacity<f32>((2u64 * n_layers + 1u64) * d_model)
+    let gpu_w_offs: Vec<u64> = Vec.with_capacity<u64>(n_layers * 7u64)
+    let gpu_w_dtypes: Vec<u32> = Vec.with_capacity<u32>(n_layers * 7u64)
+    let gpu_quant_ok: bool = true
     let l: u64 = 0u64
     while l < n_layers {
         let p = "${prefix}.blk.$l."
+        let an = load_f32_vec(data, idx, "${p}attn_norm.weight")?
+        let fn_w = load_f32_vec(data, idx, "${p}ffn_norm.weight")?
+        let wq = load_qt(idx, "${p}attn_q.weight")?
+        let wk = load_qt(idx, "${p}attn_k.weight")?
+        let wv = load_qt(idx, "${p}attn_v.weight")?
+        let wo = load_qt(idx, "${p}attn_output.weight")?
+        let wgate = load_qt(idx, "${p}ffn_gate.weight")?
+        let wup = load_qt(idx, "${p}ffn_up.weight")?
+        let wdown = load_qt(idx, "${p}ffn_down.weight")?
+
+        let ni: u64 = 0u64
+        while ni < d_model { gpu_norms.push(an[ni]); ni = ni + 1u64 }
+        ni = 0u64
+        while ni < d_model { gpu_norms.push(fn_w[ni]); ni = ni + 1u64 }
+
+        gpu_w_offs.push(wq.off);    gpu_w_dtypes.push(wq.dtype)
+        gpu_w_offs.push(wk.off);    gpu_w_dtypes.push(wk.dtype)
+        gpu_w_offs.push(wv.off);    gpu_w_dtypes.push(wv.dtype)
+        gpu_w_offs.push(wo.off);    gpu_w_dtypes.push(wo.dtype)
+        gpu_w_offs.push(wgate.off); gpu_w_dtypes.push(wgate.dtype)
+        gpu_w_offs.push(wup.off);   gpu_w_dtypes.push(wup.dtype)
+        gpu_w_offs.push(wdown.off); gpu_w_dtypes.push(wdown.dtype)
+
+        if !qt_gpu_ok(wq) || !qt_gpu_ok(wk) || !qt_gpu_ok(wv) || !qt_gpu_ok(wo) || !qt_gpu_ok(wgate) || !qt_gpu_ok(wup) || !qt_gpu_ok(wdown) {
+            gpu_quant_ok = false
+        }
+
         layers.push(MiniCpmLayer {
-            attn_norm: load_f32_vec(data, idx, "${p}attn_norm.weight")?,
-            ffn_norm: load_f32_vec(data, idx, "${p}ffn_norm.weight")?,
-            wq: load_qt(idx, "${p}attn_q.weight")?,
-            wk: load_qt(idx, "${p}attn_k.weight")?,
-            wv: load_qt(idx, "${p}attn_v.weight")?,
-            wo: load_qt(idx, "${p}attn_output.weight")?,
-            wgate: load_qt(idx, "${p}ffn_gate.weight")?,
-            wup: load_qt(idx, "${p}ffn_up.weight")?,
-            wdown: load_qt(idx, "${p}ffn_down.weight")?,
+            attn_norm: an,
+            ffn_norm: fn_w,
+            wq: wq,
+            wk: wk,
+            wv: wv,
+            wo: wo,
+            wgate: wgate,
+            wup: wup,
+            wdown: wdown,
         })
         l = l + 1u64
     }
     let out_norm = load_f32_vec(data, idx, "${prefix}.output_norm.weight")?
+    let ni: u64 = 0u64
+    while ni < d_model { gpu_norms.push(out_norm[ni]); ni = ni + 1u64 }
     let half: u64 = head_dim / 2u64
     let inv_freq: Vec<f64> = Vec.with_capacity<f64>(half)
     let base: f64 = 10000.0f64
@@ -275,6 +322,10 @@ pub fn load_stack(
         rope_inv_freq: inv_freq,
         output_norm: out_norm,
         layers: layers,
+        gpu_norms: gpu_norms,
+        gpu_w_offs: gpu_w_offs,
+        gpu_w_dtypes: gpu_w_dtypes,
+        gpu_quant_ok: gpu_quant_ok,
     }
 }
 
@@ -724,6 +775,30 @@ pub fn forward_bidir_batch_scratch(
             compute_rope_cos_sin(t, stack.rope_inv_freq.view_of(), mut cos_all.slice_mut(t * half, (t + 1u64) * half), mut sin_all.slice_mut(t * half, (t + 1u64) * half))
             t = t + 1u64
         }
+    }
+
+    // Full-stack Apple Metal GPU fast path: ALL layers + final output_norm in ONE MTLCommandBuffer!
+    if sc.gpu_ctx != 0u64 && stack.gpu_quant_ok && batch > 0u64 {
+        let ok: u32 = ztb_inferer.metal_gpu.MetalGpu.bidir_stack(
+            sc.gpu_ctx,
+            mut x,
+            stack.gpu_norms.view_of(),
+            cos_all.view_of(),
+            sin_all.view_of(),
+            stack.gpu_w_offs.view_of(),
+            stack.gpu_w_dtypes.view_of(),
+            stack.n_layers.to_u32(),
+            n_seqs.to_u32(),
+            seq_len.to_u32(),
+            d.to_u32(),
+            ffn.to_u32(),
+            stack.n_heads.to_u32(),
+            stack.n_kv_heads.to_u32(),
+            hd.to_u32(),
+            stack.rms_eps,
+            if stack.use_rope { 1u32 } else { 0u32 },
+        )
+        if ok == 1u32 { return }
     }
 
     let max_cols: u64 = if ffn > d { if ffn > q_dim { ffn } else { q_dim } } else { if d > q_dim { d } else { q_dim } }

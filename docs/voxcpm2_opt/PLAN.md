@@ -19,14 +19,23 @@
 | **G1-VAE** | Apple Metal GPU `AudioVAE V2` | `metal_bridge.c` + `metal_gpu.blood`: `vae_conv1d_k1`, `vae_conv1d_dw`, `vae_conv_transpose1d`, `vae_snake1d`, fused `vae_res_unit` | — | **`1409`–`1758`** | `4000`–`4320` | **`0.35×` VAE only** (5.5× faster than CPU SIMD, 15× faster than initial!) | **PASS** | **KEEP (always-on GPU VAE)** |
 | **G2-Full** | Apple Metal GPU `Q8_0` / `Q4_K` LM+DiT | Zero-copy `mmap` (`newBufferWithBytesNoCopy`), fused `qkv_proj` + `ffn_swiglu` (`ZTB_GPU_LM=1`) | `30552` (`dit=5`) / `40891` (`dit=10`) | `1409`–`1758` | `4000`–`4320` | **`7.48×`** (`dit=5`, stable under 12 GB swap) | **PASS** | **KEEP (opt-in `ZTB_GPU_LM=1`)** |
 | **G3-8way** | 8-way batch tiling in MSL `q8_0_matmul` | `float acc[8]` array per threadgroup | `71445` (`dit=5`) / `96429` (`dit=10`) | `2559` | `4000`–`4480` | `16.5×`–`24.8×` | FAIL on `dit=5` | **REJECT** (MSL register spill) |
+| **G4-FullGraph-d10** | Full-stack Metal `bidir_stack` + `64×32` `simdgroup_half8x8→float8x8` MMA (`mm64_h16`) + `b8` scalar (`LocEnc`) | 1 `MTLCommandBuffer` for ALL 12 layers of `LocDiT`/`LocEnc` (eliminating ~8,100 syncs) + `hybrid_metal_dit_vae+cpu_lm` default (`dit=10`, `6T`) | **`13676`** (`3771/7532/444/1772`) | **`1616`** | `4160` | **`3.68×`** (`LocDiT` **4.1× faster** than G2, **3.4× faster** than CPU!) | **PASS** (full RU sentence) | **KEEP (default lossless)** |
+| **G4-FullGraph-d5** | Full-stack Metal `bidir_stack` + `mm64_h16` + `b8` scalar | Same full-graph Metal backend, fast profile (`dit=5`, `6T`) | **`11850`** (`5112/4525/387/1680`) | **`1479`** | `4000` | **`3.33×`** (`LocDiT` **4.15× faster** than G2, **2.49× faster** than CPU!) | **PASS** (full RU sentence) | **KEEP (default fast profile)** |
 
-## STATUS (CPU Plateau & Remaining Levers)
+## Metal Q8_0 Kernel A/B Sweep (12-Layer Stack, 210 MB Q8_0, Warm Per-Call Wall Time)
 
-- **Best Lossless (`dit=10`, `BLOOD_CPU=native --opt 3 --lto thin`, `6T`):** `8.62–9.29 s` per 1 s of 48 kHz audio (down from `12.17 s` baseline; **`24.1–29.0 s`** on `Q4_K` → **~3× faster overall**).
-- **Best Fast Profile (`dit=5`, ASR-verified):** **`6.21 s` per 1 s of 48 kHz audio** (**2.0× faster than `Q8_0` baseline**, **4.0× faster than `Q4_K`**).
-- **Why CPU stops here (verified by phase profile):**
-  - `lm_step` (`TSLM 28L + RALM 8L` = `1.81 GB`) runs at **`62 ms/step`** = **`29.2 GB/s`** effective CPU bandwidth (at Apple M1 practical CPU memory ceiling).
-  - Remaining dominant phases are compute/bandwidth-bound **`LocDiT`** (`25.3 s` at `dit=10`, `11.3 s` at `dit=5` — 70–78% of latent time) and **`AudioVAE V2`** (`6.3–7.8 s` — 20–27% of total time).
-- **Next out-of-scope lever (for `< 1.5–2.0 s` per 1 s audio):**
-  1. **Apple Metal GPU offload** for `LocDiT` GEMM + `AudioVAE V2` ConvTranspose1d/Conv1d (M1 GPU has ~2.6 TFLOPS FP16/FP32 and full 68 GB/s unified memory bandwidth).
-  2. **Swap hygiene:** Host currently has `12.4 GB` swap used on 16 GB RAM; freeing RAM prevents occasional page-cache eviction of the `2.6 GB` `voxcpm2-q8_0.gguf`.
+| Kernel Variant | `LocDiT` (`batch=22`, 12L) | `LocEnc` (`batch=5`, 12L) | Notes |
+|---|---:|---:|---|
+| `q8_0_matmul` (1-way baseline) | `98.0 ms` | `24.7 ms` | Re-reads weights 22× |
+| `q8_0_matmul_b4` (4 scalar regs, 4 SGs) | `46.2 ms` | `16.0 ms` | 6 tiles for `b=22` |
+| `q8_0_matmul_b8` (8 scalar regs, 4 SGs, 0 barriers) | `39.2 ms` | **`13.7 ms`** | **Winner for `batch 5..8`** (1 pass, 0 barriers) |
+| `q8_0_matmul_mm32_f32` (`32×32`, `simdgroup_float8x8`) | `38.4 ms` | `27.7 ms` | 1 pass over `W` |
+| `q8_0_matmul_mm32_h16` (`32×32`, `simdgroup_half8x8→f32`) | `34.8 ms` | `26.4 ms` | 4 KB TG mem |
+| **`q8_0_matmul_mm64_h16` (`64×32`, 8 SGs, `simdgroup_half8x8→f32`)** | **`24.5 ms`** | `14.4 ms` | **Winner for `batch > 8` (`4.0×` faster than 1-way!)** |
+
+## STATUS (Apple Metal Full-Graph Hybrid Default)
+
+- **Best Lossless (`dit=10`, default `hybrid_metal_dit_vae+cpu_lm`, `6T`):** **`3.68 s` per 1 s of 48 kHz audio** (`dit=7.53 s`, `enc=0.44 s`, `vae=1.62 s` — down from `12.17 s` baseline **`3.31×` overall**, and **`2.52×` faster than best CPU `E4-d10`**).
+- **Best Fast Profile (`dit=5`, default `hybrid_metal_dit_vae+cpu_lm`, `6T`, ASR-verified):** **`3.33 s` per 1 s of 48 kHz audio** (`dit=4.53 s`, `enc=0.39 s`, `vae=1.48 s` — **`3.65×` faster than baseline**, **`1.86×` faster than best CPU `E4-d5`**, **`2.25×` faster than prev GPU `G2-Full`**).
+- **Remaining dominant phases:** `prefill` (`3.8–5.1 s`, CPU `TSLM+RALM` 36L on 53 tokens) and `lm_step` (`1.7 s`, CPU bandwidth ceiling at `62 ms/step`). Offloading `TSLM+RALM` prefill to Metal `mm64_h16` is the next lever for `< 2.5×` RTF.
+- **Swap hygiene:** All runs above were measured under `12.5 GB` host swap used on 16 GB RAM; freeing RAM removes cold page-in latency (~`1.8 s` on first `LocDiT` call).

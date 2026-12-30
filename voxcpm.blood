@@ -380,15 +380,17 @@ fn dequant_token_embd(data: [u8], te: ztb_inferer.voxcpm_lm.QTensor, tok_id: u64
 }
 
 // End-to-end VoxCPM2 patch synthesis with phase timing stats & Metal GPU acceleration:
+// dit_gpu_ctx controls LocDiT + LocEnc full-stack GPU; lm_gpu_ctx controls TSLM + RALM GPU.
 // stats_ms[0]=prefill_ms, [1]=dit_ms, [2]=locenc_ms, [3]=lm_step_ms
-pub fn synthesize_latents_gpu(
+pub fn synthesize_latents_hybrid(
     mut eng: VoxCpm2Engine,
     data: [u8],
     tokens: [u32],
     max_patches: u64,
     dit_steps: u64,
     cfg_rate: f32,
-    gpu_ctx: u64,
+    dit_gpu_ctx: u64,
+    lm_gpu_ctx: u64,
     mut stats_ms: [u64],
 ) -> Vec<f32> needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
     let h_dim: u64 = eng.config.hidden_size
@@ -414,11 +416,11 @@ pub fn synthesize_latents_gpu(
         eng.config.num_kv_heads * eng.config.head_dim,
         eng.tslm_kv.max_seq, eng.config.head_dim,
     )
-    lm_sc.gpu_ctx = gpu_ctx
+    lm_sc.gpu_ctx = lm_gpu_ctx
     let dit_sc = ztb_inferer.voxcpm_lm.init_lm_scratch(
         dh, 4096u64, 16u64 * 128u64, 2u64 * 128u64, 16u64, 128u64,
     )
-    dit_sc.gpu_ctx = gpu_ctx
+    dit_sc.gpu_ctx = dit_gpu_ctx
 
     let tok_emb = ztb_inferer.voxcpm_lm.zeros_f32(h_dim)
     let lm_h = ztb_inferer.voxcpm_lm.zeros_f32(h_dim)
@@ -585,6 +587,19 @@ pub fn synthesize_latents_gpu(
         stats_ms[3u64] = lm_step_ns / 1000000u64
     }
     all_latents
+}
+
+pub fn synthesize_latents_gpu(
+    mut eng: VoxCpm2Engine,
+    data: [u8],
+    tokens: [u32],
+    max_patches: u64,
+    dit_steps: u64,
+    cfg_rate: f32,
+    gpu_ctx: u64,
+    mut stats_ms: [u64],
+) -> Vec<f32> needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
+    synthesize_latents_hybrid(mut eng, data, tokens, max_patches, dit_steps, cfg_rate, gpu_ctx, gpu_ctx, mut stats_ms)
 }
 
 pub fn synthesize_latents_timed(

@@ -98,24 +98,33 @@ fn run_voxcpm2_with_tokens(
         }
     }
     let gpu_ctx: u64 = ztb_inferer.metal_gpu.MetalGpu.init()
+    let use_gpu_dit: bool = true
+    match std.sys.Env.var("ZTB_GPU_DIT") {
+        .Some(v) => { if v == "0" { use_gpu_dit = false } }
+        .None => {}
+    }
     let use_gpu_lm: bool = false
     match std.sys.Env.var("ZTB_GPU_LM") {
         .Some(v) => { if v == "1" { use_gpu_lm = true } }
         .None => {}
     }
+    let dit_gpu_ctx: u64 = 0u64
     let lm_gpu_ctx: u64 = 0u64
-    if use_gpu_lm && gpu_ctx != 0u64 {
+    let weights_bound: bool = false
+    if (use_gpu_dit || use_gpu_lm) && gpu_ctx != 0u64 {
         if ztb_inferer.metal_gpu.MetalGpu.bind_weights(gpu_ctx, map.view_of()) == 1u32 {
-            lm_gpu_ctx = gpu_ctx
+            weights_bound = true
+            if use_gpu_dit { dit_gpu_ctx = gpu_ctx }
+            if use_gpu_lm { lm_gpu_ctx = gpu_ctx }
         }
     }
     let load_ms: u64 = (std.perf.now_ns() - t0) / 1000000u64
 
     let t1: u64 = std.perf.now_ns()
     let ph: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
-    let latents = ztb_inferer.voxcpm.synthesize_latents_gpu(mut eng, map.view_of(), tokens, max_patches, dit_steps, 2.0f32, lm_gpu_ctx, mut ph)
+    let latents = ztb_inferer.voxcpm.synthesize_latents_hybrid(mut eng, map.view_of(), tokens, max_patches, dit_steps, 2.0f32, dit_gpu_ctx, lm_gpu_ctx, mut ph)
     let latents_ms: u64 = (std.perf.now_ns() - t1) / 1000000u64
-    if lm_gpu_ctx != 0u64 { ztb_inferer.metal_gpu.MetalGpu.unbind_weights(lm_gpu_ctx) }
+    if weights_bound { ztb_inferer.metal_gpu.MetalGpu.unbind_weights(gpu_ctx) }
     let _ = try map.close()
 
     let t_frames: u64 = latents.len() / 64u64
@@ -132,7 +141,15 @@ fn run_voxcpm2_with_tokens(
     let dit_ms: u64 = ph[1u64]
     let enc_ms: u64 = ph[2u64]
     let lms_ms: u64 = ph[3u64]
-    let backend = if lm_gpu_ctx != 0u64 { "metal_full" } else if gpu_ctx != 0u64 { "hybrid_cpu_sdot+metal_vae" } else { "cpu" }
+    let backend = if lm_gpu_ctx != 0u64 && dit_gpu_ctx != 0u64 {
+        "metal_full"
+    } else if dit_gpu_ctx != 0u64 {
+        "hybrid_metal_dit_vae+cpu_lm"
+    } else if gpu_ctx != 0u64 {
+        "hybrid_cpu_sdot+metal_vae"
+    } else {
+        "cpu"
+    }
     let msg = "blood_voxcpm2 backend=$backend tokens=$n_tok frames=$t_frames audio_ms=$audio_ms load_ms=$load_ms latents_ms=$latents_ms (prefill=$pf_ms dit=$dit_ms enc=$enc_ms lm_step=$lms_ms) vae_ms=$vae_ms out=$out_wav\n"
     std.sys.Stdio.write_out(msg)?
 }
