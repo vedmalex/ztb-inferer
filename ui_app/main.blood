@@ -551,97 +551,168 @@ fn detect_macos_dark() -> bool needs { std.sys.Process } {
 fn draw(s: AppState, mut v: ui.View<Msg>) {
     let dark: bool = is_dark_active(s)
     let theme_tok = if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
-    let bg_root = if dark {
-        v.style(ui.Style { bg: .Some(ui.Color { r: 0.09f32, g: 0.10f32, b: 0.13f32, a: 1.0f32 }), pad: ui.Insets.all(16.0f32) })
-    } else {
-        v.style(ui.Style { bg: .Some(ui.Color { r: 0.95f32, g: 0.96f32, b: 0.98f32, a: 1.0f32 }), pad: ui.Insets.all(16.0f32) })
-    }
-    let bg_card = if dark {
-        v.style(ui.Style { bg: .Some(ui.Color { r: 0.14f32, g: 0.16f32, b: 0.20f32, a: 1.0f32 }), radius: 8.0f32, pad: ui.Insets.all(12.0f32) })
-    } else {
-        v.style(ui.Style { bg: .Some(ui.Color { r: 1.00f32, g: 1.00f32, b: 1.00f32, a: 1.0f32 }), radius: 8.0f32, pad: ui.Insets.all(12.0f32) })
-    }
-    let st_title = if dark {
-        v.style(ui.Style { color: .Some(ui.Color { r: 0.95f32, g: 0.96f32, b: 0.98f32, a: 1.0f32 }) })
-    } else {
-        v.style(ui.Style { color: .Some(ui.Color { r: 0.10f32, g: 0.12f32, b: 0.16f32, a: 1.0f32 }) })
-    }
-    let st_muted = if dark {
-        v.style(ui.Style { color: .Some(ui.Color { r: 0.65f32, g: 0.69f32, b: 0.76f32, a: 1.0f32 }) })
-    } else {
-        v.style(ui.Style { color: .Some(ui.Color { r: 0.36f32, g: 0.40f32, b: 0.48f32, a: 1.0f32 }) })
-    }
-    let st_ok = if dark {
-        v.style(ui.Style { color: .Some(ui.Color { r: 0.32f32, g: 0.85f32, b: 0.52f32, a: 1.0f32 }) })
-    } else {
-        v.style(ui.Style { color: .Some(ui.Color { r: 0.08f32, g: 0.55f32, b: 0.28f32, a: 1.0f32 }) })
-    }
-    let st_err = if dark {
-        v.style(ui.Style { color: .Some(ui.Color { r: 0.95f32, g: 0.38f32, b: 0.38f32, a: 1.0f32 }) })
-    } else {
-        v.style(ui.Style { color: .Some(ui.Color { r: 0.78f32, g: 0.14f32, b: 0.16f32, a: 1.0f32 }) })
-    }
 
-    v.col("root", ui.Box { h: .Fill, gap: 12.0f32, style: bg_root }) { mut v =>
+    let c_root = if dark { ui.Color { r: 0.07f32, g: 0.08f32, b: 0.11f32, a: 1.0f32 } } else { ui.Color { r: 0.94f32, g: 0.95f32, b: 0.97f32, a: 1.0f32 } }
+    let c_card = if dark { ui.Color { r: 0.12f32, g: 0.14f32, b: 0.18f32, a: 1.0f32 } } else { ui.Color { r: 1.00f32, g: 1.00f32, b: 1.00f32, a: 1.0f32 } }
+    let c_sub = if dark { ui.Color { r: 0.16f32, g: 0.18f32, b: 0.24f32, a: 1.0f32 } } else { ui.Color { r: 0.96f32, g: 0.97f32, b: 0.99f32, a: 1.0f32 } }
+    let c_border = if dark { ui.Color { r: 0.22f32, g: 0.25f32, b: 0.33f32, a: 1.0f32 } } else { ui.Color { r: 0.84f32, g: 0.87f32, b: 0.92f32, a: 1.0f32 } }
+    let c_title = if dark { ui.Color { r: 0.96f32, g: 0.97f32, b: 0.99f32, a: 1.0f32 } } else { ui.Color { r: 0.09f32, g: 0.11f32, b: 0.15f32, a: 1.0f32 } }
+    let c_muted = if dark { ui.Color { r: 0.62f32, g: 0.67f32, b: 0.76f32, a: 1.0f32 } } else { ui.Color { r: 0.38f32, g: 0.43f32, b: 0.52f32, a: 1.0f32 } }
+    let c_accent = if dark { ui.Color { r: 0.35f32, g: 0.56f32, b: 0.98f32, a: 1.0f32 } } else { ui.Color { r: 0.18f32, g: 0.44f32, b: 0.92f32, a: 1.0f32 } }
+    let c_ok = if dark { ui.Color { r: 0.26f32, g: 0.84f32, b: 0.52f32, a: 1.0f32 } } else { ui.Color { r: 0.08f32, g: 0.56f32, b: 0.30f32, a: 1.0f32 } }
+    let c_err = if dark { ui.Color { r: 0.96f32, g: 0.38f32, b: 0.40f32, a: 1.0f32 } } else { ui.Color { r: 0.80f32, g: 0.15f32, b: 0.18f32, a: 1.0f32 } }
+    let c_purple = if dark { ui.Color { r: 0.72f32, g: 0.48f32, b: 0.98f32, a: 1.0f32 } } else { ui.Color { r: 0.48f32, g: 0.22f32, b: 0.82f32, a: 1.0f32 } }
+
+    let bg_root = v.style(ui.Style { bg: .Some(c_root), pad: ui.Insets.all(18.0f32) })
+    let bg_card = v.style(ui.Style {
+        bg: .Some(c_card),
+        border: .Some(c_border),
+        border_w: 1.0f32,
+        radius: 12.0f32,
+        corners: .Squircle,
+        pad: ui.Insets.all(14.0f32),
+    })
+    let bg_kpi = v.style(ui.Style {
+        bg: .Some(c_sub),
+        border: .Some(c_border),
+        border_w: 1.0f32,
+        radius: 10.0f32,
+        corners: .Squircle,
+        pad: ui.Insets.all(12.0f32),
+    })
+    let pill_ok = v.style(ui.Style {
+        bg: .Some(ui.Color { r: 0.10f32, g: 0.32f32, b: 0.20f32, a: if dark { 0.85f32 } else { 0.15f32 } }),
+        border: .Some(c_ok),
+        border_w: 1.0f32,
+        corners: .Capsule,
+        pad: ui.Insets.xy(10.0f32, 4.0f32),
+    })
+    let pill_idle = v.style(ui.Style {
+        bg: .Some(c_sub),
+        border: .Some(c_border),
+        border_w: 1.0f32,
+        corners: .Capsule,
+        pad: ui.Insets.xy(10.0f32, 4.0f32),
+    })
+    let pill_err = v.style(ui.Style {
+        bg: .Some(ui.Color { r: 0.38f32, g: 0.10f32, b: 0.12f32, a: if dark { 0.85f32 } else { 0.15f32 } }),
+        border: .Some(c_err),
+        border_w: 1.0f32,
+        corners: .Capsule,
+        pad: ui.Insets.xy(10.0f32, 4.0f32),
+    })
+    let st_title = v.style(ui.Style { color: .Some(c_title) })
+    let st_muted = v.style(ui.Style { color: .Some(c_muted) })
+    let st_accent = v.style(ui.Style { color: .Some(c_accent) })
+    let st_ok = v.style(ui.Style { color: .Some(c_ok) })
+    let st_err = v.style(ui.Style { color: .Some(c_err) })
+    let st_purple = v.style(ui.Style { color: .Some(c_purple) })
+
+    v.col("root", ui.Box { h: .Fill, gap: 14.0f32, style: bg_root }) { mut v =>
         // Header bar
         v.row("header", ui.Box { gap: 12.0f32, align: .Center, style: bg_card }) { mut v =>
-            v.text("hdr_title", "ztb-inferer Control Plane", st_title)
-            let status_txt = match s.status {
-                ServerStatus.Stopped => "STOPPED"
-                ServerStatus.Starting => "STARTING..."
-                ServerStatus.Running => "RUNNING"
-                ServerStatus.Stopping => "STOPPING..."
-                ServerStatus.Error => "ERROR"
+            v.col("hdr_brand", ui.Box { gap: 2.0f32 }) { mut v =>
+                v.text("hdr_title", "ztb-inferer Control Plane", st_title)
+                let p = s.port
+                v.text("hdr_addr", "http://127.0.0.1:$p  •  Blood Metal GPU", st_muted)
             }
-            let st_badge = if s.status == ServerStatus.Running { st_ok } else if s.status == ServerStatus.Error { st_err } else { st_muted }
-            v.text("hdr_status", status_txt, st_badge)
-            let p = s.port
-            v.text("hdr_addr", "127.0.0.1:$p", st_muted)
+            let status_txt = match s.status {
+                ServerStatus.Stopped => "● STOPPED"
+                ServerStatus.Starting => "◌ STARTING..."
+                ServerStatus.Running => "● RUNNING"
+                ServerStatus.Stopping => "◌ STOPPING..."
+                ServerStatus.Error => "▲ ERROR"
+            }
+            let pill_st = if s.status == ServerStatus.Running { pill_ok } else if s.status == ServerStatus.Error { pill_err } else { pill_idle }
+            let txt_st = if s.status == ServerStatus.Running { st_ok } else if s.status == ServerStatus.Error { st_err } else { st_muted }
+            v.row("hdr_pill", ui.Box { style: pill_st }) { mut v =>
+                v.text("hdr_status", status_txt, txt_st)
+            }
             if s.status == ServerStatus.Stopped || s.status == ServerStatus.Error {
-                v.button("wf_01_start_server", "Start Server", Msg.StartServer)
+                v.button("wf_01_start_server", "▶ Start Server", Msg.StartServer)
             } else {
-                v.button("wf_01_stop_server", "Stop Server", Msg.StopServer)
+                v.button("wf_01_stop_server", "■ Stop Server", Msg.StopServer)
             }
             ui.kit.switch(mut v, "wf_01_toggle_gpu", "Metal GPU", s.use_gpu, Msg.ToggleGpu, theme_tok)
             let theme_lbl = match s.theme_mode {
-                ThemeMode.System => if dark { "Theme: System (Dark)" } else { "Theme: System (Light)" }
-                ThemeMode.Light => "Theme: Light"
-                ThemeMode.Dark => "Theme: Dark"
+                ThemeMode.System => if dark { "◐ System (Dark)" } else { "◐ System (Light)" }
+                ThemeMode.Light => "☀ Light"
+                ThemeMode.Dark => "☾ Dark"
             }
             v.button("wf_01_cycle_theme", theme_lbl, Msg.CycleTheme)
         }
 
         // Tabs row
         v.row("tabs", ui.Box { gap: 8.0f32 }) { mut v =>
-            v.button("wf_01_tab_overview", "Overview", Msg.SelectTab(Tab.Overview))
-            v.button("wf_01_tab_models", "Models & Paths", Msg.SelectTab(Tab.Models))
-            v.button("wf_01_tab_settings", "Settings & Auth", Msg.SelectTab(Tab.Settings))
-            v.button("wf_01_tab_logs", "Logs", Msg.SelectTab(Tab.Logs))
+            let t1 = if s.tab == Tab.Overview { "● Overview" } else { "Overview" }
+            let t2 = if s.tab == Tab.Models { "● Models & Paths" } else { "Models & Paths" }
+            let t3 = if s.tab == Tab.Settings { "● Settings & Auth" } else { "Settings & Auth" }
+            let t4 = if s.tab == Tab.Logs { "● Logs" } else { "Logs" }
+            v.button("wf_01_tab_overview", t1, Msg.SelectTab(Tab.Overview))
+            v.button("wf_01_tab_models", t2, Msg.SelectTab(Tab.Models))
+            v.button("wf_01_tab_settings", t3, Msg.SelectTab(Tab.Settings))
+            v.button("wf_01_tab_logs", t4, Msg.SelectTab(Tab.Logs))
         }
 
         // Body
         match s.tab {
             Tab.Overview => {
-                v.col("overview", ui.Box { gap: 10.0f32, style: bg_card }) { mut v =>
+                v.col("overview", ui.Box { gap: 12.0f32 }) { mut v =>
                     if s.last_error.len() > 0u64 {
                         let e = s.last_error
-                        v.text("ov_err", "Error: $e", st_err)
+                        v.row("ov_err_box", ui.Box { style: pill_err }) { mut v =>
+                            v.text("ov_err", "Error: $e", st_err)
+                        }
                     }
+                    // 4 KPI Cards Row
                     let up = s.uptime_s
                     let tot = s.total_req
                     let ok = s.ok_2xx
                     let e401 = s.err_401
                     let e5 = s.err_5xx
                     let lat = s.avg_latency_ms
-                    v.text("ov_stats", "Uptime: ${up}s  |  Requests: $tot (2xx: $ok, 401: $e401, 5xx: $e5)  |  Avg Latency: ${lat} ms", st_title)
-                    let auth_txt = if !s.auth_enabled { "Open (no key)" } else if s.allow_localhost_no_auth { "Bearer Auth (Localhost Open)" } else { "Bearer Auth (Strict)" }
-                    v.text("ov_auth", "Auth Policy: $auth_txt", st_muted)
-                    let stt_lbl = resolve_label(s.discovered.view_of(), ModelRole.Stt, s.pinned_stt)
-                    let tts_lbl = resolve_label(s.discovered.view_of(), ModelRole.Tts, s.pinned_tts)
-                    let emb_lbl = resolve_label(s.discovered.view_of(), ModelRole.Embed, s.pinned_embed)
-                    v.text("ov_stt", "STT:   $stt_lbl", st_title)
-                    v.text("ov_tts", "TTS:   $tts_lbl", st_title)
-                    v.text("ov_emb", "Embed: $emb_lbl", st_title)
+                    v.row("kpi_row", ui.Box { gap: 10.0f32 }) { mut v =>
+                        v.col("kpi_uptime", ui.Box { gap: 4.0f32, style: bg_kpi }) { mut v =>
+                            v.text("kpi_up_l", "UPTIME", st_muted)
+                            v.text("kpi_up_v", "${up} s", st_title)
+                        }
+                        v.col("kpi_req", ui.Box { gap: 4.0f32, style: bg_kpi }) { mut v =>
+                            v.text("kpi_rq_l", "REQUESTS (2XX)", st_muted)
+                            v.text("kpi_rq_v", "$tot  ($ok ok)", st_ok)
+                        }
+                        v.col("kpi_err", ui.Box { gap: 4.0f32, style: bg_kpi }) { mut v =>
+                            v.text("kpi_er_l", "AUTH 401 / 5XX", st_muted)
+                            v.text("kpi_er_v", "$e401 / $e5", if e401 > 0u64 || e5 > 0u64 { st_err } else { st_title })
+                        }
+                        v.col("kpi_lat", ui.Box { gap: 4.0f32, style: bg_kpi }) { mut v =>
+                            v.text("kpi_lt_l", "AVG LATENCY", st_muted)
+                            v.text("kpi_lt_v", "${lat} ms", st_accent)
+                        }
+                    }
+
+                    // Active Models & Auth Card
+                    v.col("ov_models_card", ui.Box { gap: 10.0f32, style: bg_card }) { mut v =>
+                        let auth_txt = if !s.auth_enabled { "Open (no API key required)" } else if s.allow_localhost_no_auth { "Bearer Auth (Localhost 127.0.0.1 Open)" } else { "Bearer Auth (Strict)" }
+                        v.row("ov_auth_row", ui.Box { gap: 8.0f32, align: .Center }) { mut v =>
+                            v.text("ov_auth_k", "Security Policy:", st_muted)
+                            v.text("ov_auth", auth_txt, if s.auth_enabled { st_ok } else { st_accent })
+                        }
+                        let stt_lbl = resolve_label(s.discovered.view_of(), ModelRole.Stt, s.pinned_stt)
+                        let tts_lbl = resolve_label(s.discovered.view_of(), ModelRole.Tts, s.pinned_tts)
+                        let emb_lbl = resolve_label(s.discovered.view_of(), ModelRole.Embed, s.pinned_embed)
+                        v.row("ov_stt_row", ui.Box { gap: 10.0f32, style: bg_kpi }) { mut v =>
+                            v.text("ov_stt_b", "STT", st_accent)
+                            v.text("ov_stt", stt_lbl, st_title)
+                        }
+                        v.row("ov_tts_row", ui.Box { gap: 10.0f32, style: bg_kpi }) { mut v =>
+                            v.text("ov_tts_b", "TTS", st_purple)
+                            v.text("ov_tts", tts_lbl, st_title)
+                        }
+                        v.row("ov_emb_row", ui.Box { gap: 10.0f32, style: bg_kpi }) { mut v =>
+                            v.text("ov_emb_b", "EMBED", st_ok)
+                            v.text("ov_emb", emb_lbl, st_title)
+                        }
+                    }
                 }
             }
             Tab.Models => {
