@@ -116,6 +116,8 @@ pub struct AppState {
     pub err_4xx: u64
     pub err_5xx: u64
     pub avg_latency_ms: u64
+    pub rss_mb: str
+    pub cpu_pct: str
     pub sandbox_stt_in: str
     pub sandbox_tts_text: str
     pub sandbox_tts_out: str
@@ -319,6 +321,8 @@ pub fn initial_state_offline() -> AppState {
         err_4xx: 0u64,
         err_5xx: 0u64,
         avg_latency_ms: 0u64,
+        rss_mb: "0 MB",
+        cpu_pct: "0.0%",
         sandbox_stt_in: "/Users/vedmalex/Downloads/blood_metal_allgpu_q8_0_dit10_ru.wav",
         sandbox_tts_text: "Привет! Проверка синтеза речи.",
         sandbox_tts_out: "/Users/vedmalex/Downloads/sandbox_tts.wav",
@@ -716,6 +720,23 @@ fn push_job(mut s: AppState, kind: str, target: str, status: str, dur_ms: u64) n
     }
 }
 
+fn poll_server_metrics(mut s: AppState) needs { std.sys.Process } {
+    match run_curl_capture("if [ -f /tmp/ztb_inferer_ui.pid ]; then ps -o rss= -p $(cat /tmp/ztb_inferer_ui.pid) | awk '{printf \"%.1f MB\", $1/1024}'; fi") {
+        .Some(v) => {
+            let t = trim_str(v)
+            if t.len() > 0u64 { s.rss_mb = t }
+        }
+        .None => {}
+    }
+    match run_curl_capture("if [ -f /tmp/ztb_inferer_ui.pid ]; then ps -o %cpu= -p $(cat /tmp/ztb_inferer_ui.pid) | awk '{printf \"%.1f%%\", $1}'; fi") {
+        .Some(v) => {
+            let t = trim_str(v)
+            if t.len() > 0u64 { s.cpu_pct = t }
+        }
+        .None => {}
+    }
+}
+
 fn detect_macos_dark() -> bool needs { std.sys.Process } {
     let cmd = std.sys.command("defaults")
     std.sys.arg(mut cmd, "read")
@@ -869,6 +890,14 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                         v.col("kpi_lat", ui.Box { gap: 4.0f32, style: bg_kpi }) { mut v =>
                             v.text("kpi_lt_l", "AVG LATENCY", st_muted)
                             v.text("kpi_lt_v", "${lat} ms", st_accent)
+                        }
+                        v.col("kpi_mem", ui.Box { gap: 4.0f32, style: bg_kpi }) { mut v =>
+                            v.text("kpi_mm_l", "MEMORY (RSS)", st_muted)
+                            v.text("kpi_mm_v", s.rss_mb, st_purple)
+                        }
+                        v.col("kpi_cpu", ui.Box { gap: 4.0f32, style: bg_kpi }) { mut v =>
+                            v.text("kpi_cp_l", "CPU LOAD", st_muted)
+                            v.text("kpi_cp_v", s.cpu_pct, st_ok)
                         }
                     }
 
@@ -1025,7 +1054,7 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
     }
 }
 
-fn on_live(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs } {
+fn on_live(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Fs } {
     match msg {
         Msg.StartServer => {
             apply_msg(mut s, Msg.StartServer)
@@ -1037,6 +1066,8 @@ fn on_live(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.
                     push_log(mut s, "ERR", "Port $p is already in use by another process")
                 } else if spawn_real_server(s.port, s.use_gpu) {
                     apply_msg(mut s, Msg.ServerBoundOk)
+                    poll_server_metrics(mut s)
+                    cmds.after(std.time.seconds(1), Msg.Tick)
                 } else {
                     apply_msg(mut s, Msg.ServerBindFailed)
                 }
@@ -1045,7 +1076,16 @@ fn on_live(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.
         Msg.StopServer => {
             apply_msg(mut s, Msg.StopServer)
             stop_real_server()
+            s.rss_mb = "0 MB"
+            s.cpu_pct = "0.0%"
             apply_msg(mut s, Msg.ServerStoppedOk)
+        }
+        Msg.Tick => {
+            apply_msg(mut s, Msg.Tick)
+            if s.status == ServerStatus.Running {
+                poll_server_metrics(mut s)
+                cmds.after(std.time.seconds(1), Msg.Tick)
+            }
         }
         Msg.ApplyPort => {
             let was_running: bool = s.status == ServerStatus.Running
