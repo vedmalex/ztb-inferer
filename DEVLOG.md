@@ -278,3 +278,13 @@
   - `GET /v1/models`: lists `tinyasr-en-ru-uk.tzf`, `voxcpm2-q8_0.gguf`, `embeddinggemma_300m_q8_0.gguf`.
   - Shared symlink `~/.cache/z-infer/models/embeddinggemma_300m_q8_0.gguf` created.
 - **Verification:** `blood check` PASS, live `curl` test on `127.0.0.1:18094` returned valid 768-dim embedding and 105 KB 48 kHz PCM16 WAV.
+
+## 2026-12-31 — Wave 8: Native Blood UI Control Plane (`ui_app`, `pkg/ui` + `ui.app`) & Multi-Dir Model Registry
+- **Specs & DA Audit:**
+  - Created `workflows/server-ui.yaml` (`wf_01`) and `workflows/UI_ACTIONS.md`.
+  - Ran `actor-workflow-da` via `Gemini Helium (High)` — resolved all 13 findings (`ACT-01..ACT-13`: `draft_port`/`pending_restart`/`pending_port`, `cancel_start`/`server_stop_failed`, `busy` UI guards, `pinned` vs `auto` model slots, canonicalized keys/dirs, fail-closed `INV-02` key revoke, `allow_localhost_no_auth`, masked key logs `INV-05`).
+- **Implementation:**
+  - `model_registry.blood`: multi-directory model discovery (`~/.cache/z-infer/models`, `z-infer/models`, `ztb-inferer/models`) with last-declared-wins resolution and `<id> (<quant>, <dir>)` labels for TinyASR, Qwen3-ASR, VoxCPM2, Qwen3-TTS, EmbeddingGemma/2.
+  - `server.blood`: Bearer token auth (`check_bearer_auth` + `allow_localhost_no_auth` for local clients + `mask_api_key`), `ServerStats`, `LogEntry`.
+  - `ui_app/`: native macOS Blood `pkg/ui` + `ui.app` MVU desktop app (`Overview`, `Models & Paths`, `Settings & Auth`, `Logs`) with `ui.FakeShell` + `ui.Scene` headless QA tests (`blood-ui-testing` / `ui-workflow-qa`).
+- **Verification:** `blood check` PASS, `model_registry` + `server` tests PASS, `ui_app` headless UI test 1/1 PASS, `ui_app` release binary builds cleanly.

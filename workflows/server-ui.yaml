@@ -1,0 +1,189 @@
+id: wf_01
+workflow: server-ui
+version: "1.1"
+description: >
+  Declarative state machine for ztb-inferer-ui (native Blood pkg/ui desktop control plane)
+  managing the embedded OpenAI-compatible HTTP server, multi-directory model discovery
+  (last-declared wins + explicit "(quant, path)" selection), API key authentication with
+  optional localhost bypass, live stats, and ring-buffer logs.
+
+actors:
+  - id: operator
+    description: Local macOS user controlling the server via ztb-inferer-ui
+  - id: server_runtime
+    description: Embedded HTTP server background task lifecycle callbacks
+  - id: api_client
+    description: External or local HTTP client (e.g. giga-pisar, curl) calling /health and /v1/*
+
+states:
+  - stopped
+  - starting
+  - running
+  - stopping
+  - error
+
+initial_state: stopped
+
+entities:
+  server:
+    status: stopped | starting | running | stopping | error
+    port: u16 (1024..65535, default 8093)
+    draft_port: u16 (1024..65535, default 8093)
+    pending_restart: bool (default false)
+    pending_port: option<u16>
+    last_error: option<string>
+    use_gpu: bool (default true)
+    auth_enabled: bool (default false)
+    allow_localhost_no_auth: bool (default true)
+    api_keys: list<string> (0..32 non-empty, whitespace-free, unique elements)
+    model_dirs: ordered list<string> (canonicalized paths; last-declared has highest priority)
+    discovered_models: list<{ id, role: stt|tts|embed, quant, dir, full_path, display_label }>
+    stt_slot: { pinned: option<full_path>, resolved: option<full_path> }
+    tts_slot: { pinned: option<full_path>, resolved: option<full_path> }
+    embed_slot: { pinned: option<full_path>, resolved: option<full_path> }
+    stats: { uptime_s, total_req, ok_2xx, err_401, err_4xx, err_5xx, avg_latency_ms }
+    logs: ring_buffer<LogEntry>(capacity=200)
+
+guards:
+  draft_port_valid: "draft_port >= 1024 && draft_port <= 65535"
+  port_changed: "draft_port != port"
+  auth_key_valid: "k = trimmed(new_key); k.len() >= 8 && !k.contains_whitespace() && api_keys.len() < 32 && !api_keys.contains(k)"
+  auth_toggle_allowed: "auth_enabled || api_keys.len() > 0"
+  key_revoke_allowed: "!auth_enabled || api_keys.len() > 1"
+  model_dir_valid: "d = canonical_path(trimmed(new_dir)); d.len() > 0 && !model_dirs.contains(d)"
+  model_target_valid: "discovered_models.any(m => m.full_path == target.full_path && m.role == slot_role)"
+  bearer_authorized: "!auth_enabled || (allow_localhost_no_auth && req.is_localhost) || (req.has_bearer_scheme && req.bearer_token.len() > 0 && api_keys.contains(req.bearer_token))"
+
+invariants:
+  - id: INV-01
+    rule: "When auth_enabled == true, every /v1/* request not matching bearer_authorized MUST return 401 Unauthorized; /health remains 200 OK."
+  - id: INV-02
+    rule: "Enabling auth_enabled requires >= 1 active API key; revoking the last key is blocked while auth_enabled == true (fail-closed, no silent open)."
+  - id: INV-03
+    rule: "Multi-directory model resolution uses last-declared-wins for unpinned slots; pinned slots keep exact (quant, full_path) until unpinned or removed."
+  - id: INV-04
+    rule: "Changing port while running uses draft_port and Apply & Restart (stopping -> starting -> running); live port never mutates in-place."
+  - id: INV-05
+    rule: "Raw API keys and Bearer tokens MUST NEVER be written to logs; UI displays keys masked."
+
+transitions:
+  - event: start_server
+    actor: operator
+    from: [stopped, error]
+    to: starting
+    guards: [draft_port_valid]
+    note: "Commits port = draft_port, clears last_error and pending_restart."
+  - event: server_bound_ok
+    actor: server_runtime
+    from: [starting]
+    to: running
+  - event: server_bind_failed
+    actor: server_runtime
+    from: [starting]
+    to: error
+    note: "Sets last_error, clears pending_restart and pending_port."
+  - event: cancel_start
+    actor: operator
+    from: [starting]
+    to: stopping
+  - event: stop_server
+    actor: operator
+    from: [running]
+    to: stopping
+    note: "Clears pending_restart and pending_port."
+  - event: server_stopped_ok
+    actor: server_runtime
+    from: [stopping]
+    to: stopped
+    guards: ["!pending_restart"]
+  - event: server_stopped_restart
+    actor: server_runtime
+    from: [stopping]
+    to: starting
+    guards: ["pending_restart && pending_port != null"]
+    note: "Commits port = pending_port, clears pending_restart and pending_port."
+  - event: server_stop_failed
+    actor: server_runtime
+    from: [stopping]
+    to: error
+    note: "Sets last_error, clears pending_restart."
+  - event: server_crashed
+    actor: server_runtime
+    from: [running]
+    to: error
+    note: "Sets last_error."
+  - event: apply_port_and_restart
+    actor: operator
+    from: [running]
+    to: stopping
+    guards: [draft_port_valid, port_changed]
+    note: "Sets pending_restart=true, pending_port=draft_port."
+  - event: set_port
+    actor: operator
+    from: [stopped, error]
+    to: same
+    guards: [draft_port_valid]
+    note: "Commits port = draft_port without clearing error state."
+  - event: toggle_gpu
+    actor: operator
+    from: [stopped, running, error]
+    to: same
+    note: "Applies atomically to subsequent inference requests."
+  - event: toggle_auth
+    actor: operator
+    from: [stopped, running, error]
+    to: same
+    guards: [auth_toggle_allowed]
+  - event: toggle_localhost_no_auth
+    actor: operator
+    from: [stopped, running, error]
+    to: same
+  - event: add_api_key
+    actor: operator
+    from: [stopped, running, error]
+    to: same
+    guards: [auth_key_valid]
+  - event: revoke_api_key
+    actor: operator
+    from: [stopped, running, error]
+    to: same
+    guards: [key_revoke_allowed]
+  - event: add_model_dir
+    actor: operator
+    from: [stopped, running, error]
+    to: same
+    guards: [model_dir_valid]
+    note: "Appends canonical path (highest priority) and rescans unpinned slots."
+  - event: remove_model_dir
+    actor: operator
+    from: [stopped, running, error]
+    to: same
+    note: "Removes dir and rescans; if pinned model no longer exists, clears pin and falls back to last-declared or None."
+  - event: rescan_models
+    actor: operator
+    from: [stopped, running, error]
+    to: same
+  - event: select_model
+    actor: operator
+    from: [stopped, running, error]
+    to: same
+    guards: [model_target_valid]
+  - event: unpin_model
+    actor: operator
+    from: [stopped, running, error]
+    to: same
+  - event: clear_logs
+    actor: operator
+    from: [stopped, starting, running, stopping, error]
+    to: same
+  - event: http_health
+    actor: api_client
+    from: [running]
+    to: running
+    note: "Always 200 OK (exempt from Bearer auth per INV-01; increments total_req and ok_2xx)."
+  - event: http_v1_request
+    actor: api_client
+    from: [running]
+    to: running
+    guards: [bearer_authorized]
+    on_guard_fail: "Return 401 Unauthorized, increment total_req & err_401, append masked [401] log."

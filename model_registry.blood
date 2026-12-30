@@ -1,0 +1,172 @@
+namespace ztb_inferer.model_registry
+
+// Multi-directory model discovery with last-declared-wins resolution
+// and explicit "(quant, dir)" display labels.
+
+@derive(Copy, Eq)
+pub enum ModelRole {
+    Stt
+    Tts
+    Embed
+}
+
+pub struct DiscoveredModel {
+    pub id: str
+    pub role: ModelRole
+    pub quant: str
+    pub dir: str
+    pub full_path: str
+    pub tokenizer_path: str
+    pub display_label: str
+}
+
+pub fn canonical_dir(raw: str) -> str {
+    let b: [u8] = raw
+    let s: u64 = 0u64
+    let e: u64 = b.len()
+    while s < e && (b[s] == 32u8 || b[s] == 9u8 || b[s] == 10u8 || b[s] == 13u8) { s = s + 1u64 }
+    while e > s && (b[e - 1u64] == 32u8 || b[e - 1u64] == 9u8 || b[e - 1u64] == 10u8 || b[e - 1u64] == 13u8) { e = e - 1u64 }
+    while e > s + 1u64 && b[e - 1u64] == 47u8 { e = e - 1u64 }
+    match try std.bytes.to_str(b[s..e]) {
+        .Ok(res) => res
+        .Err(_) => ""
+    }
+}
+
+pub fn infer_quant(filename: str) -> str {
+    let b: [u8] = filename
+    if has_ci(b, "q8_0") { return "Q8_0" }
+    if has_ci(b, "q4_k") { return "Q4_K" }
+    if has_ci(b, "q5mix") { return "Q5_MIX" }
+    if has_ci(b, "q5_0") { return "Q5_0" }
+    if has_ci(b, "q4_0") { return "Q4_0" }
+    if has_ci(b, ".tzf") { return "INT4" }
+    "FP16"
+}
+
+fn has_ci(hay: [u8], needle: str) -> bool {
+    let nb: [u8] = needle
+    if nb.len() == 0u64 || nb.len() > hay.len() { return false }
+    let i: u64 = 0u64
+    while i + nb.len() <= hay.len() {
+        let j: u64 = 0u64
+        let ok: bool = true
+        while j < nb.len() {
+            let a: u8 = if hay[i + j] >= 65u8 && hay[i + j] <= 90u8 { hay[i + j] + 32u8 } else { hay[i + j] }
+            let c: u8 = if nb[j] >= 65u8 && nb[j] <= 90u8 { nb[j] + 32u8 } else { nb[j] }
+            if a != c { ok = false; break }
+            j = j + 1u64
+        }
+        if ok { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+fn try_add_model(
+    mut out: Vec<DiscoveredModel>,
+    id: str,
+    role: ModelRole,
+    dir: str,
+    full_path: str,
+    tokenizer_path: str,
+) needs { std.sys.Fs } {
+    match try std.sys.Fs.stat(full_path) {
+        .Ok(_) => {
+            let q = infer_quant(full_path)
+            let label = "$id ($q, $dir)"
+            out.push(DiscoveredModel {
+                id: id.clone(),
+                role: role,
+                quant: q,
+                dir: dir.clone(),
+                full_path: full_path.clone(),
+                tokenizer_path: tokenizer_path.clone(),
+                display_label: label,
+            })
+        }
+        .Err(_) => {}
+    }
+}
+
+// Scan ordered model_dirs. Later directories override earlier ones under last-declared-wins.
+pub fn scan_model_dirs(dirs: [str]) -> Vec<DiscoveredModel> needs { std.sys.Fs } {
+    let out: Vec<DiscoveredModel> = Vec.with_capacity<DiscoveredModel>(24u64)
+    let i: u64 = 0u64
+    while i < dirs.len() {
+        let d = canonical_dir(dirs[i])
+        if d.len() > 0u64 {
+            // STT: TinyASR + Qwen3-ASR (shared with z-infer)
+            try_add_model(mut out, "tinyasr-en-ru-uk", ModelRole.Stt, d, "$d/tinyasr-en-ru-uk.tzf", "")
+            try_add_model(mut out, "tinyasr-en-ru-uk", ModelRole.Stt, d, "$d/tinyasr/en-ru-uk.tzf", "")
+            try_add_model(mut out, "qwen3-asr-0.6b", ModelRole.Stt, d, "$d/qwen3_asr_06b_mahanidhi_q5.gguf", "")
+            try_add_model(mut out, "qwen3-asr-1.7b", ModelRole.Stt, d, "$d/qwen3_asr_17b_mahanidhi_q5.gguf", "")
+            // TTS: VoxCPM2 (Q8_0, Q4_K) + Qwen3-TTS (shared with z-infer)
+            try_add_model(mut out, "voxcpm2", ModelRole.Tts, d, "$d/voxcpm2/voxcpm2-q8_0.gguf", "$d/voxcpm2/tokenizer.json")
+            try_add_model(mut out, "voxcpm2", ModelRole.Tts, d, "$d/voxcpm2/voxcpm2-q4_k.gguf", "$d/voxcpm2/tokenizer.json")
+            try_add_model(mut out, "qwen3-tts-0.6b", ModelRole.Tts, d, "$d/qwen3_tts_06b_s2_q5_cp4.gguf", "")
+            try_add_model(mut out, "qwen3-tts-1.7b", ModelRole.Tts, d, "$d/qwen3_tts_17b_s2_q5_cp4.gguf", "")
+            // Embeddings: EmbeddingGemma + EmbeddingGemma2 (shared with z-infer)
+            try_add_model(mut out, "embeddinggemma-300m", ModelRole.Embed, d, "$d/embeddinggemma_300m_q8_0.gguf", "")
+            try_add_model(mut out, "embeddinggemma2", ModelRole.Embed, d, "$d/embeddinggemma2_q5mix.gguf", "")
+            try_add_model(mut out, "embeddinggemma2-typed", ModelRole.Embed, d, "$d/embeddinggemma2_typed_decision_q5mix.gguf", "")
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+// Resolve active model for a role:
+// - If pinned_path is non-empty and still present in discovered, return it.
+// - Otherwise return the LAST discovered model matching role (last-declared-wins).
+pub fn resolve_slot(discovered: [DiscoveredModel], role: ModelRole, pinned_path: str) -> Option<DiscoveredModel> {
+    if pinned_path.len() > 0u64 {
+        let i: u64 = 0u64
+        while i < discovered.len() {
+            if discovered[i].role == role && discovered[i].full_path == pinned_path {
+                return .Some(discovered[i].clone())
+            }
+            i = i + 1u64
+        }
+    }
+    let found: Option<DiscoveredModel> = .None
+    let i: u64 = 0u64
+    while i < discovered.len() {
+        if discovered[i].role == role {
+            found = .Some(discovered[i].clone())
+        }
+        i = i + 1u64
+    }
+    found
+}
+
+test "model_registry last-declared-wins and explicit pin" {
+    let list: Vec<DiscoveredModel> = Vec.with_capacity<DiscoveredModel>(3u64)
+    list.push(DiscoveredModel {
+        id: "voxcpm2", role: ModelRole.Tts, quant: "Q4_K", dir: "/dirA",
+        full_path: "/dirA/voxcpm2-q4_k.gguf", tokenizer_path: "/dirA/tokenizer.json",
+        display_label: "voxcpm2 (Q4_K, /dirA)",
+    })
+    list.push(DiscoveredModel {
+        id: "voxcpm2", role: ModelRole.Tts, quant: "Q8_0", dir: "/dirB",
+        full_path: "/dirB/voxcpm2-q8_0.gguf", tokenizer_path: "/dirB/tokenizer.json",
+        display_label: "voxcpm2 (Q8_0, /dirB)",
+    })
+    // Auto: last-declared wins -> /dirB Q8_0
+    match resolve_slot(list.view_of(), ModelRole.Tts, "") {
+        .Some(m) => {
+            assert m.quant == "Q8_0"
+            assert m.dir == "/dirB"
+        }
+        .None => assert false
+    }
+    // Pinned: explicit /dirA Q4_K overrides last-declared
+    match resolve_slot(list.view_of(), ModelRole.Tts, "/dirA/voxcpm2-q4_k.gguf") {
+        .Some(m) => {
+            assert m.quant == "Q4_K"
+            assert m.dir == "/dirA"
+        }
+        .None => assert false
+    }
+    assert canonical_dir("  /tmp/models/// ") == "/tmp/models"
+}

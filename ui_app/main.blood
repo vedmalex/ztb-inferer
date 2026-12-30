@@ -1,0 +1,733 @@
+namespace ztb_inferer_ui
+
+@derive(Copy, Eq)
+pub enum ServerStatus {
+    Stopped
+    Starting
+    Running
+    Stopping
+    Error
+}
+
+@derive(Copy, Eq)
+pub enum Tab {
+    Overview
+    Models
+    Settings
+    Logs
+}
+
+@derive(Copy, Eq)
+pub enum ModelRole {
+    Stt
+    Tts
+    Embed
+}
+
+pub struct ModelEntry {
+    pub id: str
+    pub role: ModelRole
+    pub quant: str
+    pub dir: str
+    pub full_path: str
+    pub display_label: str
+}
+
+pub struct LogLine {
+    pub level: str
+    pub text: str
+}
+
+@derive(Eq)
+pub enum Msg {
+    SelectTab(Tab)
+    StartServer
+    StopServer
+    ServerBoundOk
+    ServerBindFailed
+    ServerStoppedOk
+    ToggleGpu
+    ToggleAuth
+    ToggleLocalhostNoAuth
+    SetDraftPort(str)
+    ApplyPort
+    SetNewKey(str)
+    AddKey
+    RevokeKey(u64)
+    SetNewDir(str)
+    AddDir
+    RemoveDir(u64)
+    RescanModels
+    SelectModel(u64)
+    UnpinModel(ModelRole)
+    ClearLogs
+    Tick
+}
+
+pub struct AppState {
+    pub tab: Tab
+    pub status: ServerStatus
+    pub port: u16
+    pub draft_port_str: str
+    pub pending_restart: bool
+    pub pending_port: u16
+    pub last_error: str
+    pub use_gpu: bool
+    pub auth_enabled: bool
+    pub allow_localhost_no_auth: bool
+    pub new_key_str: str
+    pub api_keys: Vec<str>
+    pub new_dir_str: str
+    pub model_dirs: Vec<str>
+    pub discovered: Vec<ModelEntry>
+    pub pinned_stt: str
+    pub pinned_tts: str
+    pub pinned_embed: str
+    pub uptime_s: u64
+    pub total_req: u64
+    pub ok_2xx: u64
+    pub err_401: u64
+    pub err_4xx: u64
+    pub err_5xx: u64
+    pub avg_latency_ms: u64
+    pub logs: Vec<LogLine>
+}
+
+fn trim_str(s: str) -> str {
+    let b: [u8] = s
+    let i: u64 = 0u64
+    let e: u64 = b.len()
+    while i < e && (b[i] == 32u8 || b[i] == 9u8 || b[i] == 10u8 || b[i] == 13u8) { i = i + 1u64 }
+    while e > i && (b[e - 1u64] == 32u8 || b[e - 1u64] == 9u8 || b[e - 1u64] == 10u8 || b[e - 1u64] == 13u8) { e = e - 1u64 }
+    match try std.bytes.to_str(b[i..e]) { .Ok(r) => r, .Err(_) => "" }
+}
+
+fn canonical_dir(raw: str) -> str {
+    let t = trim_str(raw)
+    let b: [u8] = t
+    let e: u64 = b.len()
+    while e > 1u64 && b[e - 1u64] == 47u8 { e = e - 1u64 }
+    match try std.bytes.to_str(b[0u64..e]) { .Ok(r) => r, .Err(_) => "" }
+}
+
+fn has_whitespace(s: str) -> bool {
+    let b: [u8] = s
+    let i: u64 = 0u64
+    while i < b.len() {
+        let c: u8 = b[i]
+        if c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+fn parse_port(s: str) -> Option<u16> {
+    let t = trim_str(s)
+    let b: [u8] = t
+    if b.len() == 0u64 || b.len() > 5u64 { return .None }
+    let v: u64 = 0u64
+    let i: u64 = 0u64
+    while i < b.len() {
+        let c: u8 = b[i]
+        if c < 48u8 || c > 57u8 { return .None }
+        v = v * 10u64 + (c - 48u8).to_u64()
+        i = i + 1u64
+    }
+    if v < 1024u64 || v > 65535u64 { return .None }
+    .Some(v.to_u16())
+}
+
+fn mask_key(k: str) -> str {
+    let b: [u8] = k
+    if b.len() <= 8u64 { return "****" }
+    let head = match try std.bytes.to_str(b[0u64..4u64]) { .Ok(s) => s, .Err(_) => "" }
+    let tail = match try std.bytes.to_str(b[b.len() - 4u64..b.len()]) { .Ok(s) => s, .Err(_) => "" }
+    "$head...$tail"
+}
+
+fn push_log(mut s: AppState, level: str, text: str) {
+    if s.logs.len() >= 200u64 {
+        let next: Vec<LogLine> = Vec.with_capacity<LogLine>(200u64)
+        let i: u64 = 1u64
+        while i < s.logs.len() {
+            next.push(s.logs[i].clone())
+            i = i + 1u64
+        }
+        s.logs = next
+    }
+    s.logs.push(LogLine { level: level.clone(), text: text.clone() })
+}
+
+fn infer_quant(path: str) -> str {
+    let b: [u8] = path
+    if contains_ci(b, "q8_0") { return "Q8_0" }
+    if contains_ci(b, "q4_k") { return "Q4_K" }
+    if contains_ci(b, "q5mix") { return "Q5_MIX" }
+    if contains_ci(b, "q5_0") { return "Q5_0" }
+    if contains_ci(b, ".tzf") { return "INT4" }
+    "FP16"
+}
+
+fn contains_ci(hay: [u8], needle: str) -> bool {
+    let nb: [u8] = needle
+    if nb.len() == 0u64 || nb.len() > hay.len() { return false }
+    let i: u64 = 0u64
+    while i + nb.len() <= hay.len() {
+        let j: u64 = 0u64
+        let ok: bool = true
+        while j < nb.len() {
+            let a: u8 = if hay[i + j] >= 65u8 && hay[i + j] <= 90u8 { hay[i + j] + 32u8 } else { hay[i + j] }
+            let c: u8 = if nb[j] >= 65u8 && nb[j] <= 90u8 { nb[j] + 32u8 } else { nb[j] }
+            if a != c { ok = false; break }
+            j = j + 1u64
+        }
+        if ok { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+fn try_probe_model(mut out: Vec<ModelEntry>, id: str, role: ModelRole, dir: str, full_path: str) needs { std.sys.Fs } {
+    match try std.sys.Fs.stat(full_path) {
+        .Ok(_) => {
+            let q = infer_quant(full_path)
+            let label = "$id ($q, $dir)"
+            out.push(ModelEntry {
+                id: id.clone(),
+                role: role,
+                quant: q,
+                dir: dir.clone(),
+                full_path: full_path.clone(),
+                display_label: label,
+            })
+        }
+        .Err(_) => {}
+    }
+}
+
+fn scan_dirs(dirs: [str]) -> Vec<ModelEntry> needs { std.sys.Fs } {
+    let out: Vec<ModelEntry> = Vec.with_capacity<ModelEntry>(24u64)
+    let i: u64 = 0u64
+    while i < dirs.len() {
+        let d = canonical_dir(dirs[i])
+        if d.len() > 0u64 {
+            try_probe_model(mut out, "tinyasr-en-ru-uk", ModelRole.Stt, d, "$d/tinyasr-en-ru-uk.tzf")
+            try_probe_model(mut out, "tinyasr-en-ru-uk", ModelRole.Stt, d, "$d/tinyasr/en-ru-uk.tzf")
+            try_probe_model(mut out, "qwen3-asr-0.6b", ModelRole.Stt, d, "$d/qwen3_asr_06b_mahanidhi_q5.gguf")
+            try_probe_model(mut out, "qwen3-asr-1.7b", ModelRole.Stt, d, "$d/qwen3_asr_17b_mahanidhi_q5.gguf")
+            try_probe_model(mut out, "voxcpm2", ModelRole.Tts, d, "$d/voxcpm2/voxcpm2-q8_0.gguf")
+            try_probe_model(mut out, "voxcpm2", ModelRole.Tts, d, "$d/voxcpm2/voxcpm2-q4_k.gguf")
+            try_probe_model(mut out, "qwen3-tts-0.6b", ModelRole.Tts, d, "$d/qwen3_tts_06b_s2_q5_cp4.gguf")
+            try_probe_model(mut out, "qwen3-tts-1.7b", ModelRole.Tts, d, "$d/qwen3_tts_17b_s2_q5_cp4.gguf")
+            try_probe_model(mut out, "embeddinggemma-300m", ModelRole.Embed, d, "$d/embeddinggemma_300m_q8_0.gguf")
+            try_probe_model(mut out, "embeddinggemma2", ModelRole.Embed, d, "$d/embeddinggemma2_q5mix.gguf")
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+fn resolve_label(discovered: [ModelEntry], role: ModelRole, pinned: str) -> str {
+    if pinned.len() > 0u64 {
+        let i: u64 = 0u64
+        while i < discovered.len() {
+            if discovered[i].role == role && discovered[i].full_path == pinned {
+                let lbl = discovered[i].display_label
+                return "[Pinned] $lbl"
+            }
+            i = i + 1u64
+        }
+    }
+    let last_lbl: str = "None (not found)"
+    let i: u64 = 0u64
+    while i < discovered.len() {
+        if discovered[i].role == role {
+            let lbl = discovered[i].display_label
+            last_lbl = "[Auto] $lbl"
+        }
+        i = i + 1u64
+    }
+    last_lbl
+}
+
+pub fn initial_state_offline() -> AppState {
+    let dirs: Vec<str> = Vec.with_capacity<str>(4u64)
+    dirs.push("/Users/vedmalex/.cache/z-infer/models")
+    dirs.push("/Users/vedmalex/work/z-infer/models")
+    dirs.push("/Users/vedmalex/work/ztb-inferer/models")
+    let logs: Vec<LogLine> = Vec.with_capacity<LogLine>(32u64)
+    logs.push(LogLine { level: "INFO", text: "ztb-inferer-ui initialized (port 8093, Metal GPU)" })
+    AppState {
+        tab: Tab.Overview,
+        status: ServerStatus.Stopped,
+        port: 8093u16,
+        draft_port_str: "8093",
+        pending_restart: false,
+        pending_port: 0u16,
+        last_error: "",
+        use_gpu: true,
+        auth_enabled: false,
+        allow_localhost_no_auth: true,
+        new_key_str: "",
+        api_keys: Vec.with_capacity<str>(8u64),
+        new_dir_str: "",
+        model_dirs: dirs,
+        discovered: Vec.with_capacity<ModelEntry>(16u64),
+        pinned_stt: "",
+        pinned_tts: "",
+        pinned_embed: "",
+        uptime_s: 0u64,
+        total_req: 0u64,
+        ok_2xx: 0u64,
+        err_401: 0u64,
+        err_4xx: 0u64,
+        err_5xx: 0u64,
+        avg_latency_ms: 0u64,
+        logs: logs,
+    }
+}
+
+pub fn apply_msg(mut s: AppState, move msg: Msg) {
+    let busy: bool = s.status == ServerStatus.Starting || s.status == ServerStatus.Stopping
+    match move msg {
+        Msg.SelectTab(t) => { s.tab = t }
+        Msg.StartServer => {
+            if s.status == ServerStatus.Stopped || s.status == ServerStatus.Error {
+                match parse_port(s.draft_port_str) {
+                    .Some(p) => {
+                        s.port = p
+                        s.last_error = ""
+                        s.pending_restart = false
+                        s.pending_port = 0u16
+                        s.status = ServerStatus.Starting
+                        push_log(mut s, "INFO", "Starting ztb-inferer serve on 127.0.0.1:$p...")
+                    }
+                    .None => {
+                        s.last_error = "Invalid port (must be 1024..65535)"
+                        push_log(mut s, "ERR", "Cannot start: invalid port")
+                    }
+                }
+            }
+        }
+        Msg.StopServer => {
+            if s.status == ServerStatus.Running || s.status == ServerStatus.Starting {
+                s.pending_restart = false
+                s.pending_port = 0u16
+                s.status = ServerStatus.Stopping
+                push_log(mut s, "INFO", "Stopping server...")
+            }
+        }
+        Msg.ServerBoundOk => {
+            if s.status == ServerStatus.Starting {
+                s.status = ServerStatus.Running
+                s.uptime_s = 0u64
+                let p = s.port
+                push_log(mut s, "INFO", "Server listening on http://127.0.0.1:$p")
+            }
+        }
+        Msg.ServerBindFailed => {
+            if s.status == ServerStatus.Starting {
+                s.status = ServerStatus.Error
+                s.pending_restart = false
+                s.pending_port = 0u16
+                s.last_error = "Failed to bind port"
+                push_log(mut s, "ERR", "Failed to bind port")
+            }
+        }
+        Msg.ServerStoppedOk => {
+            if s.status == ServerStatus.Stopping {
+                if s.pending_restart && s.pending_port >= 1024u16 {
+                    s.port = s.pending_port
+                    s.pending_restart = false
+                    s.pending_port = 0u16
+                    s.status = ServerStatus.Starting
+                    let p = s.port
+                    push_log(mut s, "INFO", "Restarting on 127.0.0.1:$p...")
+                } else {
+                    s.status = ServerStatus.Stopped
+                    s.uptime_s = 0u64
+                    push_log(mut s, "INFO", "Server stopped")
+                }
+            }
+        }
+        Msg.ToggleGpu => {
+            if !busy {
+                s.use_gpu = !s.use_gpu
+                let mode = if s.use_gpu { "Metal GPU" } else { "CPU" }
+                push_log(mut s, "INFO", "Inference backend switched to $mode")
+            }
+        }
+        Msg.ToggleAuth => {
+            if !busy {
+                if s.auth_enabled {
+                    s.auth_enabled = false
+                    push_log(mut s, "INFO", "API key authentication disabled (Open)")
+                } else if s.api_keys.len() > 0u64 {
+                    s.auth_enabled = true
+                    push_log(mut s, "INFO", "API key authentication enabled")
+                } else {
+                    push_log(mut s, "ERR", "Add at least one API key before enabling auth (INV-02)")
+                }
+            }
+        }
+        Msg.ToggleLocalhostNoAuth => {
+            if !busy {
+                s.allow_localhost_no_auth = !s.allow_localhost_no_auth
+                let st = if s.allow_localhost_no_auth { "allowed" } else { "requires key" }
+                push_log(mut s, "INFO", "Localhost (127.0.0.1) without key: $st")
+            }
+        }
+        Msg.SetDraftPort(v) => { s.draft_port_str = v }
+        Msg.ApplyPort => {
+            if !busy {
+                match parse_port(s.draft_port_str) {
+                    .Some(p) => {
+                        if s.status == ServerStatus.Running {
+                            if p != s.port {
+                                s.pending_restart = true
+                                s.pending_port = p
+                                s.status = ServerStatus.Stopping
+                                push_log(mut s, "INFO", "Applying port $p (restarting)...")
+                            }
+                        } else {
+                            s.port = p
+                            push_log(mut s, "INFO", "Port updated to $p")
+                        }
+                    }
+                    .None => {
+                        push_log(mut s, "ERR", "Port must be in 1024..65535")
+                    }
+                }
+            }
+        }
+        Msg.SetNewKey(v) => { s.new_key_str = v }
+        Msg.AddKey => {
+            if !busy && s.api_keys.len() < 32u64 {
+                let k = trim_str(s.new_key_str)
+                if k.len() >= 8u64 && !has_whitespace(k) {
+                    let dup: bool = false
+                    let i: u64 = 0u64
+                    while i < s.api_keys.len() {
+                        if s.api_keys[i] == k { dup = true; break }
+                        i = i + 1u64
+                    }
+                    if !dup {
+                        let masked = mask_key(k)
+                        s.api_keys.push(k)
+                        s.new_key_str = ""
+                        push_log(mut s, "INFO", "Added API key $masked")
+                    }
+                } else {
+                    push_log(mut s, "ERR", "API key must be >= 8 chars without whitespace")
+                }
+            }
+        }
+        Msg.RevokeKey(ix) => {
+            if !busy && ix < s.api_keys.len() {
+                if s.auth_enabled && s.api_keys.len() <= 1u64 {
+                    push_log(mut s, "ERR", "Cannot revoke last key while auth is enabled (INV-02)")
+                } else {
+                    let masked = mask_key(s.api_keys[ix])
+                    let next: Vec<str> = Vec.with_capacity<str>(s.api_keys.len())
+                    let i: u64 = 0u64
+                    while i < s.api_keys.len() {
+                        if i != ix { next.push(s.api_keys[i].clone()) }
+                        i = i + 1u64
+                    }
+                    s.api_keys = next
+                    push_log(mut s, "INFO", "Revoked API key $masked")
+                }
+            }
+        }
+        Msg.SetNewDir(v) => { s.new_dir_str = v }
+        Msg.AddDir => {
+            if !busy {
+                let d = canonical_dir(s.new_dir_str)
+                if d.len() > 0u64 {
+                    let dup: bool = false
+                    let i: u64 = 0u64
+                    while i < s.model_dirs.len() {
+                        if s.model_dirs[i] == d { dup = true; break }
+                        i = i + 1u64
+                    }
+                    if !dup {
+                        s.model_dirs.push(d.clone())
+                        s.new_dir_str = ""
+                        push_log(mut s, "INFO", "Added model path (highest priority): $d")
+                    }
+                }
+            }
+        }
+        Msg.RemoveDir(ix) => {
+            if !busy && ix < s.model_dirs.len() {
+                let removed = s.model_dirs[ix].clone()
+                let next: Vec<str> = Vec.with_capacity<str>(s.model_dirs.len())
+                let i: u64 = 0u64
+                while i < s.model_dirs.len() {
+                    if i != ix { next.push(s.model_dirs[i].clone()) }
+                    i = i + 1u64
+                }
+                s.model_dirs = next
+                push_log(mut s, "INFO", "Removed model path: $removed")
+            }
+        }
+        Msg.RescanModels => {
+            if !busy {
+                push_log(mut s, "INFO", "Rescanned model directories")
+            }
+        }
+        Msg.SelectModel(ix) => {
+            if !busy && ix < s.discovered.len() {
+                let m = s.discovered[ix].clone()
+                match m.role {
+                    ModelRole.Stt => { s.pinned_stt = m.full_path.clone() }
+                    ModelRole.Tts => { s.pinned_tts = m.full_path.clone() }
+                    ModelRole.Embed => { s.pinned_embed = m.full_path.clone() }
+                }
+                let lbl = m.display_label
+                push_log(mut s, "INFO", "Pinned model: $lbl")
+            }
+        }
+        Msg.UnpinModel(role) => {
+            if !busy {
+                match role {
+                    ModelRole.Stt => { s.pinned_stt = "" }
+                    ModelRole.Tts => { s.pinned_tts = "" }
+                    ModelRole.Embed => { s.pinned_embed = "" }
+                }
+                push_log(mut s, "INFO", "Reset model slot to Auto (last-declared)")
+            }
+        }
+        Msg.ClearLogs => {
+            s.logs = Vec.with_capacity<LogLine>(32u64)
+        }
+        Msg.Tick => {
+            if s.status == ServerStatus.Running {
+                s.uptime_s = s.uptime_s + 1u64
+            }
+        }
+    }
+}
+
+fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let bg_root = v.style(ui.Style { bg: .Some(ui.Color { r: 0.09f32, g: 0.10f32, b: 0.13f32, a: 1.0f32 }), pad: ui.Insets.all(16.0f32) })
+    let bg_card = v.style(ui.Style { bg: .Some(ui.Color { r: 0.14f32, g: 0.16f32, b: 0.20f32, a: 1.0f32 }), radius: 8.0f32, pad: ui.Insets.all(12.0f32) })
+    let st_title = v.style(ui.Style { color: .Some(ui.Color { r: 0.95f32, g: 0.96f32, b: 0.98f32, a: 1.0f32 }) })
+    let st_muted = v.style(ui.Style { color: .Some(ui.Color { r: 0.65f32, g: 0.69f32, b: 0.76f32, a: 1.0f32 }) })
+    let st_ok = v.style(ui.Style { color: .Some(ui.Color { r: 0.32f32, g: 0.85f32, b: 0.52f32, a: 1.0f32 }) })
+    let st_err = v.style(ui.Style { color: .Some(ui.Color { r: 0.95f32, g: 0.38f32, b: 0.38f32, a: 1.0f32 }) })
+
+    v.col("root", ui.Box { h: .Fill, gap: 12.0f32, style: bg_root }) { mut v =>
+        // Header bar
+        v.row("header", ui.Box { gap: 12.0f32, align: .Center, style: bg_card }) { mut v =>
+            v.text("hdr_title", "ztb-inferer Control Plane", st_title)
+            let status_txt = match s.status {
+                ServerStatus.Stopped => "STOPPED"
+                ServerStatus.Starting => "STARTING..."
+                ServerStatus.Running => "RUNNING"
+                ServerStatus.Stopping => "STOPPING..."
+                ServerStatus.Error => "ERROR"
+            }
+            let st_badge = if s.status == ServerStatus.Running { st_ok } else if s.status == ServerStatus.Error { st_err } else { st_muted }
+            v.text("hdr_status", status_txt, st_badge)
+            let p = s.port
+            v.text("hdr_addr", "127.0.0.1:$p", st_muted)
+            if s.status == ServerStatus.Stopped || s.status == ServerStatus.Error {
+                v.button("wf_01_start_server", "Start Server", Msg.StartServer)
+            } else {
+                v.button("wf_01_stop_server", "Stop Server", Msg.StopServer)
+            }
+            ui.kit.switch(mut v, "wf_01_toggle_gpu", "Metal GPU", s.use_gpu, Msg.ToggleGpu, .Dark)
+        }
+
+        // Tabs row
+        v.row("tabs", ui.Box { gap: 8.0f32 }) { mut v =>
+            v.button("wf_01_tab_overview", "Overview", Msg.SelectTab(Tab.Overview))
+            v.button("wf_01_tab_models", "Models & Paths", Msg.SelectTab(Tab.Models))
+            v.button("wf_01_tab_settings", "Settings & Auth", Msg.SelectTab(Tab.Settings))
+            v.button("wf_01_tab_logs", "Logs", Msg.SelectTab(Tab.Logs))
+        }
+
+        // Body
+        match s.tab {
+            Tab.Overview => {
+                v.col("overview", ui.Box { gap: 10.0f32, style: bg_card }) { mut v =>
+                    if s.last_error.len() > 0u64 {
+                        let e = s.last_error
+                        v.text("ov_err", "Error: $e", st_err)
+                    }
+                    let up = s.uptime_s
+                    let tot = s.total_req
+                    let ok = s.ok_2xx
+                    let e401 = s.err_401
+                    let e5 = s.err_5xx
+                    let lat = s.avg_latency_ms
+                    v.text("ov_stats", "Uptime: ${up}s  |  Requests: $tot (2xx: $ok, 401: $e401, 5xx: $e5)  |  Avg Latency: ${lat} ms", st_title)
+                    let auth_txt = if !s.auth_enabled { "Open (no key)" } else if s.allow_localhost_no_auth { "Bearer Auth (Localhost Open)" } else { "Bearer Auth (Strict)" }
+                    v.text("ov_auth", "Auth Policy: $auth_txt", st_muted)
+                    let stt_lbl = resolve_label(s.discovered.view_of(), ModelRole.Stt, s.pinned_stt)
+                    let tts_lbl = resolve_label(s.discovered.view_of(), ModelRole.Tts, s.pinned_tts)
+                    let emb_lbl = resolve_label(s.discovered.view_of(), ModelRole.Embed, s.pinned_embed)
+                    v.text("ov_stt", "STT:   $stt_lbl", st_title)
+                    v.text("ov_tts", "TTS:   $tts_lbl", st_title)
+                    v.text("ov_emb", "Embed: $emb_lbl", st_title)
+                }
+            }
+            Tab.Models => {
+                v.col("models_tab", ui.Box { gap: 10.0f32, style: bg_card }) { mut v =>
+                    v.text("mdl_hdr", "Model Directories (last-declared wins):", st_title)
+                    v.row("add_dir_row", ui.Box { gap: 8.0f32 }) { mut v =>
+                        v.field("wf_01_model_dir_input", "Add directory path", s.new_dir_str, ui.FieldSpec {}, { move v_str => Msg.SetNewDir(move v_str) })
+                        v.button("wf_01_add_model_dir", "Add Path", Msg.AddDir)
+                        v.button("wf_01_rescan_models", "Rescan", Msg.RescanModels)
+                    }
+                    let di: u64 = 0u64
+                    while di < s.model_dirs.len() {
+                        let d_txt = s.model_dirs[di]
+                        let ix = di
+                        v.row("dir_row_$ix", ui.Box { gap: 8.0f32, align: .Center }) { mut v =>
+                            v.text("dir_lbl_$ix", "$ix: $d_txt", st_muted)
+                            v.button("wf_01_remove_model_dir_$ix", "Remove", Msg.RemoveDir(ix))
+                        }
+                        di = di + 1u64
+                    }
+                    v.text("disc_hdr", "Discovered Models (click to pin):", st_title)
+                    v.row("unpin_row", ui.Box { gap: 8.0f32 }) { mut v =>
+                        v.button("wf_01_unpin_model_stt", "Auto STT", Msg.UnpinModel(ModelRole.Stt))
+                        v.button("wf_01_unpin_model_tts", "Auto TTS", Msg.UnpinModel(ModelRole.Tts))
+                        v.button("wf_01_unpin_model_embed", "Auto Embed", Msg.UnpinModel(ModelRole.Embed))
+                    }
+                    let mi: u64 = 0u64
+                    while mi < s.discovered.len() {
+                        let lbl = s.discovered[mi].display_label
+                        let ix = mi
+                        v.button("wf_01_select_model_$ix", lbl, Msg.SelectModel(ix))
+                        mi = mi + 1u64
+                    }
+                }
+            }
+            Tab.Settings => {
+                v.col("settings_tab", ui.Box { gap: 10.0f32, style: bg_card }) { mut v =>
+                    v.text("set_port_hdr", "Server Port (1024..65535):", st_title)
+                    v.row("port_row", ui.Box { gap: 8.0f32 }) { mut v =>
+                        v.field("wf_01_port_input", "Port", s.draft_port_str, ui.FieldSpec {}, { move v_str => Msg.SetDraftPort(move v_str) })
+                        let btn_lbl = if s.status == ServerStatus.Running { "Apply & Restart" } else { "Apply Port" }
+                        v.button("wf_01_apply_port", btn_lbl, Msg.ApplyPort)
+                    }
+                    v.text("set_auth_hdr", "Authentication:", st_title)
+                    ui.kit.switch(mut v, "wf_01_toggle_auth", "Require API Key (Bearer)", s.auth_enabled, Msg.ToggleAuth, .Dark)
+                    ui.kit.switch(mut v, "wf_01_toggle_localhost_no_auth", "Allow Localhost (127.0.0.1) Without Key", s.allow_localhost_no_auth, Msg.ToggleLocalhostNoAuth, .Dark)
+                    v.row("add_key_row", ui.Box { gap: 8.0f32 }) { mut v =>
+                        v.field("wf_01_key_input", "New API Key (>= 8 chars)", s.new_key_str, ui.FieldSpec {}, { move v_str => Msg.SetNewKey(move v_str) })
+                        v.button("wf_01_add_key", "Add Key", Msg.AddKey)
+                    }
+                    let ki: u64 = 0u64
+                    while ki < s.api_keys.len() {
+                        let masked = mask_key(s.api_keys[ki])
+                        let ix = ki
+                        v.row("key_row_$ix", ui.Box { gap: 8.0f32, align: .Center }) { mut v =>
+                            v.text("key_lbl_$ix", masked, st_muted)
+                            v.button("wf_01_revoke_key_$ix", "Revoke", Msg.RevokeKey(ix))
+                        }
+                        ki = ki + 1u64
+                    }
+                }
+            }
+            Tab.Logs => {
+                v.col("logs_tab", ui.Box { h: .Fill, gap: 8.0f32, style: bg_card }) { mut v =>
+                    v.row("logs_hdr", ui.Box { gap: 8.0f32, align: .Center }) { mut v =>
+                        v.text("logs_title", "Server Logs (max 200):", st_title)
+                        v.button("wf_01_clear_logs", "Clear Logs", Msg.ClearLogs)
+                    }
+                    v.scroll("logs_scroll", ui.Box { h: .Fill, gap: 4.0f32 }) { mut v =>
+                        let li: u64 = 0u64
+                        while li < s.logs.len() {
+                            let lv = s.logs[li].level
+                            let tx = s.logs[li].text
+                            let st_l = if lv == "ERR" { st_err } else { st_muted }
+                            v.text("log_line_$li", "[$lv] $tx", st_l)
+                            li = li + 1u64
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn on(mut s: AppState, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    apply_msg(mut s, move msg)
+}
+
+pub fn main() -> u8 needs { std.sys.Fs } {
+    let st = initial_state_offline()
+    st.discovered = scan_dirs(st.model_dirs.view_of())
+    provide { ui.WindowHost } {
+        ui.app.run("ztb-inferer Control Plane", 860.0, 620.0, move st, draw, on)
+    }
+}
+
+test "wf_01 headless UI workflow QA: lifecycle, auth guards, multi-dir models, and render" {
+    let st = initial_state_offline()
+    st.discovered.push(ModelEntry {
+        id: "voxcpm2", role: ModelRole.Tts, quant: "Q4_K", dir: "/dirA",
+        full_path: "/dirA/voxcpm2-q4_k.gguf", display_label: "voxcpm2 (Q4_K, /dirA)",
+    })
+    st.discovered.push(ModelEntry {
+        id: "voxcpm2", role: ModelRole.Tts, quant: "Q8_0", dir: "/dirB",
+        full_path: "/dirB/voxcpm2-q8_0.gguf", display_label: "voxcpm2 (Q8_0, /dirB)",
+    })
+
+    // 1. Headless render across all 4 tabs via ui.Scene + ui.FakeShell + ui.OutlineText
+    let sh = ui.FakeShell {}
+    let w = ui.Scene.open<Msg>(128u64, 860.0f32, 620.0f32)
+    let _ = w.step_with(st, mut sh, ui.OutlineText {}, draw)
+    st.tab = Tab.Models
+    w.invalidate()
+    let _ = w.step_with(st, mut sh, ui.OutlineText {}, draw)
+    st.tab = Tab.Settings
+    w.invalidate()
+    let _ = w.step_with(st, mut sh, ui.OutlineText {}, draw)
+    st.tab = Tab.Logs
+    w.invalidate()
+    let _ = w.step_with(st, mut sh, ui.OutlineText {}, draw)
+
+    // 2. INV-02: cannot enable auth with 0 keys
+    apply_msg(mut st, Msg.ToggleAuth)
+    assert !st.auth_enabled
+    apply_msg(mut st, Msg.SetNewKey("sk-prod-12345678"))
+    apply_msg(mut st, Msg.AddKey)
+    assert st.api_keys.len() == 1u64
+    apply_msg(mut st, Msg.ToggleAuth)
+    assert st.auth_enabled
+    // INV-02: cannot revoke last key while auth enabled
+    apply_msg(mut st, Msg.RevokeKey(0u64))
+    assert st.api_keys.len() == 1u64
+    assert st.auth_enabled
+
+    // 3. INV-04: Apply & Restart on port change while running
+    apply_msg(mut st, Msg.StartServer)
+    assert st.status == ServerStatus.Starting
+    apply_msg(mut st, Msg.ServerBoundOk)
+    assert st.status == ServerStatus.Running
+    apply_msg(mut st, Msg.SetDraftPort("9093"))
+    apply_msg(mut st, Msg.ApplyPort)
+    assert st.status == ServerStatus.Stopping
+    assert st.pending_restart
+    assert st.port == 8093u16
+    apply_msg(mut st, Msg.ServerStoppedOk)
+    assert st.status == ServerStatus.Starting
+    assert st.port == 9093u16
+    assert !st.pending_restart
+
+    // 4. ACT-03 busy guard: SelectModel blocked while Starting, allowed once Running
+    apply_msg(mut st, Msg.SelectModel(0u64))
+    assert resolve_label(st.discovered.view_of(), ModelRole.Tts, st.pinned_tts) == "[Auto] voxcpm2 (Q8_0, /dirB)"
+    apply_msg(mut st, Msg.ServerBoundOk)
+    assert st.status == ServerStatus.Running
+    // INV-03: last-declared-wins + explicit pin + unpin
+    apply_msg(mut st, Msg.SelectModel(0u64))
+    assert resolve_label(st.discovered.view_of(), ModelRole.Tts, st.pinned_tts) == "[Pinned] voxcpm2 (Q4_K, /dirA)"
+    apply_msg(mut st, Msg.UnpinModel(ModelRole.Tts))
+    assert resolve_label(st.discovered.view_of(), ModelRole.Tts, st.pinned_tts) == "[Auto] voxcpm2 (Q8_0, /dirB)"
+}

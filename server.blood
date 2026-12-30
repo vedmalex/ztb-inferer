@@ -515,6 +515,107 @@ pub fn run_http_server(
     serve_loop(port, models_dir, empty, .None, 0u64, false, false, default_lang, use_gpu)?
 }
 
+pub struct LogEntry {
+    pub level: str
+    pub text: str
+}
+
+pub struct ServerStats {
+    pub total_req: u64
+    pub ok_2xx: u64
+    pub err_401: u64
+    pub err_4xx: u64
+    pub err_5xx: u64
+    pub total_latency_ms: u64
+}
+
+pub fn mask_api_key(k: str) -> str {
+    let b: [u8] = k
+    if b.len() <= 8u64 { return "****" }
+    let head = match try std.bytes.to_str(b[0u64..4u64]) { .Ok(s) => s, .Err(_) => "" }
+    let tail = match try std.bytes.to_str(b[b.len() - 4u64..b.len()]) { .Ok(s) => s, .Err(_) => "" }
+    "$head...$tail"
+}
+
+fn find_bytes_ci(hay: [u8], needle: [u8]) -> i64 {
+    if needle.len() == 0u64 || needle.len() > hay.len() { return -1i64 }
+    let i: u64 = 0u64
+    while i + needle.len() <= hay.len() {
+        let j: u64 = 0u64
+        let ok: bool = true
+        while j < needle.len() {
+            let a: u8 = if hay[i + j] >= 65u8 && hay[i + j] <= 90u8 { hay[i + j] + 32u8 } else { hay[i + j] }
+            let b: u8 = if needle[j] >= 65u8 && needle[j] <= 90u8 { needle[j] + 32u8 } else { needle[j] }
+            if a != b { ok = false; break }
+            j = j + 1u64
+        }
+        if ok { return i.to_i64() }
+        i = i + 1u64
+    }
+    -1i64
+}
+
+pub fn extract_bearer_token(headers: str) -> Option<str> {
+    let hb: [u8] = headers
+    let needle: [u8; 14] = [
+        65u8, 117u8, 116u8, 104u8, 111u8, 114u8, 105u8, 122u8, 97u8, 116u8, 105u8, 111u8, 110u8, 58u8
+    ]
+    let pos: i64 = find_bytes_ci(hb, needle)
+    if pos < 0i64 { return .None }
+    let i: u64 = pos.to_u64() + 14u64
+    while i < hb.len() && (hb[i] == 32u8 || hb[i] == 9u8) { i = i + 1u64 }
+    // Expect "Bearer " (7 bytes)
+    if i + 7u64 > hb.len() { return .None }
+    let b0: u8 = hb[i]
+    let b1: u8 = hb[i + 1u64]
+    let b2: u8 = hb[i + 2u64]
+    let b3: u8 = hb[i + 3u64]
+    let b4: u8 = hb[i + 4u64]
+    let b5: u8 = hb[i + 5u64]
+    let b6: u8 = hb[i + 6u64]
+    let is_bearer: bool = (b0 == 66u8 || b0 == 98u8)
+        && (b1 == 69u8 || b1 == 101u8)
+        && (b2 == 65u8 || b2 == 97u8)
+        && (b3 == 82u8 || b3 == 114u8)
+        && (b4 == 69u8 || b4 == 101u8)
+        && (b5 == 82u8 || b5 == 114u8)
+        && b6 == 32u8
+    if !is_bearer { return .None }
+    i = i + 7u64
+    while i < hb.len() && (hb[i] == 32u8 || hb[i] == 9u8) { i = i + 1u64 }
+    let start: u64 = i
+    while i < hb.len() && hb[i] != 13u8 && hb[i] != 10u8 && hb[i] != 32u8 && hb[i] != 9u8 {
+        i = i + 1u64
+    }
+    if i <= start { return .None }
+    match try std.bytes.to_str(hb[start..i]) {
+        .Ok(tok) => .Some(tok)
+        .Err(_) => .None
+    }
+}
+
+pub fn check_bearer_auth(
+    auth_enabled: bool,
+    allow_localhost_no_auth: bool,
+    is_localhost: bool,
+    api_keys: [str],
+    headers: str,
+) -> bool {
+    if !auth_enabled { return true }
+    if allow_localhost_no_auth && is_localhost { return true }
+    match extract_bearer_token(headers) {
+        .Some(tok) => {
+            let i: u64 = 0u64
+            while i < api_keys.len() {
+                if api_keys[i] == tok { return true }
+                i = i + 1u64
+            }
+            false
+        }
+        .None => false
+    }
+}
+
 test "server route dispatch matches z-infer OpenAI-compatible API" {
     assert match_route("GET", "/health") is Route.Health
     assert match_route("GET", "/v1/models") is Route.Models
@@ -523,4 +624,13 @@ test "server route dispatch matches z-infer OpenAI-compatible API" {
     assert match_route("POST", "/v1/audio/transcriptions") is Route.AudioTranscriptions
     assert match_route("POST", "/v1/audio/speech") is Route.AudioSpeech
     assert match_route("GET", "/unknown") is Route.NotFound
+    // Bearer auth + localhost bypass tests (INV-01, ACT-06)
+    let keys: [str; 1] = ["sk-secret-123456"]
+    assert check_bearer_auth(false, false, false, keys, "")
+    assert check_bearer_auth(true, true, true, keys, "")
+    assert !check_bearer_auth(true, false, true, keys, "")
+    assert !check_bearer_auth(true, false, false, keys, "Authorization: Basic abc\r\n")
+    assert !check_bearer_auth(true, false, false, keys, "Authorization: Bearer \r\n")
+    assert check_bearer_auth(true, false, false, keys, "Authorization: Bearer sk-secret-123456\r\n")
+    assert mask_api_key("sk-secret-123456") == "sk-s...3456"
 }
