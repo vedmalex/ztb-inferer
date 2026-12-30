@@ -5,6 +5,8 @@ pub const Q8_0_BLOCK_ELEMS: u64 = 32u64
 pub const Q8_0_BLOCK_BYTES: u64 = 34u64
 pub const Q4_0_BLOCK_BYTES: u64 = 18u64
 pub const Q5_0_BLOCK_BYTES: u64 = 22u64
+pub const Q4_K_BLOCK_ELEMS: u64 = 256u64
+pub const Q4_K_BLOCK_BYTES: u64 = 144u64
 
 @overflow(wrap)
 @inline
@@ -281,6 +283,108 @@ pub fn matvec_q5_0_q8_0(w_blocks: [u8], x_blocks: [u8], mut out: [f32], rows: u6
         out[r] = dot_q5_0_q8_0(w_blocks[off..off + w_row_bytes], x_blocks[0u64..x_row_bytes], blocks_per_row)
         r = r + 1u64
     }
+}
+
+@overflow(wrap)
+@inline
+fn get_scale_min_k4(j: u64, scales: [u8], off: u64) -> (u8, u8) {
+    if j < 4u64 {
+        let d: u8 = scales[off + j] & 63u8
+        let m: u8 = scales[off + j + 4u64] & 63u8
+        return (d, m)
+    }
+    let d: u8 = (scales[off + j + 4u64] & 0x0Fu8) | ((scales[off + j - 4u64] >> 6u8) << 4u8)
+    let m: u8 = (scales[off + j + 4u64] >> 4u8) | ((scales[off + j] >> 6u8) << 4u8)
+    (d, m)
+}
+
+@overflow(wrap)
+pub fn dot_q4_k_f32(w_blocks: [u8], x: [f32], n_blocks: u64) -> f32 {
+    if w_blocks.len() < n_blocks * Q4_K_BLOCK_BYTES || x.len() < n_blocks * Q4_K_BLOCK_ELEMS {
+        return 0.0f32
+    }
+    let sum: f32 = 0.0f32
+    let b: u64 = 0u64
+    while b < n_blocks {
+        let boff: u64 = b * Q4_K_BLOCK_BYTES
+        let xbase: u64 = b * Q4_K_BLOCK_ELEMS
+        let d: f32 = read_f16_le(w_blocks, boff)
+        let dmin: f32 = read_f16_le(w_blocks, boff + 2u64)
+        let sc_off: u64 = boff + 4u64
+        let qs_off: u64 = boff + 16u64
+
+        let chunk: u64 = 0u64
+        while chunk < 4u64 {
+            let is0: u64 = chunk * 2u64
+            let (sc0, m0) = get_scale_min_k4(is0, w_blocks, sc_off)
+            let (sc1, m1) = get_scale_min_k4(is0 + 1u64, w_blocks, sc_off)
+            let d1: f32 = d * sc0.to_f32()
+            let min1: f32 = dmin * m0.to_f32()
+            let d2: f32 = d * sc1.to_f32()
+            let min2: f32 = dmin * m1.to_f32()
+
+            let q_base: u64 = qs_off + chunk * 32u64
+            let x_lo_base: u64 = xbase + chunk * 64u64
+            let x_hi_base: u64 = x_lo_base + 32u64
+
+            let sum_q_lo: f32 = 0.0f32
+            let sum_x_lo: f32 = 0.0f32
+            let sum_q_hi: f32 = 0.0f32
+            let sum_x_hi: f32 = 0.0f32
+            let l: u64 = 0u64
+            while l < 32u64 {
+                let byte: u8 = w_blocks[q_base + l]
+                let ql: f32 = (byte & 0x0Fu8).to_f32()
+                let qh: f32 = (byte >> 4u8).to_f32()
+                let xl: f32 = x[x_lo_base + l]
+                let xh: f32 = x[x_hi_base + l]
+                sum_q_lo = sum_q_lo + ql * xl
+                sum_x_lo = sum_x_lo + xl
+                sum_q_hi = sum_q_hi + qh * xh
+                sum_x_hi = sum_x_hi + xh
+                l = l + 1u64
+            }
+            sum = sum + (d1 * sum_q_lo - min1 * sum_x_lo) + (d2 * sum_q_hi - min2 * sum_x_hi)
+            chunk = chunk + 1u64
+        }
+        b = b + 1u64
+    }
+    sum
+}
+
+@overflow(wrap)
+pub fn matvec_q4_k_f32(w_blocks: [u8], x: [f32], mut out: [f32], rows: u64, cols: u64) {
+    if rows == 0u64 || cols == 0u64 { return }
+    let blocks_per_row: u64 = cols / Q4_K_BLOCK_ELEMS
+    let row_bytes: u64 = blocks_per_row * Q4_K_BLOCK_BYTES
+    if out.len() < rows || x.len() < cols || w_blocks.len() < rows * row_bytes { return }
+    let r: u64 = 0u64
+    while r < rows {
+        let off: u64 = r * row_bytes
+        out[r] = dot_q4_k_f32(w_blocks[off..off + row_bytes], x[0u64..cols], blocks_per_row)
+        r = r + 1u64
+    }
+}
+
+@overflow(wrap)
+pub fn matvec_q4_k_f32_par(w_blocks: [u8], x: [f32], mut out: [f32], rows: u64, cols: u64) needs { std.tasks.Tasks } {
+    if rows < 256u64 {
+        matvec_q4_k_f32(w_blocks, x, mut out, rows, cols)
+        return
+    }
+    let blocks_per_row: u64 = cols / Q4_K_BLOCK_ELEMS
+    let row_bytes: u64 = blocks_per_row * Q4_K_BLOCK_BYTES
+    if out.len() < rows || x.len() < cols || w_blocks.len() < rows * row_bytes { return }
+    let chunk: u64 = if rows >= 1024u64 { 256u64 } else { 128u64 }
+    std.tasks.par_for_chunks_mut(mut out[0u64..rows], chunk, { chunk_idx, mut out_chunk =>
+        let base_row: u64 = chunk_idx * chunk
+        let r: u64 = 0u64
+        while r < out_chunk.len() {
+            let off: u64 = (base_row + r) * row_bytes
+            out_chunk[r] = dot_q4_k_f32(w_blocks[off..off + row_bytes], x[0u64..cols], blocks_per_row)
+            r = r + 1u64
+        }
+    })
 }
 
 @overflow(wrap)

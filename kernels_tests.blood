@@ -182,3 +182,24 @@ test "softmax stability [-100, 100] and zero-alloc" {
     assert (x[3u64] - 0.5f32).abs() <= 1.0e-5f32
     assert (x[4u64] - 0.5f32).abs() <= 1.0e-5f32
 }
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+fn budget_dot_q4_k_f32(w: [u8], x: [f32], n_blocks: u64) -> f32 {
+    dot_q4_k_f32(w, x, n_blocks)
+}
+
+test "dot_q4_k_f32 exact parity and zero-alloc" {
+    // 1 Q4_K block (144 bytes, 256 elements): d = 1.0 (0x3C00), dmin = 0.0 (0x0000),
+    // scales[0..4] = 1, scales[4..8] = 0, scales[8..12] = 0x11 -> all sc=1, m=0;
+    // qs all 0x21 (lo=1, hi=2); x all 1.0 -> 4 * (32*1 + 32*2) = 4 * 96 = 384.0
+    let blk: [u8; 144] = [0u8; 144]
+    blk[0u64] = 0x00u8
+    blk[1u64] = 0x3Cu8
+    blk[4u64] = 1u8; blk[5u64] = 1u8; blk[6u64] = 1u8; blk[7u64] = 1u8
+    blk[12u64] = 1u8; blk[13u64] = 1u8; blk[14u64] = 1u8; blk[15u64] = 1u8
+    let i: u64 = 16u64
+    while i < 144u64 { blk[i] = 0x21u8; i = i + 1u64 }
+    let x: [f32; 256] = [1.0f32; 256]
+    let got: f32 = budget_dot_q4_k_f32(blk, x, 1u64)
+    assert (got - 384.0f32).abs() <= 1.0e-4f32
+}
