@@ -9,5 +9,13 @@ Package {
             frameworks: ["Metal", "Foundation"]
             c_flags: ["-O3"]
         }
+        linux: Link {
+            c_sources: ["metal_bridge_stub.c"]
+            c_flags: ["-O3"]
+        }
+        windows: Link {
+            c_sources: ["metal_bridge_stub.c"]
+            c_flags: ["-O3"]
+        }
     }
 }
