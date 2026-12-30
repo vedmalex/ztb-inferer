@@ -2,6 +2,14 @@
 
 Журнал волн разработки, baseline-замеров, коммитов и вердиктов DA/LV (Rule 4).
 
+## 2026-12-30 — Upgrade Toolchain to Blood `0.0.28`
+
+- **Toolchain:** `blood 0.0.28 (#43475fb3, store vintage #b6a0044a)`.
+- **Команды:** `blood update` (`0.0.28`), `blood pkg update` (`unchanged`), `blood rewrite --to 0.0.28 --from 0.0.26 --apply` (`0 files changed`), синхронизирован `skills/blood/` из `v0.0.28`.
+- **Quality Gates:** `blood check` PASS (`2.52 s`), `blood test --release` **32/32 PASS** (`11.46 s`).
+
+---
+
 ## 2026-12-30 — VoxCPM (`OpenBMB/VoxCPM-0.5B` + `VoxCPM2` 4.3 GB)
 
 - **Веса скачаны локально (в `.gitignore` `models/`):**

@@ -1460,6 +1460,7 @@ fn binfmt.find_phdr(file: Elf64File, p_type: u32) -> Option<Phdr>
 fn binfmt.interp(bytes: [u8], file: Elf64File) -> Option<str>
 fn binfmt.vaddr_to_offset(file: Elf64File, addr: u64) -> Option<u64>
 fn binfmt.dynamic_info(bytes: [u8], file: Elf64File) -> Option<DynamicInfo>
+fn binfmt.exports_dynamic_symbols(bytes: [u8], file: Elf64File, names: [str]) -> Option<bool>
 fn binfmt.strip_glibc(name: str) -> str
 fn binfmt.parse_version(s: str) -> Option<Vec<u64>>
 fn binfmt.compare_versions(a: str, b: str) -> Option<Ordering>
@@ -1984,6 +1985,7 @@ fn bsqlite.cabi.c_bs_last_insert_rowid(db: u64, mut rowid: i64) -> i32
 fn bsqlite.cabi.c_bs_open_v2(path: [u8], flags: u32, mut db: u64, mut err_out: [u8], mut err_len: u64) -> i32
 fn bsqlite.cabi.c_bs_set_clock_ns(db: u64, wall_ns: i64, zone_offset_s: i32) -> i32
 fn bsqlite.cabi.c_bs_set_real_clock(db: u64, enabled: u32) -> i32
+fn bsqlite.cabi.c_bs_set_random_seed(db: u64, seed: [u8]) -> i32
 fn bsqlite.cabi.c_bs_prepare_next(db: u64, sql: [u8], mut stmt: u64, mut tail: u64, mut is_empty: u32) -> i32
 fn bsqlite.cabi.c_bs_prepare_next_quiet(db: u64, sql: [u8], expire: u32, mut stmt: u64, mut tail: u64, mut is_empty: u32) -> i32
 fn bsqlite.cabi.c_bs_column_fetch(stmt: u64, column: u32, as_text: u32, mut kind: u32, mut out: [u8], mut needed: u64) -> i32
@@ -2017,6 +2019,8 @@ fn bsqlite.Database.is_poisoned(db: Database) -> bool
 fn bsqlite.Database.last_constraint_kind(db: Database) -> Option<ConstraintKind>
 fn bsqlite.Database.set_clock_wall_ns(mut db: Database, wall_ns: i64)
 fn bsqlite.Database.set_zone_offset_s(mut db: Database, offset_s: i64)
+fn bsqlite.Database.set_random_seed(mut db: Database, seed: [u8; 32]) fails { Error }
+fn bsqlite.Database.seed_random(mut db: Database) needs { std.sys.Random } fails { Error }
 fn bsqlite.Database.set_busy_timeout(mut db: Database, timeout: std.time.Duration)
 fn bsqlite.Database.exec(mut db: Database, sql: str) -> Outcome needs { std.sys.Fs } fails { Error }
 fn bsqlite.Database.exec_params(mut db: Database, sql: str, params: [OwnedVal]) -> i64 needs { std.sys.Fs } fails { Error }
@@ -2034,7 +2038,7 @@ fn bsqlite.Database.query_params(mut db: Database, sql: str, params: [OwnedVal])
 fn bsqlite.Database.query(mut db: Database, sql: str) -> RowSet needs { std.sys.Fs } fails { Error }
 fn bsqlite.Database.write_tsv_params(mut db: Database, sql: str, params: [OwnedVal], header: bool, fd: i32) -> Outcome needs { std.sys.Fs } fails { Error }
 fn bsqlite.Database.write_tsv(mut db: Database, sql: str, header: bool, fd: i32) -> Outcome needs { std.sys.Fs } fails { Error }
-enum bsqlite.Error { Io, Truncated, Corrupt, InvalidHeader, Unsupported, Sql { at: u64 }, NotFound, Usage, Ambiguous, IntegerOverflow, ResourceLimit, Full, BrokenPipe, Busy, Constraint, Mismatch, Transaction }
+enum bsqlite.Error { Io, Truncated, Corrupt, InvalidHeader, Unsupported, Sql { at: u64 }, NotFound, Usage, Ambiguous, IntegerOverflow, ResourceLimit, Full, BrokenPipe, Busy, Constraint, Mismatch, Transaction, UnseededRandom }
 enum bsqlite.ConstraintKind { Check, ForeignKey, NotNull, PrimaryKey, Trigger, Unique, RowId, DataType }
 fn bsqlite.error_text(e: Error) -> str
 fn bsqlite.c_bs_abi_version() -> u32
@@ -2080,6 +2084,7 @@ fn bsqlite.internal.read_diagnostic(handle: u64, mut out: [u8], mut needed: u64)
 fn bsqlite.c_bs_open_v2(path: [u8], flags: u32, mut db: u64, mut err_out: [u8], mut err_len: u64) -> i32 needs { std.sys.Fs }
 fn bsqlite.c_bs_set_clock_ns(db: u64, wall_ns: i64, zone_offset_s: i32) -> i32
 fn bsqlite.c_bs_set_real_clock(db: u64, enabled: u32) -> i32
+fn bsqlite.c_bs_set_random_seed(db: u64, seed: [u8]) -> i32
 fn bsqlite.c_bs_prepare_next(db: u64, sql: [u8], mut stmt: u64, mut tail: u64, mut is_empty: u32) -> i32 needs { std.sys.Fs }
 fn bsqlite.c_bs_prepare_next_quiet(db: u64, sql: [u8], expire: u32, mut stmt: u64, mut tail: u64, mut is_empty: u32) -> i32 needs { std.sys.Fs }
 fn bsqlite.c_bs_column_fetch(stmt: u64, column: u32, as_text: u32, mut kind: u32, mut out: [u8], mut needed: u64) -> i32
@@ -2132,7 +2137,7 @@ fn bsqlite.Database.open_memory_with_key(image: [u8], access: Access, key: std.c
 fn bsqlite.Database.open_memory(image: [u8], access: Access) -> Database needs { std.sys.Fs } fails { Error }
 fn bsqlite.Database.open_memory_rw_with_key(key: std.crypto.SipKey) -> Database needs { std.sys.Fs } fails { Error }
 fn bsqlite.Database.open_memory_rw() -> Database needs { std.sys.Fs } fails { Error }
-fn bsqlite.acid.main() -> u8
+fn bsqlite.Database.export_bytes(mut db: Database) -> Vec<u8> needs { std.sys.Fs } fails { Error }
 struct bsqlite.Output { destination: Destination = .Tsv, cells: Vec<OwnedVal> = [], returning: Spool = spool_new(), buf: std.bytes.Bytes, scratch: str = "", spill: Option<Spill> = .None, spilled: u64 = 0, sent: u64 = 0, sealed: u64 = 0, last_size: u64 = 0, repeats: Vec<RepeatSpan> = [] }
 struct bsqlite.Spill { reader: i32, writer: i32 }
 fn bsqlite.Output.memory() -> Output
@@ -2216,7 +2221,7 @@ fn bsqlite.PragmaOp.writes(op: PragmaOp) -> bool
 fn bsqlite.internal.parse_pragma(sql: [u8]) fails { Error }
 fn bsqlite.execute_script(path: str, sql: str, header: bool, fd: i32) -> Outcome needs { std.sys.Fs } fails { Error }
 fn bsqlite.execute_script_in(path: str, sql: str, header: bool, fd: i32, scratch: str) -> Outcome needs { std.sys.Fs } fails { Error }
-fn bsqlite.execute_script_stdio(path: str, sql: str, header: bool, scratch: str) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Error }
+fn bsqlite.execute_script_stdio(path: str, sql: str, header: bool, scratch: str) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Error }
 enum bsqlite.StepResult { Row, Done }
 linear struct bsqlite.Statement { .. }
 enum bsqlite.StatementEnd { Closed, Failed(Error), WrongOwner(Statement) }
@@ -2369,9 +2374,9 @@ impl bsqlite.NodeBytes for bsqlite.SlabBytes
 impl bsqlite.NodeBytes for bsqlite.Encoded
 enum bsqlite.Collation { Binary, NoCase, RTrim, Unknown }
 enum bsqlite.Affinity { None, Blob, Text, Integer, Real, Numeric }
-enum bsqlite.Val { Null, Int(i64), Real(f64), Text { off: u32, len: u32 }, LitText { off: u32, len: u32 }, Blob { off: u32, len: u32 }, LitBlob { off: u32, len: u32 }, AggText { off: u32, len: u32 }, JsonText { off: u32, len: u32 }, AggBlob { off: u32, len: u32 } }
+enum bsqlite.Val { Null, Int(i64), Real(f64), Text { off: u32, len: u32 }, LitText { off: u32, len: u32 }, AggText { off: u32, len: u32 }, JsonText { off: u32, len: u32 }, LitJsonText { off: u32, len: u32 }, AggJsonText { off: u32, len: u32 }, Blob { off: u32, len: u32 }, LitBlob { off: u32, len: u32 }, AggBlob { off: u32, len: u32 } }
 struct bsqlite.DmlAttempt { changes: i64 = 0, total_changes: i64 = 0, aborted_total: i64 = 0, last_insert_rowid: i64 = 0 }
-struct bsqlite.SqlState { changes: i64 = 0, total_changes: i64 = 0, last_insert_rowid: i64 = 0, now_ns: i64 = 0, now_set: bool = false, zone_offset_s: i64 = 0, schema: bool = false }
+struct bsqlite.SqlState { changes: i64 = 0, total_changes: i64 = 0, last_insert_rowid: i64 = 0, now_ns: i64 = 0, now_set: bool = false, zone_offset_s: i64 = 0, schema: bool = false, .. }
 fn bsqlite.internal.val_from_serial(payload: [u8], t: u64, off: u64) -> Val fails { Error }
 enum bsqlite.OwnedVal { Null, Int(i64), Real(f64), Text(Vec<u8>), Blob(Vec<u8>) }
 fn bsqlite.OwnedVal.text(s: str) -> OwnedVal
@@ -2728,6 +2733,7 @@ struct color.ColorMatrix { x: [f64; 3], y: [f64; 3], z: [f64; 3] }
 fn color.ColorMatrix.apply(m: ColorMatrix, rgb: Rgb) -> Rgb
 fn color.Primaries.to_xyz(p: Primaries) -> ColorMatrix
 fn color.Primaries.conversion(src: Primaries, dst: Primaries) -> ColorMatrix
+fn color.ColorMatrix.to_linear_srgb(to_xyz: ColorMatrix, white: [f64; 3]) -> Option<ColorMatrix>
 fn color.white_balance(kelvin: f32, tint: f32) -> ColorMatrix
 struct config.ConfigAttrs { key: str = "", env: str = "" }
 trait config.Value
@@ -2823,6 +2829,7 @@ fn blood_core.request_id(probe: Probe) -> ContentDigest
 fn blood_core.cache_key(probe: Probe, move reads: Vec<Read>) -> CacheKey fails { ReadFault }
 fn blood_core.judgment(key: CacheKey) -> ContentDigest fails { ReadFault }
 fn blood_core.facet_digest(packed_output: [u8]) -> ContentDigest
+fn blood_core.Facet.tag(facet: Facet) -> u8
 fn blood_core.ready_digest(facet: Facet, payload: [u8]) -> ContentDigest
 fn blood_core.projection(output: Output) -> Projection
 struct blood_core.DefId { hi: u64, lo: u64 }
@@ -2839,7 +2846,7 @@ fn blood_core.ContentDigest.zero() -> ContentDigest
 fn blood_core.ContentDigest.is_zero(h: ContentDigest) -> bool
 fn blood_core.ContentDigest.append_le(h: ContentDigest, mut out: std.bytes.Bytes)
 fn blood_core.ContentDigest.load_le(raw: [u8], at: u64) -> Option<ContentDigest>
-const blood_core.CACHE_FORMAT: u32 = 43
+const blood_core.CACHE_FORMAT: u32 = 47
 struct blood_core.CacheSpace { toolchain: ContentDigest, format: u32 }
 struct blood_core.DomainDigest { space: CacheSpace, policy: ContentDigest }
 fn blood_core.domain(space: CacheSpace, rules: ContentDigest, target_options: ContentDigest, runtime: ContentDigest) -> DomainDigest
@@ -2927,6 +2934,8 @@ enum crypto.argon2.Variant { Argon2d, Argon2i, Argon2id }
 struct crypto.argon2.Params { mem_kib: u32 = 65_536, iterations: u32 = 3, parallelism: u32 = 4, variant: Variant = Variant.Argon2id }
 fn crypto.argon2.hash_into(password: [u8], salt: [u8], params: Params, mut out: [u8],) needs { crypto.Crypto } fails { crypto.Error }
 fn crypto.argon2.hash(password: [u8], salt: [u8], params: Params = Params {}, out_len: u64 = 32,) -> Vec<u8> needs { crypto.Crypto } fails { crypto.Error }
+layer crypto.awslc.Live: crypto.Crypto needs { Sys }
+shareable extern service crypto.awslc.Sys
 linear struct crypto.ed25519.SecretKey { .. }
 impl std.Show for crypto.ed25519.SecretKey
 fn crypto.ed25519.SecretKey.new(seed: [u8; 32]) -> SecretKey
@@ -2946,8 +2955,6 @@ fn crypto.ed25519.Signature.to_bytes(signature: Signature) -> [u8; 64]
 fn crypto.hmac.sha256(key: [u8], data: [u8]) -> [u8; 32] needs { crypto.Crypto } fails { crypto.Error }
 fn crypto.hmac.sha384(key: [u8], data: [u8]) -> [u8; 48] needs { crypto.Crypto } fails { crypto.Error }
 fn crypto.hmac.sha512(key: [u8], data: [u8]) -> [u8; 64] needs { crypto.Crypto } fails { crypto.Error }
-layer crypto.openssl.Live: crypto.Crypto needs { Sys }
-shareable extern service crypto.openssl.Sys
 fn crypto.pbkdf2.sha256_into(password: [u8], salt: [u8], iterations: u32, mut out: [u8],) needs { crypto.Crypto } fails { crypto.Error }
 fn crypto.pbkdf2.sha256(password: [u8], salt: [u8], iterations: u32, out_len: u64,) -> Vec<u8> needs { crypto.Crypto } fails { crypto.Error }
 enum crypto.Error { AuthFailed, InputTooLong, InvalidKeyLength, InvalidNonceLength, InvalidSignatureLength, InvalidOutputLength, InvalidParams, Unsupported, Backend }
@@ -4226,28 +4233,28 @@ fn grpc.ChannelConfig.with_envelope_limits(move c: ChannelConfig, limits: Envelo
 fn grpc.ChannelConfig.with_queue_limits(move c: ChannelConfig, max_messages: u64, max_bytes: u64) -> ChannelConfig
 struct grpc.Channel { .. }
 fn grpc.Channel.max_recv_bytes(ch: Channel) -> u64
-fn grpc.Channel.open(move config: ChannelConfig) -> Channel needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup } fails { Status }
-fn grpc.Channel.close(move ch: Channel) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+fn grpc.Channel.open(move config: ChannelConfig) -> Channel needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, tls.Tls } fails { Status }
+fn grpc.Channel.close(move ch: Channel) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
 fn grpc.Channel.failure(ch: Channel) -> Option<Status>
-fn grpc.Channel.open_call(mut ch: Channel, path: str, move options: CallOptions, request: RequestState) -> (CallSender, CallReceiver) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.Channel.send(mut ch: Channel, sender: CallSender, payload: [u8]) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.Channel.send_last(mut ch: Channel, sender: CallSender, payload: [u8]) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.Channel.half_close(mut ch: Channel, sender: CallSender) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.Channel.recv(mut ch: Channel, receiver: CallReceiver) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.Channel.cancel(mut ch: Channel, receiver: CallReceiver) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
-fn grpc.Channel.release(mut ch: Channel, receiver: CallReceiver) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+fn grpc.Channel.open_call(mut ch: Channel, path: str, move options: CallOptions, request: RequestState) -> (CallSender, CallReceiver) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+fn grpc.Channel.send(mut ch: Channel, sender: CallSender, payload: [u8]) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+fn grpc.Channel.send_last(mut ch: Channel, sender: CallSender, payload: [u8]) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+fn grpc.Channel.half_close(mut ch: Channel, sender: CallSender) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+fn grpc.Channel.recv(mut ch: Channel, receiver: CallReceiver) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+fn grpc.Channel.cancel(mut ch: Channel, receiver: CallReceiver) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
+fn grpc.Channel.release(mut ch: Channel, receiver: CallReceiver) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
 fn grpc.Channel.headers(ch: Channel, receiver: CallReceiver) -> Option<Metadata>
 fn grpc.Channel.trailers(ch: Channel, receiver: CallReceiver) -> Metadata
-fn grpc.Channel.unary(mut ch: Channel, path: str, request: [u8], move opts: CallOptions) -> UnaryReply needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.Channel.server_stream(mut ch: Channel, path: str, request: [u8], move opts: CallOptions) -> CallReceiver needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.Channel.client_stream(mut ch: Channel, path: str, move opts: CallOptions) -> (CallSender, CallReceiver) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.Channel.bidi_stream(mut ch: Channel, path: str, move opts: CallOptions) -> (CallSender, CallReceiver) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-enum grpc.Compression { Identity, Gzip }
-enum grpc.AcceptedEncodings { IdentityOnly, IdentityOrGzip }
+fn grpc.Channel.unary(mut ch: Channel, path: str, request: [u8], move opts: CallOptions) -> UnaryReply needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+fn grpc.Channel.server_stream(mut ch: Channel, path: str, request: [u8], move opts: CallOptions) -> CallReceiver needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+fn grpc.Channel.client_stream(mut ch: Channel, path: str, move opts: CallOptions) -> (CallSender, CallReceiver) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+fn grpc.Channel.bidi_stream(mut ch: Channel, path: str, move opts: CallOptions) -> (CallSender, CallReceiver) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+enum grpc.Compression { Identity, Gzip, Deflate, Zstd }
+struct grpc.AcceptedEncodings { gzip: bool = false, deflate: bool = false, zstd: bool = false }
 fn grpc.Compression.wire_name(c: Compression) -> str
 fn grpc.Compression.from_wire(raw: [u8]) -> Option<Compression>
 fn grpc.accept_encoding_wire() -> str
-fn grpc.peer_accepts_gzip(fields: Vec<http.H2Field>) -> bool
+fn grpc.accepted_encodings(fields: [http.H2Field]) -> AcceptedEncodings
 fn grpc.negotiate_accepts(preferred: Compression, accepted: AcceptedEncodings) -> Compression
 fn grpc.negotiate_compression(preferred: Compression, peer_fields: Vec<http.H2Field>) -> Compression
 fn grpc.parse_encoding(fields: Vec<http.H2Field>) -> Compression fails { Status }
@@ -4266,20 +4273,20 @@ fn grpc.ReceiverMismatch.call(e: ReceiverMismatch) -> CallReceiver
 fn grpc.ReceiverMismatch.limit(e: ReceiverMismatch) -> TakeLimit
 fn grpc.Receiver.new<T, D>(call: CallReceiver, move decoder: D) -> Receiver<T, D>
 fn grpc.Receiver.recover<T, D>(e: ReceiverMismatch, move decoder: D) -> Receiver<T, D>
-fn grpc.Receiver.server_stream<T, D: Decoder<T>>(mut ch: Channel, path: str, request: [u8], move opts: CallOptions, move decoder: D,) -> Receiver<T, D> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.Receiver.close<T, D>(mut r: Receiver<T, D>, mut ch: Channel) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
-fn grpc.Receiver.close_checked<T, D>(mut r: Receiver<T, D>, mut ch: Channel) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
+fn grpc.Receiver.server_stream<T, D: Decoder<T>>(mut ch: Channel, path: str, request: [u8], move opts: CallOptions, move decoder: D,) -> Receiver<T, D> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+fn grpc.Receiver.close<T, D>(mut r: Receiver<T, D>, mut ch: Channel) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
+fn grpc.Receiver.close_checked<T, D>(mut r: Receiver<T, D>, mut ch: Channel) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
 fn grpc.Receiver.stream_id<T, D>(r: Receiver<T, D>) -> u32
 fn grpc.Receiver.limit<T, D>(r: Receiver<T, D>) -> TakeLimit
 fn grpc.Receiver.headers<T, D>(r: Receiver<T, D>, ch: Channel) -> Option<Metadata>
 fn grpc.Receiver.trailers<T, D>(r: Receiver<T, D>, ch: Channel) -> Metadata
-fn grpc.Receiver.cancel<T, D>(mut r: Receiver<T, D>, mut ch: Channel) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+fn grpc.Receiver.cancel<T, D>(mut r: Receiver<T, D>, mut ch: Channel) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
 fn grpc.Receiver.take<T, D>(move r: Receiver<T, D>, n: u64) -> Receiver<T, D>
-fn grpc.Receiver.recv<T, D: Decoder<T>>(mut r: Receiver<T, D>, mut ch: Channel) -> Option<T> from {} needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.Receiver.for_each<T, D: Decoder<T>>(move r: Receiver<T, D>, mut ch: Channel, f: T -> () fails E,) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status, E, ReceiverMismatch }
-fn grpc.Receiver.for_each_if<T, D: Decoder<T>>(move r: Receiver<T, D>, mut ch: Channel, keep: T -> bool fails E, f: T -> () fails E,) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status, E, ReceiverMismatch }
-fn grpc.Receiver.fold<T: std.Storable, D: Decoder<T>, Acc: std.Storable>(move r: Receiver<T, D>, mut ch: Channel, move init: Acc, f: (move Acc, move T) -> Acc fails E,) -> Acc needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status, E, ReceiverMismatch }
-fn grpc.Receiver.find<T, D: Decoder<T>>(move r: Receiver<T, D>, mut ch: Channel, pred: T -> bool fails E,) -> Option<T> from {} needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status, E, ReceiverMismatch }
+fn grpc.Receiver.recv<T, D: Decoder<T>>(mut r: Receiver<T, D>, mut ch: Channel) -> Option<T> from {} needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+fn grpc.Receiver.for_each<T, D: Decoder<T>>(move r: Receiver<T, D>, mut ch: Channel, f: T -> () fails E,) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status, E, ReceiverMismatch }
+fn grpc.Receiver.for_each_if<T, D: Decoder<T>>(move r: Receiver<T, D>, mut ch: Channel, keep: T -> bool fails E, f: T -> () fails E,) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status, E, ReceiverMismatch }
+fn grpc.Receiver.fold<T: std.Storable, D: Decoder<T>, Acc: std.Storable>(move r: Receiver<T, D>, mut ch: Channel, move init: Acc, f: (move Acc, move T) -> Acc fails E,) -> Acc needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status, E, ReceiverMismatch }
+fn grpc.Receiver.find<T, D: Decoder<T>>(move r: Receiver<T, D>, mut ch: Channel, pred: T -> bool fails E,) -> Option<T> from {} needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status, E, ReceiverMismatch }
 struct grpc.EnvelopeLimits { max_recv_message_bytes: u64 = 4_194_304, max_send_message_bytes: u64 = 4_194_304 }
 fn grpc.EnvelopeLimits.default() -> EnvelopeLimits
 fn grpc.frame_message(payload: [u8], encoding: Compression, limits: EnvelopeLimits) -> Vec<u8> fails { Status }
@@ -4330,7 +4337,7 @@ fn grpc.ResponseHead.finish(head: ResponseHead, trailers: Trailers) -> Status fa
 struct grpc.TrailersOnly { http_status: u16, content_type: http.h2.GrpcContentType, trailers: Trailers }
 fn grpc.parse_trailers_only(fields: Vec<http.H2Field>) -> TrailersOnly fails { Status }
 fn grpc.TrailersOnly.finish(t: TrailersOnly) -> Status fails { Status }
-struct grpc.RequestHead { path: str, content_type: http.h2.GrpcContentType, encoding: Compression, timeout_ns: Option<u64>, accepts_gzip: bool, metadata: Metadata }
+struct grpc.RequestHead { path: str, content_type: http.h2.GrpcContentType, encoding: Compression, timeout_ns: Option<u64>, accepted_encodings: AcceptedEncodings, metadata: Metadata }
 fn grpc.parse_request_headers(fields: Vec<http.H2Field>) -> RequestHead fails { Status }
 trait grpc.FastUnaryHandler
 fn grpc.FastUnaryHandler.handle_unary_into(mut h: Self, path: str, payload: [u8], mut out: std.bytes.Bytes) -> Option<Status>
@@ -4349,9 +4356,9 @@ fn grpc.ServerCall.is_trailing_metadata_empty(c: ServerCall) -> bool
 fn grpc.ServerCall.trailing_metadata(c: ServerCall) -> Metadata
 fn grpc.ServerCall.metadata(c: ServerCall) -> Metadata
 fn grpc.ServerCall.encoding(c: ServerCall) -> Compression
-fn grpc.ServerCall.negotiate_response_encoding(mut c: ServerCall, accepted: AcceptedEncodings)
-fn grpc.ServerCall.peer_accepts_gzip(c: ServerCall) -> bool
-fn grpc.ServerCall.enable_gzip_response(mut c: ServerCall) -> bool
+fn grpc.ServerCall.negotiate_response_encoding(mut c: ServerCall, preferred: Compression, accepted: AcceptedEncodings,)
+fn grpc.ServerCall.accepted_encodings(c: ServerCall) -> AcceptedEncodings
+fn grpc.ServerCall.enable_response_encoding(mut c: ServerCall, encoding: Compression) -> bool
 fn grpc.ServerCall.response_encoding(c: ServerCall) -> Compression
 fn grpc.ServerCall.deadline_ns(c: ServerCall) -> Option<u64>
 fn grpc.ServerCall.is_closed(c: ServerCall) -> bool
@@ -4377,10 +4384,10 @@ struct grpc.ServerConnection<H: ServerHandler> { .. }
 fn grpc.ServerConnection.new<H: ServerHandler>(move socket: http.H2Socket, move handler: H) -> ServerConnection<H>
 fn grpc.ServerConnection.new_with_limits<H: ServerHandler>(move socket: http.H2Socket, move handler: H, limits: EnvelopeLimits,) -> ServerConnection<H>
 fn grpc.ServerConnection.is_closed<H: ServerHandler>(c: ServerConnection<H>) -> bool
-fn grpc.ServerConnection.close<H: ServerHandler>(move c: ServerConnection<H>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+fn grpc.ServerConnection.close<H: ServerHandler>(move c: ServerConnection<H>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
 impl<H: ServerHandler> grpc.ServerResponseSink for grpc.ServerConnection<H>
 fn grpc.ServerConnection.apply_call_actions<H: ServerHandler>(mut c: ServerConnection<H>, mut call: ServerCall)
-fn grpc.ServerConnection.poll<H: ServerHandler>(mut c: ServerConnection<H>, wait_until: u64,) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+fn grpc.ServerConnection.poll<H: ServerHandler>(mut c: ServerConnection<H>, wait_until: u64,) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
 enum grpc.Code { Ok, Cancelled, Unknown, InvalidArgument, DeadlineExceeded, NotFound, AlreadyExists, PermissionDenied, ResourceExhausted, FailedPrecondition, Aborted, OutOfRange, Unimplemented, Internal, Unavailable, DataLoss, Unauthenticated }
 const grpc.CODE_COUNT: u64 = 17
 fn grpc.Code.to_u8(code: Code) -> u8
@@ -4417,6 +4424,26 @@ fn grpc.Code.from_h2_reset(reset_code: u32) -> Code
 fn grpc.Status.h2_reset(reset_code: u32) -> Status
 fn grpc.encode_status_message(message: str) -> str
 fn grpc.decode_status_message(raw: [u8]) -> str
+const grpc.MAX_STATUS_DETAILS_BYTES: u64 = 65_536
+const grpc.ERROR_INFO_TYPE_URL: str = "type.googleapis.com/google.rpc.ErrorInfo"
+const grpc.RETRY_INFO_TYPE_URL: str = "type.googleapis.com/google.rpc.RetryInfo"
+const grpc.BAD_REQUEST_TYPE_URL: str = "type.googleapis.com/google.rpc.BadRequest"
+const grpc.DEBUG_INFO_TYPE_URL: str = "type.googleapis.com/google.rpc.DebugInfo"
+const grpc.QUOTA_FAILURE_TYPE_URL: str = "type.googleapis.com/google.rpc.QuotaFailure"
+const grpc.PRECONDITION_FAILURE_TYPE_URL: str = "type.googleapis.com/google.rpc.PreconditionFailure"
+const grpc.RESOURCE_INFO_TYPE_URL: str = "type.googleapis.com/google.rpc.ResourceInfo"
+const grpc.HELP_TYPE_URL: str = "type.googleapis.com/google.rpc.Help"
+const grpc.LOCALIZED_MESSAGE_TYPE_URL: str = "type.googleapis.com/google.rpc.LocalizedMessage"
+struct grpc.Status.Detail { type_url: str = "", value: Vec<u8> = [] }
+struct grpc.Status.Details { code: i32 = 0, message: str = "", details: Vec<Status.Detail> = [] }
+fn grpc.Status.Detail.write(detail: Status.Detail, mut w: proto.Writer)
+fn grpc.Status.Detail.encode(detail: Status.Detail) -> Vec<u8>
+fn grpc.Status.Detail.decode(data: [u8], options: proto.Options = proto.Options { max_message_bytes: MAX_STATUS_DETAILS_BYTES, max_fields: MAX_STATUS_DETAILS_BYTES, max_unknown_bytes: 0, discard_unknown: true, },) -> Status.Detail fails { proto.Error }
+fn grpc.Status.Details.write(details: Status.Details, mut w: proto.Writer)
+fn grpc.Status.Details.encode(details: Status.Details) -> Vec<u8>
+fn grpc.Status.Details.decode(data: [u8], options: proto.Options = proto.Options { max_message_bytes: MAX_STATUS_DETAILS_BYTES, max_fields: MAX_STATUS_DETAILS_BYTES, max_unknown_bytes: 0, discard_unknown: true, },) -> Status.Details fails { proto.Error }
+fn grpc.Status.with_details(move status: Status, details: Status.Details) -> Status fails { Status }
+fn grpc.Status.details(status: Status) -> Option<Status.Details>
 struct grpc.CallSender { .. }
 struct grpc.CallReceiver { .. }
 fn grpc.CallSender.stream_id(s: CallSender) -> u32
@@ -4449,9 +4476,9 @@ fn grpc.CallState.headers(c: CallState) -> Option<Metadata>
 fn grpc.CallState.trailers(c: CallState) -> Metadata
 fn grpc.UnaryReply.headers_copy(reply: UnaryReply) -> Metadata
 struct grpc.TypedUnary<T> { value: T, headers: Metadata, trailers: Metadata }
-fn grpc.internal.typed_unary<Resp>(mut ch: Channel, path: str, payload: [u8], move opts: CallOptions, decode: ([u8], u64) -> Result<Resp, Status> from {},) -> TypedUnary<Resp> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.internal.typed_recv<Resp>(mut ch: Channel, rx: CallReceiver, decode: ([u8], u64) -> Result<Resp, Status> from {},) -> Option<Resp> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.internal.typed_recv_one<Resp>(mut ch: Channel, rx: CallReceiver, decode: ([u8], u64) -> Result<Resp, Status> from {},) -> TypedUnary<Resp> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
+fn grpc.internal.typed_unary<Resp>(mut ch: Channel, path: str, payload: [u8], move opts: CallOptions, decode: ([u8], u64) -> Result<Resp, Status> from {},) -> TypedUnary<Resp> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+fn grpc.internal.typed_recv<Resp>(mut ch: Channel, rx: CallReceiver, decode: ([u8], u64) -> Result<Resp, Status> from {},) -> Option<Resp> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+fn grpc.internal.typed_recv_one<Resp>(mut ch: Channel, rx: CallReceiver, decode: ([u8], u64) -> Result<Resp, Status> from {},) -> TypedUnary<Resp> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
 const grpc.SERVER_SINK_DEFAULT_MAX_MESSAGES: u64 = 64
 struct grpc.ServerContext { .. }
 fn grpc.internal.server_context_from_call(c: ServerCall) -> ServerContext
@@ -4476,6 +4503,24 @@ fn grpc.internal.typed_server_complete(mut call: ServerCall, move ctx: ServerCon
 fn grpc.internal.typed_server_step(mut call: ServerCall, move ctx: ServerContext, move payloads: Vec<Vec<u8>>, move outcome: Result<(), Status>,) -> bool fails { Status }
 fn grpc.internal.typed_server_complete_sink<T>(mut call: ServerCall, move ctx: ServerContext, move sink: ServerSink<T>, encode: T -> Vec<u8> from {}, move outcome: Result<(), Status>,) -> () fails { Status }
 fn grpc.internal.typed_server_step_sink<T>(mut call: ServerCall, move ctx: ServerContext, move sink: ServerSink<T>, encode: T -> Vec<u8> from {}, move outcome: Result<(), Status>,) -> bool fails { Status }
+const grpc.CONTENT_TYPE_WEB: str = "application/grpc-web"
+const grpc.CONTENT_TYPE_WEB_PROTO: str = "application/grpc-web+proto"
+const grpc.CONTENT_TYPE_WEB_TEXT: str = "application/grpc-web-text"
+const grpc.CONTENT_TYPE_WEB_TEXT_PROTO: str = "application/grpc-web-text+proto"
+const grpc.WEB_FRAME_DATA: u8 = 0x00
+const grpc.WEB_FRAME_COMPRESSED_DATA: u8 = 0x01
+const grpc.WEB_FRAME_TRAILERS: u8 = 0x80
+const grpc.WEB_FRAME_COMPRESSED_TRAILERS: u8 = 0x81
+enum grpc.WebMode { Binary, Text }
+enum grpc.WebFrame.Kind { Data, CompressedData, Trailers, CompressedTrailers }
+struct grpc.WebFrame { kind: WebFrame.Kind, payload: Vec<u8> }
+fn grpc.parse_web_content_type(content_type: str) -> Option<WebMode>
+fn grpc.encode_web_data(payload: [u8]) -> Vec<u8> fails { Status }
+fn grpc.encode_web_trailers(status: Status, move metadata: Metadata) -> Vec<u8> fails { Status }
+fn grpc.decode_web_frames(bytes: [u8], max_frame_bytes: Option<u64>, max_frames: u64,) -> Vec<WebFrame> fails { Status }
+fn grpc.parse_web_trailers(payload: [u8]) -> Trailers fails { Status }
+fn grpc.encode_web_text(bytes: [u8]) -> str
+fn grpc.decode_web_text(text: [u8]) -> Vec<u8> fails { Status }
 struct html.Attr { .. }
 fn html.attr(name: str, value: str) -> Attr
 fn html.attr_strict(name: str, value: str) -> Attr fails { Error }
@@ -5200,6 +5245,7 @@ enum http.InvalidHeader { EmptyName, BadNameByte { name: str, at: u64, byte: u8 
 impl http.Status for http.InvalidHeader
 struct http.ClientHeader { name: str, value: Vec<u8> }
 struct http.ClientHeaders { .. }
+impl std.Eq for http.ClientHeaders
 fn http.validate_header_name(name: str) fails { InvalidHeader }
 fn http.validate_header_value(name: str, value: [u8]) fails { InvalidHeader }
 fn http.is_valid_header_bytes(name: str, value: [u8]) -> bool
@@ -5231,8 +5277,8 @@ fn http.ClientFetchConfig.with_allow_http(config: ClientFetchConfig, allow_http:
 service http.ClientFetchCtrl
 fn http.ClientFetchCtrl.open_body_count() -> u64
 fn http.ClientFetchCtrl.issuer_id() -> u64
-layer http.ClientFetch(config: ClientFetchConfig): Client, ClientFetchCtrl needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
-layer http.Client.Live: Client needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+layer http.ClientFetch(config: ClientFetchConfig): Client, ClientFetchCtrl needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls }
+layer http.Client.Live: Client needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, tls.Tls }
 bundle http.Client.Host = { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live }
 struct http.RedirectConfig { max_redirects: u32 = 10u32, strip_sensitive_cross_origin: bool = true, allow_https_downgrade: bool = false }
 fn http.execute_with_redirects(req: ClientRequest, config: RedirectConfig,) -> ClientResponse needs { http.Client } fails { ClientError }
@@ -5281,6 +5327,7 @@ fn http.is_idempotent_method(m: Method) -> bool
 fn http.is_retryable_status(status: u16) -> bool
 fn http.is_retryable_error(err: ClientError) -> bool
 fn http.parse_retry_after_secs(raw: str) -> Option<u64>
+fn http.parse_retry_after_ns(raw: str) -> Option<u64> needs { std.sys.Clock }
 fn http.execute_with_retry(req: ClientRequest, move config: RetryConfig,) -> ClientResponse needs { http.Client, std.sys.Clock } fails { ClientError }
 struct http.RetryPolicy { max_attempts: u32 = 3, base_delay_ms: u64 = 200, max_delay_ms: u64 = 5_000 }
 fn http.RetryPolicy.default() -> RetryPolicy
@@ -5401,19 +5448,19 @@ enum http.WsConnError { Protocol(WsError), Transport(FetchError) }
 impl std.Show for http.WsConnError
 fn http.ws_parse_url(url: str) -> http.Url fails { WsError }
 struct http.WsConn { .. }
-fn http.WsConn.from_socket(move sock: Socket, move client: WsClient, deadline: u64) -> WsConn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { WsConnError }
-fn http.WsConn.connect_with_roots(url: str, extra_headers: [(str, str)], protocol: Option<str>, config: WsDialConfig, roots: tls.TrustStore,) -> WsConn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, HostLookup } fails { WsConnError }
-fn http.WsConn.connect(url: str, extra_headers: [(str, str)], protocol: Option<str>, config: WsDialConfig,) -> WsConn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, HostLookup } fails { WsConnError }
+fn http.WsConn.from_socket(move sock: Socket, move client: WsClient, deadline: u64) -> WsConn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { WsConnError }
+fn http.WsConn.connect_with_roots(url: str, extra_headers: [(str, str)], protocol: Option<str>, config: WsDialConfig, roots: tls.TrustStore,) -> WsConn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, HostLookup, tls.Tls } fails { WsConnError }
+fn http.WsConn.connect(url: str, extra_headers: [(str, str)], protocol: Option<str>, config: WsDialConfig,) -> WsConn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, HostLookup, tls.Tls } fails { WsConnError }
 fn http.WsConn.protocol_cloned(c: WsConn) -> Option<str>
 fn http.WsConn.phase(c: WsConn) -> WsPhase
 fn http.WsConn.is_tls(c: WsConn) -> bool
-fn http.WsConn.next_event(mut c: WsConn, deadline: u64) -> Option<WsEvent> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { WsConnError }
-fn http.WsConn.send_text(mut c: WsConn, text: str, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { WsConnError }
-fn http.WsConn.send_binary(mut c: WsConn, data: [u8], deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { WsConnError }
-fn http.WsConn.send_ping(mut c: WsConn, data: [u8], deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { WsConnError }
-fn http.WsConn.send_pong(mut c: WsConn, data: [u8], deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { WsConnError }
-fn http.WsConn.close(move c: WsConn, close: WsClose, timeout_ms: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
-fn http.WsConn.abort(move c: WsConn) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+fn http.WsConn.next_event(mut c: WsConn, deadline: u64) -> Option<WsEvent> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { WsConnError }
+fn http.WsConn.send_text(mut c: WsConn, text: str, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { WsConnError }
+fn http.WsConn.send_binary(mut c: WsConn, data: [u8], deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { WsConnError }
+fn http.WsConn.send_ping(mut c: WsConn, data: [u8], deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { WsConnError }
+fn http.WsConn.send_pong(mut c: WsConn, data: [u8], deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { WsConnError }
+fn http.WsConn.close(move c: WsConn, close: WsClose, timeout_ms: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+fn http.WsConn.abort(move c: WsConn) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
 fn http.parse_date_at(s: str, now: std.time.Timestamp) -> Option<std.time.Timestamp>
 fn http.parse_date(s: str) -> Option<std.time.Timestamp>
 fn http.write_sse_event(mut out: std.bytes.Bytes, event: Option<str>, id: Option<str>, data: str, retry_ms: Option<u64>,)
@@ -5442,37 +5489,14 @@ fn http.ChunkedDecoder.feed_bounded_line(mut d: ChunkedDecoder, src: [u8], mut o
 fn http.ChunkedDecoder.feed(mut d: ChunkedDecoder, src: [u8], mut out: std.bytes.Bytes) -> u64 fails { BadReply }
 fn http.ChunkedDecoder.feed_in_place(mut d: ChunkedDecoder, mut rx: std.bytes.Bytes, body_at: u64, mut out_len: u64, max_body: u64, max_wire: u64,) -> u64 fails { BadReply, BodyTooLarge }
 fn http.is_forbidden_trailer(name: [u8]) -> bool
-enum http.ClientTlsHost { Dns { name: str }, Ip4 { addr: u32 }, Ip6 { hi: u64, lo: u64 } }
-struct http.ClientTlsRoots { .. }
-enum http.ClientTlsStep { NeedMore, Established { alpn: Option<str> } }
-enum http.ClientTlsOpen { Data, Handled, NeedMore, PeerClosed }
-struct http.ClientTlsError { .. }
-fn http.ClientTlsError.of(kind: TlsErrorKind) -> ClientTlsError
-struct http.ClientTls.Issuer { .. }
-fn http.ClientTls.Issuer.next() -> ClientTls.Issuer
-fn http.ClientTls.Issuer.id(issuer: ClientTls.Issuer) -> u64
-linear struct http.ClientTls.Conn { .. }
-fn http.ClientTls.Conn.mint(issuer: ClientTls.Issuer, slot: u32, gen: u32) -> ClientTls.Conn
-fn http.ClientTls.Conn.parts(c: ClientTls.Conn, issuer: ClientTls.Issuer) -> Option<(u32, u32)>
-fn http.ClientTls.Conn.into_parts(move c: ClientTls.Conn, issuer: ClientTls.Issuer,) -> Result<(u32, u32), ClientTls.Conn>
-fn http.ClientTls.Conn.abandon(move c: ClientTls.Conn)
-shareable service http.ClientTls
-fn http.ClientTls.uses_platform_roots() -> bool
-fn http.ClientTls.open(host: ClientTlsHost, port: u16, alpn: [str], roots: ClientTlsRoots, seed: [u8; 32], now: std.time.Timestamp,) -> ClientTls.Conn fails { ClientTlsError }
-fn http.ClientTls.step(handle: ClientTls.Conn, mut rx: std.bytes.Bytes, mut tx: std.bytes.Bytes,) -> ClientTlsStep fails { ClientTlsError }
-fn http.ClientTls.open_record(handle: ClientTls.Conn, mut rx: std.bytes.Bytes, mut plain: std.bytes.Bytes, mut tx: std.bytes.Bytes,) -> ClientTlsOpen fails { ClientTlsError }
-fn http.ClientTls.seal_pair(handle: ClientTls.Conn, head: [u8], body: [u8], mut tx: std.bytes.Bytes,) fails { ClientTlsError }
-fn http.ClientTls.close_notify(move handle: ClientTls.Conn, mut tx: std.bytes.Bytes) -> bool
-fn http.ClientTls.close(move handle: ClientTls.Conn)
-layer http.ClientTls.Native: ClientTls
 struct http.ReactorTlsHandshake { .. }
-fn http.ReactorTlsHandshake.open(host: ClientTlsHost, port: u16, alpn: [str], roots: ClientTlsRoots, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp,) -> ReactorTlsHandshake needs { std.sys.Net, ClientTls } fails { tls.Error }
+fn http.ReactorTlsHandshake.open(server_name: tls.ServerName, alpn: [str], roots: std.sync.Shared<tls.TrustStore>, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp,) -> ReactorTlsHandshake needs { std.sys.Net, tls.Tls } fails { tls.Error }
 fn http.ReactorTlsHandshake.borrow_fd(hs: ReactorTlsHandshake) -> std.os.BorrowedFd from { hs }
 fn http.ReactorTlsHandshake.wants_write(hs: ReactorTlsHandshake) -> bool
 fn http.ReactorTlsHandshake.pending_write(hs: ReactorTlsHandshake) -> u64
 fn http.ReactorTlsHandshake.buffered_read(hs: ReactorTlsHandshake) -> u64
-fn http.ReactorTlsHandshake.close(move hs: ReactorTlsHandshake) needs { std.sys.Net, ClientTls }
-fn http.ReactorTlsHandshake.advance(move hs: ReactorTlsHandshake, mut scratch: std.bytes.Bytes) -> ReactorTlsDrive needs { std.sys.Net, ClientTls } fails { tls.Error }
+fn http.ReactorTlsHandshake.close(move hs: ReactorTlsHandshake) needs { std.sys.Net, tls.Tls }
+fn http.ReactorTlsHandshake.advance(move hs: ReactorTlsHandshake, mut scratch: std.bytes.Bytes) -> ReactorTlsDrive needs { std.sys.Net, tls.Tls } fails { tls.Error }
 struct http.ReactorTlsStream { .. }
 fn http.ReactorTlsStream.borrow_fd(s: ReactorTlsStream) -> std.os.BorrowedFd from { s }
 fn http.ReactorTlsStream.wants_write(s: ReactorTlsStream) -> bool
@@ -5483,17 +5507,17 @@ fn http.ReactorTlsStream.is_alive(s: ReactorTlsStream) -> bool
 fn http.ReactorTlsStream.peer_closed(s: ReactorTlsStream) -> bool
 fn http.ReactorTlsStream.alpn(s: ReactorTlsStream) -> Option<str>
 fn http.ReactorTlsStream.readable(s: ReactorTlsStream) -> u64 needs { std.sys.Net } fails { std.sys.IoError }
-fn http.ReactorTlsStream.read(move s: ReactorTlsStream, mut plain: std.bytes.Bytes, mut scratch: std.bytes.Bytes,) -> (ReactorTlsStream, tls.io.Flow) needs { std.sys.Net, ClientTls }
-fn http.ReactorTlsStream.read_buffered(move s: ReactorTlsStream, mut plain: std.bytes.Bytes) -> (ReactorTlsStream, tls.io.Flow) needs { std.sys.Net, ClientTls }
-fn http.ReactorTlsStream.write(move s: ReactorTlsStream, data: [u8]) -> (ReactorTlsStream, tls.io.Flow) needs { std.sys.Net, ClientTls }
-fn http.ReactorTlsStream.write_pair(move s: ReactorTlsStream, head: [u8], body: [u8]) -> (ReactorTlsStream, tls.io.Flow) needs { std.sys.Net, ClientTls }
+fn http.ReactorTlsStream.read(move s: ReactorTlsStream, mut plain: std.bytes.Bytes, mut scratch: std.bytes.Bytes,) -> (ReactorTlsStream, tls.io.Flow) needs { std.sys.Net, tls.Tls }
+fn http.ReactorTlsStream.read_buffered(move s: ReactorTlsStream, mut plain: std.bytes.Bytes) -> (ReactorTlsStream, tls.io.Flow) needs { std.sys.Net, tls.Tls }
+fn http.ReactorTlsStream.write(move s: ReactorTlsStream, data: [u8]) -> (ReactorTlsStream, tls.io.Flow) needs { std.sys.Net, tls.Tls }
+fn http.ReactorTlsStream.write_pair(move s: ReactorTlsStream, head: [u8], body: [u8]) -> (ReactorTlsStream, tls.io.Flow) needs { std.sys.Net, tls.Tls }
 fn http.ReactorTlsStream.flush(mut s: ReactorTlsStream) -> tls.io.Flush needs { std.sys.Net }
 struct http.ReactorTlsClosing { .. }
 fn http.ReactorTlsClosing.borrow(c: ReactorTlsClosing) -> std.os.BorrowedFd from { c }
 fn http.ReactorTlsClosing.close(move c: ReactorTlsClosing) needs { std.sys.Net }
 fn http.ReactorTlsClosing.finish(move c: ReactorTlsClosing) -> ReactorTlsShutdown needs { std.sys.Net }
-fn http.ReactorTlsStream.shutdown_write(move s: ReactorTlsStream) -> ReactorTlsShutdown needs { std.sys.Net, ClientTls }
-fn http.ReactorTlsStream.close(move s: ReactorTlsStream) needs { std.sys.Net, ClientTls }
+fn http.ReactorTlsStream.shutdown_write(move s: ReactorTlsStream) -> ReactorTlsShutdown needs { std.sys.Net, tls.Tls }
+fn http.ReactorTlsStream.close(move s: ReactorTlsStream) needs { std.sys.Net, tls.Tls }
 struct http.Config { max_body: u64 = 1048576, max_chunked_wire: u64 = 0, max_head: u64 = MAX_HEAD, max_headers: u64 = MAX_HEADERS, idle_ms: u64 = 60000, read_progress_ms: u64 = 0, write_ms: u64 = 30000, linger_ms: u64 = 2000, linger_max_bytes: u64 = 0, max_requests: u64 = 0, queue_at_cap: bool = false }
 trait http.Handler
 fn http.Handler.check_head(mut h: Self, head: RequestHead, rx: [u8], date: [u8], mut tx: std.bytes.Bytes) -> bool
@@ -5540,8 +5564,7 @@ fn http.ClientReactorCtrl.reuses() -> u64
 fn http.ClientReactorCtrl.close_idle()
 fn http.ClientReactorCtrl.cancel_all()
 fn http.ClientReactorCtrl.close()
-layer http.Client.Reactor(config: ClientReactorConfig): Client, ClientReactorCtrl needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
-layer http.Client.ReactorWithTls(config: ClientReactorConfig): Client, ClientReactorCtrl needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, http.ClientTls }
+layer http.Client.Reactor(config: ClientReactorConfig): Client, ClientReactorCtrl needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, tls.Tls }
 const http.FETCH_MAX_BYTES: u64 = 8388608
 enum http.FetchError { BadUrl { url: str }, Insecure { url: str }, BadRedirect { why: str }, NoAddress { host: str }, BadAddress { addr: str }, UnsupportedAddress { addr: str }, PrivateAddress { host: str, addr: str }, Timeout {}, Cancelled {}, Network { err: std.sys.IoError }, Tls { err: tls.Error }, Reply { err: http.BadReply }, TooLarge { err: http.BodyTooLarge }, Short {} }
 impl std.Show for http.FetchError
@@ -5614,17 +5637,17 @@ fn http.ClientReactorCore.has_events(c: ClientReactorCore) -> bool
 fn http.ClientReactorCore.slot_watched(c: ClientReactorCore, slot: u32) -> std.sys.Interest
 fn http.ClientReactorCore.slot_rx_cap(c: ClientReactorCore, slot: u32) -> u64
 fn http.ClientReactorCore.take_events(mut c: ClientReactorCore) -> Vec<ReactorEvent>
-fn http.ClientReactorCore.submit_open(mut c: ClientReactorCore, move prep: PreparedOpen, now_ns: u64,) -> ReactorTicket needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { ClientError }
-fn http.ClientReactorCore.submit_read(mut c: ClientReactorCore, handle: BodyHandle, max_bytes: u64, now_ns: u64,) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { ClientError }
-fn http.ClientReactorCore.submit_close(mut c: ClientReactorCore, move handle: BodyHandle, mode: ClientReactorCore.CloseMode, now_ns: u64,) -> ClientReactorCore.Close needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { ClientError }
-fn http.ClientReactorCore.submit_cancel(mut c: ClientReactorCore, ticket: ReactorTicket, now_ns: u64,) -> ClientReactorCore.Cancel needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
-fn http.ClientReactorCore.cancel_all(mut c: ClientReactorCore, now_ns: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+fn http.ClientReactorCore.submit_open(mut c: ClientReactorCore, move prep: PreparedOpen, now_ns: u64,) -> ReactorTicket needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { ClientError }
+fn http.ClientReactorCore.submit_read(mut c: ClientReactorCore, handle: BodyHandle, max_bytes: u64, now_ns: u64,) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { ClientError }
+fn http.ClientReactorCore.submit_close(mut c: ClientReactorCore, move handle: BodyHandle, mode: ClientReactorCore.CloseMode, now_ns: u64,) -> ClientReactorCore.Close needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { ClientError }
+fn http.ClientReactorCore.submit_cancel(mut c: ClientReactorCore, ticket: ReactorTicket, now_ns: u64,) -> ClientReactorCore.Cancel needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+fn http.ClientReactorCore.cancel_all(mut c: ClientReactorCore, now_ns: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
 fn http.ClientReactorCore.wait_poll(mut c: ClientReactorCore, timeout_ns: Option<u64>) -> u64 needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError }
-fn http.ClientReactorCore.dispatch_ready(mut c: ClientReactorCore, now_ns: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
-fn http.ClientReactorCore.poll_once(mut c: ClientReactorCore, timeout_ns: Option<u64>) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { std.sys.IoError }
-fn http.ClientReactorCore.shutdown(move c: ClientReactorCore) needs { std.sys.Net, std.sys.Poll }
-fn http.ClientReactorCore.prune_idle(mut c: ClientReactorCore, now_ns: u64) needs { std.sys.Net, std.sys.Poll }
-fn http.ClientReactorCore.close_idle(mut c: ClientReactorCore, now_ns: u64) needs { std.sys.Net, std.sys.Poll }
+fn http.ClientReactorCore.dispatch_ready(mut c: ClientReactorCore, now_ns: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+fn http.ClientReactorCore.poll_once(mut c: ClientReactorCore, timeout_ns: Option<u64>) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { std.sys.IoError }
+fn http.ClientReactorCore.shutdown(move c: ClientReactorCore) needs { std.sys.Net, std.sys.Poll, tls.Tls }
+fn http.ClientReactorCore.prune_idle(mut c: ClientReactorCore, now_ns: u64) needs { std.sys.Net, std.sys.Poll, tls.Tls }
+fn http.ClientReactorCore.close_idle(mut c: ClientReactorCore, now_ns: u64) needs { std.sys.Net, std.sys.Poll, tls.Tls }
 fn http.status_line(status: u16) -> str
 fn http.reason(status: u16) -> str
 fn http.date_header(t: std.time.Timestamp) -> [u8; 37]
@@ -5676,23 +5699,23 @@ fn http.poll.wait_once(mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEve
 fn http.poll.wait_until(mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, deadline_ns: Option<u64>, max_slice_ns: Option<u64> = .None,) -> http.poll.Wait needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError }
 struct http.Socket { .. }
 fn http.Socket.from_fd(move fd: std.os.Fd) -> Socket needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError }
-fn http.Socket.from_tls(move stream: tls.io.Stream) -> Socket needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError }
-fn http.Socket.handshake(move hs: tls.io.Handshake, deadline: u64) -> Socket needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error }
+fn http.Socket.from_tls(move stream: tls.io.Stream) -> Socket needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { std.sys.IoError }
+fn http.Socket.handshake(move hs: tls.io.Handshake, deadline: u64) -> Socket needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error }
 fn http.Socket.is_tls(s: Socket) -> bool
 fn http.Socket.alpn(s: Socket) -> Option<str>
 fn http.Socket.buffered(s: Socket) -> u64
-fn http.Socket.read(mut s: Socket, mut dst: std.bytes.Bytes, max_bytes: u64, deadline: u64) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error }
-fn http.Socket.read_line(mut s: Socket, max_bytes: u64, deadline: u64) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong }
-fn http.Socket.read_line_str(mut s: Socket, max_bytes: u64, deadline: u64) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed }
-fn http.Socket.write_all(mut s: Socket, data: [u8], deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error }
-fn http.Socket.flush(mut s: Socket, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error }
-fn http.Socket.close(move s: Socket) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
-fn http.Socket.close_before(move s: Socket, until: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+fn http.Socket.read(mut s: Socket, mut dst: std.bytes.Bytes, max_bytes: u64, deadline: u64) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error }
+fn http.Socket.read_line(mut s: Socket, max_bytes: u64, deadline: u64) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error, std.io.TooLong }
+fn http.Socket.read_line_str(mut s: Socket, max_bytes: u64, deadline: u64) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed }
+fn http.Socket.write_all(mut s: Socket, data: [u8], deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error }
+fn http.Socket.flush(mut s: Socket, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error }
+fn http.Socket.close(move s: Socket) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
+fn http.Socket.close_before(move s: Socket, until: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
 enum http.Negotiated { Http1 { peer: H1Server }, Http2 { peer: H2Socket } }
 struct http.H1Server { .. }
-fn http.accept_tls(move fd: std.os.Fd, server: tls.TlsServer, config: H2Config, deadline: u64) -> Negotiated needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { FetchError }
-fn http.H1Server.close(move peer: H1Server) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
-fn http.H1Server.serve<H: Handler + ?Discard>(move peer: H1Server, mut h: H, config: Config) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FetchError }
+fn http.accept_tls(move fd: std.os.Fd, server: tls.Server, config: H2Config, deadline: u64) -> Negotiated needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { FetchError }
+fn http.H1Server.close(move peer: H1Server) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
+fn http.H1Server.serve<H: Handler + ?Discard>(move peer: H1Server, mut h: H, config: Config) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { FetchError }
 fn http.sockaddr_in6_for(os: u8, port: u16, hi: u64, lo: u64) -> std.os.SockAddrIn
 const http.STREAM_READ_CHUNK_BYTES: u64 = CLIENT_READ_CHUNK_BYTES
 const http.STREAM_MAX_READ_CHUNK_BYTES: u64 = 1_048_576u64
@@ -5744,13 +5767,12 @@ fn http.H2Message.request(method: Method, url: Url) -> H2Message fails { BadUrl 
 fn http.H2Message.response(status: u16, body: [u8]) -> H2Message
 fn http.h2.parse_status_bytes(value: [u8]) -> Option<u16>
 fn http.h2.grpc_path_bytes_ok(path: [u8]) -> bool
-enum http.h2.GrpcContentTypeMode { AllowBaseSemiOws, StrictBaseSemi }
 enum http.h2.GrpcContentType { Unsupported, Grpc, GrpcProto }
 fn http.h2.GrpcContentType.is_grpc(c: http.h2.GrpcContentType) -> bool
-enum http.h2.GrpcEncoding { Identity, Gzip, Unsupported }
-fn http.h2.grpc_content_type(value: [u8], mode: http.h2.GrpcContentTypeMode) -> http.h2.GrpcContentType
+enum http.h2.GrpcEncoding { Identity, Gzip, Deflate, Zstd, Unsupported }
+fn http.h2.grpc_content_type(value: [u8]) -> http.h2.GrpcContentType
 fn http.h2.grpc_encoding(raw: [u8]) -> http.h2.GrpcEncoding
-fn http.h2.grpc_accepts_gzip(value: [u8]) -> bool
+fn http.h2.grpc_accepts_encoding(value: [u8], encoding: http.h2.GrpcEncoding) -> bool
 fn http.h2.grpc_timeout_ns(raw: [u8]) -> Option<u64>
 const http.H2_PREFACE: str = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 enum http.H2FrameKind { Data, Headers, Priority, RstStream, Settings, PushPromise, Ping, GoAway, WindowUpdate, Continuation }
@@ -5869,7 +5891,7 @@ fn http.H2Conn.abort_grpc_unary(mut c: H2Conn, id: u32, frame_pos: u64, mut out:
 enum http.H2Poll { Event(H2StreamEvent), Progress, Timeout, Eof }
 struct http.H2Policy { allow_http: bool = false, allow_private_ips: bool = false }
 struct http.H2Socket { .. }
-fn http.H2Socket.connect(url: Url, policy: H2Policy, roots: tls.TrustStore, config: H2Config, deadline: u64) -> H2Socket needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, HostLookup } fails { FetchError }
+fn http.H2Socket.connect(url: Url, policy: H2Policy, roots: tls.TrustStore, config: H2Config, deadline: u64) -> H2Socket needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, HostLookup, tls.Tls } fails { FetchError }
 fn http.H2Socket.accept(move fd: std.os.Fd, config: H2Config) -> H2Socket needs { std.sys.Net, std.sys.Poll } fails { FetchError }
 fn http.H2Socket.active(socket: H2Socket) -> u64
 fn http.H2Socket.draining(socket: H2Socket) -> bool
@@ -5890,11 +5912,11 @@ fn http.H2Socket.send_grpc_ok(mut socket: H2Socket, id: u32, payload: [u8]) -> b
 fn http.H2Socket.release_stream_capacity(mut socket: H2Socket, id: u32, consumed: u64) fails { H2Error }
 fn http.H2Socket.drop_queued_data(mut socket: H2Socket, id: u32)
 fn http.H2Socket.has_stream(socket: H2Socket, id: u32) -> bool
-fn http.H2Socket.flush(mut socket: H2Socket, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FetchError }
-fn http.H2Socket.next(mut s: H2Socket, deadline: u64) -> Option<H2Event> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FetchError, H2Error }
-fn http.H2Socket.poll_stream(mut s: H2Socket, deadline: u64) -> H2Poll needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FetchError, H2Error }
-fn http.H2Socket.next_stream(mut s: H2Socket, deadline: u64) -> Option<H2StreamEvent> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FetchError, H2Error }
-fn http.H2Socket.close(move socket: H2Socket) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+fn http.H2Socket.flush(mut socket: H2Socket, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { FetchError }
+fn http.H2Socket.next(mut s: H2Socket, deadline: u64) -> Option<H2Event> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { FetchError, H2Error }
+fn http.H2Socket.poll_stream(mut s: H2Socket, deadline: u64) -> H2Poll needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { FetchError, H2Error }
+fn http.H2Socket.next_stream(mut s: H2Socket, deadline: u64) -> Option<H2StreamEvent> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { FetchError, H2Error }
+fn http.H2Socket.close(move socket: H2Socket) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
 linear struct http.h3.Connection { .. }
 fn http.h3.Connection.client_with_tls(tls: quic.ClientTlsCtx, server_name: str, transport: quic.TransportConfig, h3_config: Config, local_addr: std.sys.SocketAddr, remote_addr: std.sys.SocketAddr, now_ns: u64,) -> Connection needs { quic.Native, std.sys.Random } fails { Error }
 fn http.h3.Connection.client_with_tls_and_key(tls: quic.ClientTlsCtx, server_name: str, transport: quic.TransportConfig, h3_config: Config, local_addr: std.sys.SocketAddr, remote_addr: std.sys.SocketAddr, now_ns: u64, key: std.crypto.SipKey,) -> Connection needs { quic.Native } fails { Error }
@@ -6339,7 +6361,7 @@ fn http.serve_on_signals(listener: std.os.Fd, signals: std.sys.SignalWatcher, op
 enum http.DuplexError { Io { error: std.sys.IoError }, Tls { error: tls.Error } }
 enum http.DuplexFlow { Moved { n: u64 }, Blocked, Ended, Failed { error: DuplexError } }
 linear enum http.DuplexShutdown { Plain { duplex: Duplex }, TlsDone, TlsPending { closing: tls.io.Closing }, PlainFailed { duplex: Duplex, error: std.sys.IoError }, TlsFailed { error: tls.Error } }
-fn http.DuplexShutdown.close(move s: DuplexShutdown) needs { std.sys.Net }
+fn http.DuplexShutdown.close(move s: DuplexShutdown) needs { std.sys.Net, tls.Tls }
 linear struct http.Duplex { .. }
 fn http.Duplex.from_detached(move d: DetachedConn) -> Duplex
 fn http.Duplex.from_fd(id: ConnId, move fd: std.os.Fd, move buffered: std.bytes.Bytes) -> Duplex
@@ -6352,12 +6374,12 @@ fn http.Duplex.wants_write(d: Duplex) -> bool
 fn http.Duplex.needs_recv(d: Duplex) -> bool
 fn http.Duplex.buffered_view(d: Duplex) -> [u8] from { d }
 fn http.Duplex.buffered_len(d: Duplex) -> u64
-fn http.Duplex.read(move d: Duplex, mut into: std.bytes.Bytes, max_bytes: u64) -> (Duplex, DuplexFlow) needs { std.sys.Net }
-fn http.Duplex.write(move d: Duplex, data: [u8]) -> (Duplex, DuplexFlow) needs { std.sys.Net }
-fn http.Duplex.flush(move d: Duplex) -> (Duplex, tls.io.Flush) needs { std.sys.Net }
-fn http.Duplex.shutdown_write(move d: Duplex) -> DuplexShutdown needs { std.sys.Net }
-fn http.Duplex.into_fd(move d: Duplex) -> (std.os.Fd, std.bytes.Bytes)
-fn http.Duplex.close(move d: Duplex) needs { std.sys.Net }
+fn http.Duplex.read(move d: Duplex, mut into: std.bytes.Bytes, max_bytes: u64) -> (Duplex, DuplexFlow) needs { std.sys.Net, tls.Tls }
+fn http.Duplex.write(move d: Duplex, data: [u8]) -> (Duplex, DuplexFlow) needs { std.sys.Net, tls.Tls }
+fn http.Duplex.flush(move d: Duplex) -> (Duplex, tls.io.Flush) needs { std.sys.Net, tls.Tls }
+fn http.Duplex.shutdown_write(move d: Duplex) -> DuplexShutdown needs { std.sys.Net, tls.Tls }
+fn http.Duplex.into_fd(move d: Duplex) -> (std.os.Fd, std.bytes.Bytes) needs { tls.Tls }
+fn http.Duplex.close(move d: Duplex) needs { std.sys.Net, tls.Tls }
 struct http.FlightId { .. }
 fn http.FlightId.new(raw: u64 = 0u64) -> FlightId
 fn http.FlightId.raw(id: FlightId) -> u64
@@ -6457,7 +6479,7 @@ fn http.PipeLane.step(reactor_id: u64, mut poll: std.sys.Poller, ready: [std.sys
 fn http.PipeLane.refill(reactor_id: u64, mut poll: std.sys.Poller, ready_conns: [ConnId], now_ns: u64, mut aborts: Vec<ConnId>) -> bool
 fn http.PipeLane.finish_conn(reactor_id: u64, mut poll: std.sys.Poller, conn: ConnId, abort: bool, now_ns: u64)
 layer http.PipeLane.None: PipeLane
-layer http.PipeLane.Live(config: PipeConfig): PipeLane needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+layer http.PipeLane.Live(config: PipeConfig): PipeLane needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls }
 trait http.Transport
 fn http.Transport.accept(mut t: Self) -> Accepted
 fn http.Transport.read(mut t: Self, fd: i32, mut rx: std.bytes.Bytes) -> Flow
@@ -6557,8 +6579,8 @@ fn http.BoundServer.run(move s: BoundServer) needs { Exchange, Ticker, SseHub, W
 fn http.BoundServer.run_on_signals(move s: BoundServer, signals: std.sys.SignalWatcher) needs { Exchange, Ticker, SseHub, WorkerLane, PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError, RouteConflict }
 fn http.BoundServer.run_unix(move s: BoundServer) needs { Exchange, Ticker, SseHub, WorkerLane, PipeLane, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, RouteConflict }
 fn http.BoundServer.run_unix_on_signals(move s: BoundServer, signals: std.sys.SignalWatcher) needs { Exchange, Ticker, SseHub, WorkerLane, PipeLane, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError, RouteConflict }
-fn http.BoundServer.run_tls(move s: BoundServer, move server: tls.TlsServer) needs { Exchange, Ticker, SseHub, WorkerLane, PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, RouteConflict }
-fn http.BoundServer.run_tls_on_signals(move s: BoundServer, move server: tls.TlsServer, signals: std.sys.SignalWatcher) needs { Exchange, Ticker, SseHub, WorkerLane, PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals } fails { std.sys.IoError, RouteConflict }
+fn http.BoundServer.run_tls(move s: BoundServer, move server: tls.Server) needs { Exchange, Ticker, SseHub, WorkerLane, PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { std.sys.IoError, RouteConflict }
+fn http.BoundServer.run_tls_on_signals(move s: BoundServer, move server: tls.Server, signals: std.sys.SignalWatcher) needs { Exchange, Ticker, SseHub, WorkerLane, PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals, tls.Tls } fails { std.sys.IoError, RouteConflict }
 const http.DEFAULT_SSE_HUB_MAX_PENDING: u64 = 256u64
 const http.DEFAULT_SSE_HUB_MAX_TOPICS: u64 = 4096u64
 const http.DEFAULT_SSE_HUB_MAX_TOPICS_PER_CONN: u64 = 64u64
@@ -6587,7 +6609,8 @@ struct http.ByteRange { start: u64, end: u64 }
 fn http.ByteRange.len(r: ByteRange) -> u64
 enum http.ByteRangeResult { None, Satisfied(ByteRange), Unsatisfiable, Ignore }
 enum http.SymlinkPolicy { Forbid, WithinRoot }
-struct http.FileOptions { index: Option<str> = .Some("index.html"), cache_control: Option<str> = .None, symlinks: SymlinkPolicy = .Forbid, redirect_trailing_slash: bool = true, max_buffered_bytes: u64 = 16_777_216u64, nosniff: bool = true, sniff_content_type: bool = true }
+enum http.DotfilePolicy { Forbid, WellKnown, Allow }
+struct http.FileOptions { index: Option<str> = .Some("index.html"), cache_control: Option<str> = .None, symlinks: SymlinkPolicy = .Forbid, dotfiles: DotfilePolicy = .Forbid, redirect_trailing_slash: bool = true, max_buffered_bytes: u64 = 16_777_216u64, nosniff: bool = true, sniff_content_type: bool = true }
 struct http.FileHead { status: u16, content_type: str, etag: str, last_modified: str, total_len: u64, range: Option<ByteRange>, cache_control: Option<str>, nosniff: bool, is_head: bool }
 enum http.StaticReply { Reply(Response), File { head: FileHead, file: std.os.Fd, offset: u64, len: u64 } }
 fn http.format_date(t: std.time.Timestamp) -> str
@@ -6697,7 +6720,7 @@ fn http.begin_event_stream(mut tx: std.bytes.Bytes, status: u16, date: [u8])
 fn http.sse_event(mut out: std.bytes.Bytes, event: str, id: str, data: str)
 fn http.sse_patch_elements(mut out: std.bytes.Bytes, markup: html.Html)
 fn http.sse_keepalive(mut out: std.bytes.Bytes)
-layer http.tls.Live: http.Tls needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+layer http.tls.Live: http.Tls needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls }
 struct http.TlsMintCap { .. }
 fn http.TlsMintCap.id(cap: TlsMintCap) -> u64
 struct http.TlsIssuer {}
@@ -6740,6 +6763,7 @@ const image.abi.SIZE_ERROR: i32 = 3
 const image.abi.OUTPUT_TOO_SMALL: i32 = 4
 fn image.abi.c_probe(bytes: [u8], max_pixels: u32, mut out: [u8]) -> i32
 fn image.abi.c_normalize(bytes: [u8], max_width: u32, max_height: u32, max_base64_bytes: u64, max_pixels: u32, auto_resize: bool, background: u32, mut out: [u8],) -> i64
+fn image.bmp_decode_dib(dib: [u8], caps: Caps) -> Image fails { Error }
 fn image.bmp_encode(source: view Image) -> Vec<u8> fails { Error }
 fn image.cabi.c_probe(bytes: [u8], max_pixels: u32, mut out: [u8]) -> i32
 fn image.cabi.c_normalize(bytes: [u8], max_width: u32, max_height: u32, max_base64_bytes: u64, max_pixels: u32, auto_resize: bool, background: u32, mut out: [u8],) -> i64
@@ -7020,6 +7044,8 @@ fn image.qoi_sample_mode(data: [u8], p_in: u64, chunks_end: u64, eager_only: boo
 fn image.qoi_encode(source: view Image) -> Vec<u8> fails { Error }
 enum image.Filter { Nearest, Box, Bilinear, Hamming, Bicubic, Lanczos, Mks2013, Mks2021 }
 fn image.resample(source: view Image, w: u32, h: u32, filter: Filter) -> Image fails { Error }
+fn image.crop(source: view Image, rect: Rect) -> Image fails { Error }
+fn image.resample_region(source: view Image, rect: Rect, w: u32, h: u32, filter: Filter,) -> Image fails { Error }
 fn image.horiz_8rows_pairs(src: [u8], s0_off: u64, src_stride: u64, row_bytes: u64, windows: [Window], weights: [i32], pw: [i32], po: [u32], mut dst: [u8], d_offs: [u64; 8],)
 fn image.horiz_2x_sym4_q14(s_all: [u8], ws: [u8], groups: u64, mut dst: [u8], d_off: u64) -> bool
 fn image.horiz_2x_sym8_q14(s_all: [u8], ws: [u8], groups: u64, mut dst: [u8], d_off: u64) -> bool
@@ -7514,12 +7540,12 @@ fn jsonrpc.ResponseView.to_rpc_error(v: ResponseView) -> RpcError fails { Error 
 fn jsonrpc.ResponseView.to_response(v: ResponseView) -> Response fails { Error }
 impl std.Json for jsonrpc.Id
 impl std.Json for jsonrpc.RpcError
-fn jwt.sign_into(header: Header, claims: Claims, key: SigningKey, mut out: std.bytes.Bytes) fails { Error }
-fn jwt.sign(header: Header, claims: Claims, key: SigningKey) -> str fails { Error }
-fn jwt.sign_typed_into<T: std.Json>(header: Header, payload: T, key: SigningKey, mut out: std.bytes.Bytes,) fails { Error }
-fn jwt.sign_typed<T: std.Json>(header: Header, payload: T, key: SigningKey) -> str fails { Error }
-fn jwt.sign_raw_payload_into(header: Header, payload_json: [u8], key: SigningKey, mut out: std.bytes.Bytes,) fails { Error }
-fn jwt.sign_raw_payload(header: Header, payload_json: [u8], key: SigningKey) -> str fails { Error }
+fn jwt.sign_into(header: Header, claims: Claims, key: SigningKey, mut out: std.bytes.Bytes) needs { crypto.Crypto } fails { Error }
+fn jwt.sign(header: Header, claims: Claims, key: SigningKey) -> str needs { crypto.Crypto } fails { Error }
+fn jwt.sign_typed_into<T: std.Json>(header: Header, payload: T, key: SigningKey, mut out: std.bytes.Bytes,) needs { crypto.Crypto } fails { Error }
+fn jwt.sign_typed<T: std.Json>(header: Header, payload: T, key: SigningKey) -> str needs { crypto.Crypto } fails { Error }
+fn jwt.sign_raw_payload_into(header: Header, payload_json: [u8], key: SigningKey, mut out: std.bytes.Bytes,) needs { crypto.Crypto } fails { Error }
+fn jwt.sign_raw_payload(header: Header, payload_json: [u8], key: SigningKey) -> str needs { crypto.Crypto } fails { Error }
 struct jwt.SigningKey { .. }
 fn jwt.SigningKey.hs256(secret: [u8]) -> SigningKey fails { Error }
 fn jwt.SigningKey.hs384(secret: [u8]) -> SigningKey fails { Error }
@@ -7529,7 +7555,7 @@ fn jwt.SigningKey.ed25519_from_array(seed: [u8; 32]) -> SigningKey
 fn jwt.SigningKey.algorithm(k: SigningKey) -> Algorithm
 fn jwt.SigningKey.is_wiped(k: SigningKey) -> bool
 fn jwt.SigningKey.wipe(mut k: SigningKey)
-fn jwt.SigningKey.verifying_key(k: SigningKey) -> VerifyingKey fails { Error }
+fn jwt.SigningKey.verifying_key(k: SigningKey) -> VerifyingKey needs { crypto.Crypto } fails { Error }
 impl std.Show for jwt.SigningKey
 impl std.crypto.Wipe for jwt.SigningKey
 struct jwt.VerifyingKey { .. }
@@ -7559,7 +7585,7 @@ fn jwt.AlgorithmSet.len(set: AlgorithmSet) -> u64
 enum jwt.Segment { Header, Payload, Signature }
 enum jwt.ClaimName { Iss, Sub, Aud, Exp, Nbf, Iat, Jti }
 fn jwt.ClaimName.as_str(c: ClaimName) -> str
-enum jwt.Error { MalformedToken, TokenTooLarge { max: u64, actual: u64 }, InvalidBase64 { segment: Segment }, InvalidJson { segment: Segment, at: u64 }, DuplicateKey { segment: Segment }, InvalidHeader, UnsupportedHeaderParam, UnsupportedAlgorithm, EmptyAlgorithmPolicy, AlgorithmNotAllowed { actual: Algorithm }, KeyAlgorithmMismatch { key: Algorithm, token: Algorithm }, InvalidKeyLength { expected_min: u64, actual: u64 }, KeyWiped, InvalidSignature, InvalidType, InvalidClaimType { claim: ClaimName }, MissingClaim { claim: ClaimName }, Expired { exp: i64, now: i64 }, NotYetValid { nbf: i64, now: i64 }, IssuedInFuture { iat: i64, now: i64 }, InvalidIssuer, InvalidAudience, InvalidSubject, PayloadNotObject }
+enum jwt.Error { MalformedToken, TokenTooLarge { max: u64, actual: u64 }, InvalidBase64 { segment: Segment }, InvalidJson { segment: Segment, at: u64 }, DuplicateKey { segment: Segment }, InvalidHeader, UnsupportedHeaderParam, UnsupportedAlgorithm, EmptyAlgorithmPolicy, AlgorithmNotAllowed { actual: Algorithm }, KeyAlgorithmMismatch { key: Algorithm, token: Algorithm }, InvalidKeyLength { expected_min: u64, actual: u64 }, KeyWiped, InvalidSignature, InvalidType, InvalidClaimType { claim: ClaimName }, MissingClaim { claim: ClaimName }, Expired { exp: i64, now: i64 }, NotYetValid { nbf: i64, now: i64 }, IssuedInFuture { iat: i64, now: i64 }, InvalidIssuer, InvalidAudience, InvalidSubject, PayloadNotObject, Crypto(crypto.Error) }
 const jwt.MAX_EXTERNAL_SIG_BYTES: u64 = 1024
 struct jwt.Limits { max_token_bytes: u64 = 16_384, max_header_bytes: u64 = 4_096, max_payload_bytes: u64 = 16_384, max_header_fields: u64 = 64, max_payload_fields: u64 = 256, max_audience_entries: u64 = 64 }
 fn jwt.Limits.default() -> Limits
@@ -7587,10 +7613,10 @@ fn jwt.peek_header(token: str) -> UnverifiedHeader fails { Error }
 fn jwt.peek_header_with(token: str, limits: Limits) -> UnverifiedHeader fails { Error }
 fn jwt.peek_raw_header_with(token: str, limits: Limits = Limits.default(),) -> RawHeader fails { Error }
 fn jwt.validate_claims(claims: Claims, validation: Validation) fails { Error }
-fn jwt.verify_claims(token: str, key: VerifyingKey, validation: Validation,) -> VerifiedClaims fails { Error }
-fn jwt.verify(token: str, key: VerifyingKey, validation: Validation) -> Token fails { Error }
+fn jwt.verify_claims(token: str, key: VerifyingKey, validation: Validation,) -> VerifiedClaims needs { crypto.Crypto } fails { Error }
+fn jwt.verify(token: str, key: VerifyingKey, validation: Validation) -> Token needs { crypto.Crypto } fails { Error }
 fn jwt.verify_with(token: str, allowed_algs: [str], validation: Validation, max_sig_bytes: u64, verify_sig: (RawHeader, [u8], [u8]) -> bool,) -> RawToken fails { Error }
-fn jwt.verify_typed<T: std.Json>(token: str, key: VerifyingKey, validation: Validation,) -> TypedToken<T> fails { Error }
+fn jwt.verify_typed<T: std.Json>(token: str, key: VerifyingKey, validation: Validation,) -> TypedToken<T> needs { crypto.Crypto } fails { Error }
 enum kmeans.Algorithm { Lloyd MiniBatch { batch: u64 } }
 enum kmeans.Init { PlusPlus RandomSample RandomPartition Given }
 enum kmeans.Metric { Euclidean Histogram { pad_to: u64 = 1 } }
@@ -8652,47 +8678,453 @@ enum mcp.ChangePolicy { Fixed Notify }
 enum mcp.LoggingPolicy { Disabled Enabled { initial: LogLevel } }
 enum mcp.Resource.Source { Disabled Static { items: Vec<Resource> } Dynamic }
 enum mcp.Prompt.Source { Disabled Static { items: Vec<Prompt> } Dynamic }
-struct mcp.Catalog.Spec { tools: Vec<Tool> = [], resources: Resource.Source = .Disabled, resource_templates: Vec<Resource.Template> = [], prompts: Prompt.Source = .Disabled }
+struct mcp.Catalog.Spec { tools: Vec<Tool> = [], tools_page_size: Option<u64> = .None, resources: Resource.Source = .Disabled, resource_templates: Vec<Resource.Template> = [], prompts: Prompt.Source = .Disabled }
 struct mcp.Catalog { .. }
 fn mcp.Catalog.new(move spec: Catalog.Spec = Catalog.Spec {}) -> Catalog fails { Error }
 fn mcp.Catalog.tools(c: Catalog) -> [Tool] from { c }
+struct mcp.client.Client.Config { client: mcp.Implementation, mode: ProtocolMode = .Auto, prior: Option<Prior> = .None, capabilities: Option<mcp.JsonObject> = .None, send_client_info: bool = true, max_message_bytes: u64 = 16_777_216, max_in_flight: u64 = 64, max_outbound_messages: u64 = 256 }
+fn mcp.client.Client.Config.new(move name: str, move version: str) -> Client.Config
+struct mcp.client.Client { .. }
+fn mcp.client.Client.new(move config: Client.Config) -> Client fails { Error }
+fn mcp.client.Client.start(mut c: Client) -> Option<CallId> fails { Error }
+fn mcp.client.Client.probe_timed_out(mut c: Client) -> Option<CallId> fails { Error }
+fn mcp.client.Client.phase(c: Client) -> view Phase from { c }
+fn mcp.client.Client.protocol_version(c: Client) -> Option<str>
+fn mcp.client.Client.era(c: Client) -> Option<mcp.Version.Era>
+fn mcp.client.Client.server_info(c: Client) -> Option<mcp.Implementation>
+fn mcp.client.Client.capabilities(c: Client) -> Option<mcp.JsonObject>
+fn mcp.client.Client.instructions(c: Client) -> Option<str>
+fn mcp.client.Client.max_message_bytes(c: Client) -> u64
+fn mcp.client.Client.in_flight_len(c: Client) -> u64
+fn mcp.client.Client.has_outbound(c: Client) -> bool
+fn mcp.client.Client.take_outbound(mut c: Client) -> Vec<Outbound>
+fn mcp.client.Client.request(mut c: Client, method: str, params: Option<mcp.JsonObject> = .None, move options: RequestOptions = RequestOptions {},) -> CallId fails { Error }
+fn mcp.client.Client.discover(mut c: Client, move options: RequestOptions = RequestOptions {},) -> CallId fails { Error }
+fn mcp.client.Client.list_tools_page(mut c: Client, cursor: Option<str> = .None, move options: RequestOptions = RequestOptions {},) -> CallId fails { Error }
+fn mcp.client.Client.call_tool(mut c: Client, name: str, arguments: Option<mcp.JsonObject> = .None, move options: RequestOptions = RequestOptions {},) -> CallId fails { Error }
+fn mcp.client.Client.list_resources_page(mut c: Client, cursor: Option<str> = .None, move options: RequestOptions = RequestOptions {},) -> CallId fails { Error }
+fn mcp.client.Client.list_resource_templates_page(mut c: Client, cursor: Option<str> = .None, move options: RequestOptions = RequestOptions {},) -> CallId fails { Error }
+fn mcp.client.Client.read_resource(mut c: Client, uri: str, move options: RequestOptions = RequestOptions {},) -> CallId fails { Error }
+fn mcp.client.Client.list_prompts_page(mut c: Client, cursor: Option<str> = .None, move options: RequestOptions = RequestOptions {},) -> CallId fails { Error }
+fn mcp.client.Client.get_prompt(mut c: Client, name: str, arguments: [(str, str)] = [], move options: RequestOptions = RequestOptions {},) -> CallId fails { Error }
+fn mcp.client.Client.cancel(mut c: Client, id: CallId, reason: Option<str> = .None) -> bool
+fn mcp.client.Client.fail_call(mut c: Client, id: CallId, move err: Error) -> Option<Event>
+fn mcp.client.Client.stream_ended(mut c: Client, id: CallId) -> Option<Event>
+fn mcp.client.Client.close(mut c: Client, reason: str, stderr_tail: Option<str> = .None,) -> Vec<Event>
+fn mcp.client.Client.feed(mut c: Client, message: [u8]) -> Option<Event>
+const mcp.client.ERROR_HEADER_MISMATCH: i32 = -32020
+const mcp.client.ERROR_MISSING_CLIENT_CAPABILITY: i32 = mcp.ERROR_MISSING_CLIENT_CAPABILITY
+const mcp.client.ERROR_UNSUPPORTED_PROTOCOL_VERSION: i32 = mcp.ERROR_UNSUPPORTED_PROTOCOL_VERSION
+const mcp.client.ERROR_RESOURCE_NOT_FOUND: i32 = mcp.ERROR_RESOURCE_NOT_FOUND
+enum mcp.client.Execution { NotStarted MayHaveRun }
+enum mcp.client.HttpKind { Auth Forbidden SessionExpired Other }
+enum mcp.client.Error.Kind { Protocol { code: i32, data: Option<str> } Http { status: u16, kind: HttpKind } Transport Closed { stderr_tail: Option<str> } ReplyLost Interrupted VersionMismatch { supported: Vec<str> } InvalidMessage LimitExceeded InvalidConfig OAuth }
+struct mcp.client.Error { kind: Error.Kind, execution: Execution, message: str, retry_after: Option<std.time.Duration> = .None }
+fn mcp.client.Error.is_transient(e: Error) -> bool
+struct mcp.client.RetryPolicy { max_retries: u64 = 2, initial_backoff: std.time.Duration = std.time.millis(250), factor: u64 = 4 }
+fn mcp.client.RetryPolicy.disabled() -> RetryPolicy
+struct mcp.client.CallTimeout { idle: Option<std.time.Duration> = .Some(std.time.seconds(300)), total: Option<std.time.Duration> = .None }
+enum mcp.client.ProbeVerdict { Modern Legacy VersionMismatch { supported: Vec<str> } Auth { status: u16, kind: HttpKind } Transient { status: u16, allow_legacy_fallback: bool } Failed { error: Error } }
+fn mcp.client.classify_http_probe(status: u16, body: [u8]) -> ProbeVerdict
+fn mcp.client.is_legacy_session_expired(status: u16, body: [u8]) -> bool
+struct mcp.client.RoundPolicy { max_rounds: u64 = 10 }
+fn mcp.client.RoundPolicy.check(policy: RoundPolicy, completed_rounds: u64) fails { Error }
+fn mcp.client.elicitation_capability(support: mcp.ElicitationSupport = mcp.ElicitationSupport { form: true },) -> mcp.JsonObject fails { Error }
+fn mcp.client.decode_input_required(outcome: CallOutcome, limits: mcp.InputLimits = mcp.InputLimits {},) -> Option<InputRequired> fails { Error }
+fn mcp.client.decode_response_input_required(call: CallId, response: Response, limits: mcp.InputLimits = mcp.InputLimits {},) -> Option<InputRequired> fails { Error }
+fn mcp.client.with_input(move options: RequestOptions, responses: [(str, mcp.InputResponse)], request_state: Option<str> = .None, limits: mcp.InputLimits = mcp.InputLimits {},) -> RequestOptions fails { Error }
+fn mcp.client.decline_all(required: InputRequired) -> Vec<(str, mcp.InputResponse)>
+fn mcp.client.cancel_all(required: InputRequired) -> Vec<(str, mcp.InputResponse)>
+struct mcp.client.ResourceUpdated { uri: str, subscription_id: Option<jsonrpc.Id> = .None }
+fn mcp.client.subscription_id_matches_call(id: jsonrpc.Id, call: CallId) -> bool
+fn mcp.client.Client.listen_subscriptions(mut c: Client, notifications: mcp.SubscriptionFilter, move options: RequestOptions = RequestOptions {},) -> CallId fails { Error }
+fn mcp.client.decode_subscription_ack(method: str, params: Option<mcp.JsonValue>,) -> Option<mcp.SubscriptionAck> fails { Error }
+fn mcp.client.decode_subscription_result(value: mcp.JsonValue,) -> mcp.SubscriptionResult fails { Error }
+fn mcp.client.decode_resource_updated(method: str, params: Option<mcp.JsonValue>,) -> Option<ResourceUpdated> fails { Error }
+const mcp.client.HEADER_PROTOCOL_VERSION: str = "MCP-Protocol-Version"
+const mcp.client.HEADER_SESSION_ID: str = "Mcp-Session-Id"
+const mcp.client.HEADER_MCP_METHOD: str = "Mcp-Method"
+const mcp.client.HEADER_MCP_NAME: str = "Mcp-Name"
+const mcp.client.HEADER_MCP_PARAM_PREFIX: str = "Mcp-Param-"
+enum mcp.client.ProtocolMode { Auto Legacy Modern }
+enum mcp.client.Prior { Legacy Modern { discover: Option<DiscoverResult> } }
+struct mcp.client.CallId { .. }
+fn mcp.client.CallId.wire_id(id: CallId) -> i64
+struct mcp.client.SendContext { call: Option<CallId> = .None, method: Option<str> = .None, mcp_name: Option<str> = .None, protocol_version: Option<str> = .None, headers: Vec<(str, str)> = [] }
+struct mcp.client.Outbound { bytes: Vec<u8>, context: SendContext }
+struct mcp.client.RequestOptions { meta: Option<mcp.JsonObject> = .None, capabilities: Option<mcp.JsonObject> = .None, progress_token: Option<mcp.Progress.Token> = .None, mcp_name: Option<str> = .None, headers: Vec<(str, str)> = [], input: Option<mcp.InputContinuation> = .None }
+struct mcp.client.CacheHint { ttl_ms: u64, scope: mcp.CachePolicy.Scope }
+struct mcp.client.DiscoverResult { supported_versions: Vec<str>, capabilities: mcp.JsonObject, server_info: Option<mcp.Implementation> = .None, instructions: Option<str> = .None, cache: Option<CacheHint> = .None, meta: Option<mcp.JsonObject> = .None, raw: mcp.JsonObject }
+struct mcp.client.Tool { name: str, title: Option<str> = .None, description: Option<str> = .None, input_schema: mcp.JsonObject, output_schema: Option<mcp.JsonObject> = .None, annotations: Option<mcp.Tool.Annotations> = .None, meta: Option<mcp.JsonObject> = .None, raw: mcp.JsonObject }
+struct mcp.client.SkippedTool { index: u64, reason: str }
+struct mcp.client.ToolPage { tools: Vec<Tool>, skipped: Vec<SkippedTool> = [], next_cursor: Option<str> = .None, cache: Option<CacheHint> = .None, meta: Option<mcp.JsonObject> = .None }
+enum mcp.client.Content { Text { text: str } Image { data_base64: str, mime_type: str } Audio { data_base64: str, mime_type: str } Resource { resource: mcp.Resource.Contents } ResourceLink { uri: str name: str description: Option<str> = .None mime_type: Option<str> = .None } Unknown { kind: str, raw: mcp.JsonObject } }
+struct mcp.client.ToolResult { content: Vec<Content>, structured: Option<mcp.JsonValue> = .None, is_error: bool = false, meta: Option<mcp.JsonObject> = .None, raw: mcp.JsonObject }
+struct mcp.client.InputRequired { call: CallId, request_state: Option<str> = .None, input_requests: Vec<(str, mcp.InputRequest)> = [], meta: Option<mcp.JsonObject> = .None, raw: mcp.JsonObject }
+enum mcp.client.CallOutcome { Complete { result: ToolResult } InputRequired { required: InputRequired } Other { result_type: str, raw: mcp.JsonObject } }
+struct mcp.client.ResourcePage { resources: Vec<mcp.Resource>, next_cursor: Option<str> = .None, cache: Option<CacheHint> = .None, meta: Option<mcp.JsonObject> = .None }
+struct mcp.client.TemplatePage { templates: Vec<mcp.Resource.Template>, next_cursor: Option<str> = .None, cache: Option<CacheHint> = .None, meta: Option<mcp.JsonObject> = .None }
+struct mcp.client.ResourceRead { contents: Vec<mcp.Resource.Contents>, cache: Option<CacheHint> = .None, meta: Option<mcp.JsonObject> = .None }
+struct mcp.client.PromptPage { prompts: Vec<mcp.Prompt>, next_cursor: Option<str> = .None, cache: Option<CacheHint> = .None, meta: Option<mcp.JsonObject> = .None }
+struct mcp.client.PromptMessage { role: mcp.Role, content: Content }
+struct mcp.client.PromptResult { description: Option<str> = .None, messages: Vec<PromptMessage>, cache: Option<CacheHint> = .None, meta: Option<mcp.JsonObject> = .None }
+struct mcp.client.PageLimits { max_pages: u64 = 1_000, max_items: u64 = 10_000, max_cursor_bytes: u64 = 65_536 }
+struct mcp.client.PageCursorTracker { .. }
+fn mcp.client.PageCursorTracker.new(limits: PageLimits = PageLimits {}) -> PageCursorTracker fails { Error }
+fn mcp.client.PageCursorTracker.record(mut t: PageCursorTracker, item_count: u64, next_cursor: Option<str>,) -> Option<str> fails { Error }
+fn mcp.client.PageCursorTracker.pages(t: PageCursorTracker) -> u64
+fn mcp.client.PageCursorTracker.items(t: PageCursorTracker) -> u64
+enum mcp.client.Phase { Idle Probing { call: CallId } Initializing { call: CallId } Ready { version: str, era: mcp.Version.Era } Closed { reason: str } }
+enum mcp.client.Response { Discover { result: DiscoverResult } Tools { page: ToolPage } CallTool { outcome: CallOutcome } Resources { page: ResourcePage } ResourceTemplates { page: TemplatePage } ReadResource { result: ResourceRead } Prompts { page: PromptPage } GetPrompt { result: PromptResult } InputRequired { required: InputRequired } Raw { value: mcp.JsonValue } }
+enum mcp.client.Event { Ready { version: str, era: mcp.Version.Era, discover: Option<DiscoverResult> } ProbeFallback { call: CallId, reason: str } Response { call: CallId, response: Response } Failed { call: CallId, error: Error } Progress { call: Option<CallId>, token: mcp.Progress.Token, progress: mcp.Progress } ListChanged { kind: mcp.ListKind } Notification { method: str, params: Option<mcp.JsonValue> } InvalidMessage { error: Error } }
+enum mcp.client.HeaderType { String Integer Boolean }
+struct mcp.client.HeaderParam { property: str, token: str, header: str, kind: HeaderType }
+fn mcp.client.is_http_token(s: str) -> bool
+fn mcp.client.mcp_name_header(name: str) -> Option<(str, str)>
+fn mcp.client.validate_mcp_headers(input_schema: mcp.JsonObject) -> Vec<HeaderParam> fails { Error }
+fn mcp.client.extract_mcp_headers(input_schema: mcp.JsonObject, arguments: mcp.JsonObject,) -> Vec<(str, str)> fails { Error }
 const mcp.ERROR_RESOURCE_NOT_FOUND: i32 = -32002
+const mcp.ERROR_MISSING_CLIENT_CAPABILITY: i32 = -32021
 const mcp.ERROR_UNSUPPORTED_PROTOCOL_VERSION: i32 = -32022
-const mcp.DEFAULT_MAX_MESSAGE_BYTES: u64 = 4_194_304
+const mcp.DEFAULT_MAX_MESSAGE_BYTES: u64 = 16_777_216
 const mcp.DEFAULT_MAX_IN_FLIGHT: u64 = 64
-enum mcp.Error.Kind { InvalidSchema InvalidJsonObject EmptyName DuplicateTool DuplicateResource DuplicateTemplate DuplicatePrompt InvalidConfig }
+enum mcp.Error.Kind { InvalidSchema InvalidJsonObject InvalidJsonValue EmptyName DuplicateTool DuplicateResource DuplicateTemplate DuplicatePrompt InvalidConfig }
 struct mcp.Error { kind: Error.Kind, message: str }
-fn mcp.resource_not_found(uri: str) -> jsonrpc.RpcError
+fn mcp.resource_not_found(uri: str, message: str = "Resource not found") -> jsonrpc.RpcError
+fn mcp.missing_client_capability(required_capabilities: JsonObject, message: str = "Missing required client capability",) -> jsonrpc.RpcError
 fn mcp.unsupported_protocol_version(requested: str) -> jsonrpc.RpcError
+fn mcp.events.list_page(mut client: mcp.client.Client, cursor: Option<str> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.CallId fails { mcp.client.Error }
+fn mcp.events.poll(mut client: mcp.client.Client, name: str, arguments: Option<mcp.JsonObject> = .None, cursor: Option<str> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {}, max_age_ms: Option<u64> = .None, max_events: Option<u64> = .None,) -> mcp.client.CallId fails { mcp.client.Error }
+fn mcp.events.open_stream(mut client: mcp.client.Client, name: str, arguments: Option<mcp.JsonObject> = .None, cursor: Option<str> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {}, max_age_ms: Option<u64> = .None, heartbeat_ms: Option<u64> = .None,) -> mcp.client.CallId fails { mcp.client.Error }
+fn mcp.events.subscribe(mut client: mcp.client.Client, params: SubscribeParams, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.CallId fails { mcp.client.Error }
+fn mcp.events.unsubscribe(mut client: mcp.client.Client, params: UnsubscribeParams, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.CallId fails { mcp.client.Error }
+fn mcp.events.decode_list(value: mcp.JsonValue) -> EventTypePage fails { Error }
+fn mcp.events.decode_poll(value: mcp.JsonValue) -> PollResult fails { Error }
+fn mcp.events.decode_subscribe(value: mcp.JsonValue) -> SubscribeResult fails { Error }
+fn mcp.events.decode_notification(method: str, params: Option<mcp.JsonValue>,) -> Option<Result<StreamMessage, Error>>
+struct mcp.events.StreamPolicy { missed_heartbeats: u64 = 3, ungranted_heartbeat: std.time.Duration = std.time.seconds(30), poll_interval_floor: std.time.Duration = std.time.seconds(3), max_replay_age: std.time.Duration = std.time.seconds(3_600), max_list_pages: u64 = 100 }
+fn mcp.events.StreamPolicy.validate(p: StreamPolicy) fails { Error }
+struct mcp.events.HeartbeatTracker { .. }
+fn mcp.events.HeartbeatTracker.new(started_ns: u64, policy: StreamPolicy = StreamPolicy {},) -> HeartbeatTracker fails { Error }
+fn mcp.events.HeartbeatTracker.on_grant(mut t: HeartbeatTracker, interval_ms: u64, now_ns: u64,) fails { Error }
+fn mcp.events.HeartbeatTracker.on_activity(mut t: HeartbeatTracker, now_ns: u64)
+fn mcp.events.HeartbeatTracker.is_granted(t: HeartbeatTracker) -> bool
+fn mcp.events.HeartbeatTracker.deadline_ns(t: HeartbeatTracker) -> u64
+fn mcp.events.HeartbeatTracker.is_dead(t: HeartbeatTracker, now_ns: u64) -> bool
+fn mcp.events.clamp_poll_interval(server_ms: u64, policy: StreamPolicy = StreamPolicy {},) -> std.time.Duration fails { Error }
+struct mcp.events.EventDeduper { .. }
+fn mcp.events.EventDeduper.new(capacity: u64 = 1_024) -> EventDeduper fails { Error }
+fn mcp.events.EventDeduper.record(mut d: EventDeduper, event_id: str) -> bool
+fn mcp.events.EventDeduper.contains(d: EventDeduper, event_id: str) -> bool
+fn mcp.events.EventDeduper.len(d: EventDeduper) -> u64
+fn mcp.events.EventDeduper.is_empty(d: EventDeduper) -> bool
+fn mcp.events.EventDeduper.clear(mut d: EventDeduper)
+struct mcp.events.Catalog.Spec { events: Vec<EventType> = [], page_size: Option<u64> = .None }
+struct mcp.events.Catalog { .. }
+fn mcp.events.Catalog.new(move spec: Catalog.Spec = Catalog.Spec {}) -> Catalog fails { Error }
+fn mcp.events.Catalog.len(c: Catalog) -> u64
+fn mcp.events.Catalog.is_empty(c: Catalog) -> bool
+fn mcp.events.Catalog.get_cloned(c: Catalog, name: str) -> Option<EventType>
+fn mcp.events.parse_request(req: mcp.RawRequest) -> Option<Result<ServerRequest, jsonrpc.RpcError>>
+fn mcp.events.reply_list(mut session: mcp.Session, id: mcp.CallId, catalog: Catalog, cursor: Option<str> = .None,) -> mcp.ReplyStatus fails { Error }
+fn mcp.events.reply_poll(mut session: mcp.Session, id: mcp.CallId, result: PollResult,) -> mcp.ReplyStatus fails { Error }
+fn mcp.events.reply_subscribe(mut session: mcp.Session, id: mcp.CallId, result: SubscribeResult,) -> mcp.ReplyStatus fails { Error }
+fn mcp.events.reply_unsubscribe(mut session: mcp.Session, id: mcp.CallId,) -> mcp.ReplyStatus fails { Error }
+fn mcp.events.reply_stream_end(mut session: mcp.Session, id: mcp.CallId, subscription_id: SubscriptionId,) -> mcp.ReplyStatus fails { Error }
+fn mcp.events.emit_stream(mut session: mcp.Session, call: mcp.CallId, msg: StreamMessage) -> bool
+const mcp.events.EXTENSION_ID: str = "io.modelcontextprotocol/events"
+const mcp.events.MIN_PROTOCOL_VERSION: str = "2026-07-28"
+const mcp.events.META_SUBSCRIPTION_ID: str = "io.modelcontextprotocol/subscriptionId"
+const mcp.events.HEADER_SUBSCRIPTION_ID: str = "X-MCP-Subscription-Id"
+const mcp.events.HEADER_WEBHOOK_ID: str = "webhook-id"
+const mcp.events.HEADER_WEBHOOK_TIMESTAMP: str = "webhook-timestamp"
+const mcp.events.HEADER_WEBHOOK_SIGNATURE: str = "webhook-signature"
+const mcp.events.WELL_KNOWN_RECEIVER_PATH: str = "/.well-known/mcp-webhook-receiver.json"
+const mcp.events.METHOD_LIST: str = "events/list"
+const mcp.events.METHOD_POLL: str = "events/poll"
+const mcp.events.METHOD_STREAM: str = "events/stream"
+const mcp.events.METHOD_SUBSCRIBE: str = "events/subscribe"
+const mcp.events.METHOD_UNSUBSCRIBE: str = "events/unsubscribe"
+const mcp.events.NOTIFY_LIST_CHANGED: str = "notifications/events/list_changed"
+const mcp.events.NOTIFY_ACTIVE: str = "notifications/events/active"
+const mcp.events.NOTIFY_EVENT: str = "notifications/events/event"
+const mcp.events.NOTIFY_HEARTBEAT: str = "notifications/events/heartbeat"
+const mcp.events.NOTIFY_ERROR: str = "notifications/events/error"
+const mcp.events.NOTIFY_TERMINATED: str = "notifications/events/terminated"
+const mcp.events.ERROR_NOT_FOUND: i32 = -32023
+const mcp.events.ERROR_FORBIDDEN: i32 = -32024
+const mcp.events.ERROR_RESOURCE_EXHAUSTED: i32 = -32025
+const mcp.events.ERROR_UNSUPPORTED: i32 = -32026
+const mcp.events.ERROR_CALLBACK_ENDPOINT: i32 = -32027
+fn mcp.events.is_stream_rejected(code: i32) -> bool
+fn mcp.events.name_header_mappings() -> Vec<(str, str)>
+enum mcp.events.Error.Kind { InvalidConfig InvalidMessage InvalidSecret EmptyName DuplicateEvent EmptyDelivery InvalidSchema }
+struct mcp.events.Error { kind: Error.Kind, message: str }
+struct mcp.events.Capability { list_changed: bool = false }
+fn mcp.events.server_capability(list_changed: bool = false) -> mcp.JsonObject fails { Error }
+fn mcp.events.client_capability() -> mcp.JsonObject fails { Error }
+fn mcp.events.server_supports(caps: mcp.JsonObject) -> Option<Capability>
+enum mcp.events.DeliveryMode { Poll Push Webhook Other { name: str } }
+fn mcp.events.DeliveryMode.parse(raw: str) -> DeliveryMode
+fn mcp.events.DeliveryMode.to_str(mode: DeliveryMode) -> str
+struct mcp.events.EventType { name: str, title: Option<str> = .None, description: str, delivery: Vec<DeliveryMode>, input_schema: mcp.JsonObject, payload_schema: mcp.JsonObject, meta: Option<mcp.JsonObject> = .None, raw: Option<mcp.JsonObject> = .None }
+struct mcp.events.SkippedEventType { index: u64, reason: str }
+struct mcp.events.EventTypePage { events: Vec<EventType>, skipped: Vec<SkippedEventType> = [], next_cursor: Option<str> = .None, cache: Option<mcp.client.CacheHint> = .None, meta: Option<mcp.JsonObject> = .None }
+struct mcp.events.Occurrence { event_id: str, name: str, timestamp: str, data: mcp.JsonObject, cursor: Option<str> = .None, meta: Option<mcp.JsonObject> = .None }
+struct mcp.events.PollParams { name: str, arguments: Option<mcp.JsonObject> = .None, cursor: Option<str> = .None, max_age_ms: Option<u64> = .None, max_events: Option<u64> = .None }
+struct mcp.events.PollResult { events: Vec<Occurrence>, cursor: Option<str> = .None, truncated: bool = false, has_more: bool = false, next_poll_ms: u64, meta: Option<mcp.JsonObject> = .None }
+enum mcp.events.SubscriptionId { Int { value: i64 } Str { value: str } }
+fn mcp.events.SubscriptionId.from_call(call: mcp.client.CallId) -> SubscriptionId
+fn mcp.events.SubscriptionId.from_rpc_id(id: jsonrpc.Id) -> Option<SubscriptionId>
+fn mcp.events.SubscriptionId.matches_call(id: SubscriptionId, call: mcp.client.CallId) -> bool
+struct mcp.events.StreamParams { name: str, arguments: Option<mcp.JsonObject> = .None, cursor: Option<str> = .None, max_age_ms: Option<u64> = .None, heartbeat_ms: Option<u64> = .None }
+enum mcp.events.StreamMessage { Active { subscription_id: SubscriptionId cursor: Option<str> truncated: bool heartbeat_ms: u64 } Event { subscription_id: SubscriptionId occurrence: Occurrence } Heartbeat { subscription_id: SubscriptionId cursor: Option<str> } Error { subscription_id: SubscriptionId error: jsonrpc.RpcError } Terminated { subscription_id: SubscriptionId error: jsonrpc.RpcError } ListChanged { meta: Option<mcp.JsonObject> = .None } }
+fn mcp.events.StreamMessage.subscription_id(msg: StreamMessage) -> Option<SubscriptionId>
+enum mcp.events.TtlRequest { ServerDefault NoExpiry Millis { value: u64 } }
+struct mcp.events.WebhookDelivery { url: str, secret: str }
+impl std.Show for mcp.events.WebhookDelivery
+struct mcp.events.SubscribeParams { name: str, arguments: Option<mcp.JsonObject> = .None, delivery: WebhookDelivery, cursor: Option<str> = .None, max_age_ms: Option<u64> = .None, ttl: TtlRequest = .ServerDefault }
+enum mcp.events.WebhookErrorCategory { ConnectionRefused Timeout TlsError Http4xx Http5xx ChallengeFailed }
+fn mcp.events.WebhookErrorCategory.parse(raw: str) -> Option<WebhookErrorCategory>
+fn mcp.events.WebhookErrorCategory.to_str(cat: WebhookErrorCategory) -> str
+struct mcp.events.DeliveryStatus { active: bool, last_delivery_at: Option<str> = .None, last_error: Option<WebhookErrorCategory> = .None, failed_since: Option<str> = .None, throttled: Option<bool> = .None, retry_after_ms: Option<u64> = .None }
+struct mcp.events.SubscribeResult { id: str, refresh_before: Option<str> = .None, cursor: Option<str> = .None, truncated: bool = false, delivery_status: Option<DeliveryStatus> = .None, meta: Option<mcp.JsonObject> = .None }
+struct mcp.events.UnsubscribeParams { name: str, arguments: Option<mcp.JsonObject> = .None, url: str }
+enum mcp.events.WebhookBody { Event { occurrence: Occurrence } Gap { cursor: Option<str> } Terminated { error: jsonrpc.RpcError } Verification { challenge: str } }
+enum mcp.events.ServerRequest { List { cursor: Option<str> } Poll { params: PollParams } Stream { params: StreamParams } Subscribe { params: SubscribeParams } Unsubscribe { params: UnsubscribeParams } }
+fn mcp.events.is_valid_webhook_id(id: str) -> bool
+fn mcp.events.validate_webhook_secret(secret: str) fails { Error }
+fn mcp.events.sign_webhook(secret: str, webhook_id: str, timestamp_secs: i64, body: [u8],) -> str needs { crypto.Crypto } fails { Error, crypto.Error }
+fn mcp.events.verify_webhook_timestamp(timestamp_header: str, now_secs: i64, max_skew_secs: u64 = 300,) -> bool
+struct mcp.events.WebhookHeaders { id: str, timestamp: str, signature: str }
+fn mcp.events.verify_webhook(secret: str, headers: WebhookHeaders, body: [u8], now_secs: i64, max_skew_secs: u64 = 300,) -> bool needs { crypto.Crypto } fails { Error, crypto.Error }
+fn mcp.events.verify_challenge(expected: str, actual: str) -> bool
+fn mcp.events.decode_webhook_body(body: [u8]) -> WebhookBody fails { Error }
+fn mcp.events.encode_webhook_body(body: WebhookBody) -> mcp.JsonObject fails { Error }
 enum mcp.LineFramer.Step { Line { consumed: u64 } TooLong { consumed: u64 } NeedMore }
 enum mcp.LineFramer.End { Line TooLong Empty }
 struct mcp.LineFramer { .. }
 fn mcp.LineFramer.new(max_line_bytes: u64) -> LineFramer fails { Error }
 fn mcp.LineFramer.max_line_bytes(f: LineFramer) -> u64
+fn mcp.LineFramer.is_discarding(f: LineFramer) -> bool
 fn mcp.LineFramer.feed(mut f: LineFramer, chunk: [u8], mut out: std.bytes.Bytes,) -> LineFramer.Step
 fn mcp.LineFramer.finish_into(mut f: LineFramer, mut out: std.bytes.Bytes) -> LineFramer.End
+fn mcp.http.Server.http_config(s: Server) -> http.Config
+fn mcp.http.Server.max_message_bytes(s: Server) -> u64
+fn mcp.http.mint_session_id() -> str needs { std.sys.Random } fails { std.os.Errno }
+fn mcp.http.from_http_method(m: http.Method) -> Method
+fn mcp.http.from_http_request(req: http.Request, max_body_bytes: u64 = 16_777_216,) -> Request fails { Error }
+fn mcp.http.to_http_response(move resp: Response) -> http.Response
+fn mcp.http.to_http_response_head(resp: Response) -> http.ResponseHead fails { Error }
+fn mcp.http.Server.handle_http(mut s: Server, req: http.Request,) -> Outcome needs { std.sys.Clock, std.sys.Random } fails { Error, std.os.Errno }
+fn mcp.http.Server.finish_http_response(mut s: Server, move resp: Response) -> http.Response
+fn mcp.http.register_routes(mut b: http.RouterBuilder, path: str, post_id: u32, get_id: u32, delete_id: u32,) fails { http.RouteConflict }
+struct mcp.http.Client.Error { inner: mcp.client.Error, www_authenticate: Option<str> = .None, fallback_error: Option<mcp.client.Error> = .None }
+struct mcp.http.Client.Config { endpoint: str, client: mcp.client.Client.Config, headers: Vec<Header> = [], bearer: Option<str> = .None, retry: mcp.client.RetryPolicy = mcp.client.RetryPolicy {}, startup_timeout: Option<std.time.Duration> = .Some(std.time.seconds(30)), read_timeout: Option<std.time.Duration> = .Some(std.time.seconds(15)), list_all_timeout: Option<std.time.Duration> = .Some(std.time.seconds(30)), call_timeout: mcp.client.CallTimeout = mcp.client.CallTimeout {}, delete_timeout: Option<std.time.Duration> = .Some(std.time.seconds(1)), max_retry_delay: std.time.Duration = std.time.seconds(60), max_buffered_events: u64 = 1_024 }
+impl std.Show for Client.Config
+fn mcp.http.Client.Config.effective_probe_timeout(config: Client.Config) -> std.time.Duration
+fn mcp.http.Client.Config.client_fetch_config(config: Client.Config) -> http.ClientFetchConfig
+struct mcp.http.Client { .. }
+impl std.Show for mcp.http.Client
+fn mcp.http.Client.new(move config: Client.Config) -> Client fails { Client.Error }
+fn mcp.http.Client.connect(move config: Client.Config,) -> Client needs { http.Client, std.sys.Clock } fails { Client.Error }
+fn mcp.http.Client.start(mut c: Client,) needs { http.Client, std.sys.Clock } fails { Client.Error }
+fn mcp.http.Client.set_bearer(mut c: Client, move token: Option<str>) fails { Client.Error }
+fn mcp.http.Client.session_id(c: Client) -> Option<str>
+fn mcp.http.Client.protocol_version(c: Client) -> Option<str>
+fn mcp.http.Client.era(c: Client) -> Option<mcp.Version.Era>
+fn mcp.http.Client.server_info(c: Client) -> Option<mcp.Implementation>
+fn mcp.http.Client.capabilities(c: Client) -> Option<mcp.JsonObject>
+fn mcp.http.Client.instructions(c: Client) -> Option<str>
+fn mcp.http.Client.cacheable_prior(c: Client) -> Option<mcp.client.Prior>
+fn mcp.http.Client.take_events(mut c: Client) -> Vec<mcp.client.Event>
+fn mcp.http.Client.discover(mut c: Client, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.DiscoverResult needs { http.Client, std.sys.Clock } fails { Client.Error }
+fn mcp.http.Client.list_tools_page(mut c: Client, cursor: Option<str> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.ToolPage needs { http.Client, std.sys.Clock } fails { Client.Error }
+fn mcp.http.Client.list_tools(mut c: Client, limits: mcp.client.PageLimits = mcp.client.PageLimits {},) -> Vec<mcp.client.Tool> needs { http.Client, std.sys.Clock } fails { Client.Error }
+fn mcp.http.Client.call_tool(mut c: Client, name: str, arguments: Option<mcp.JsonObject> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {}, timeout: Option<mcp.client.CallTimeout> = .None,) -> mcp.client.CallOutcome needs { http.Client, std.sys.Clock } fails { Client.Error }
+fn mcp.http.Client.list_resources_page(mut c: Client, cursor: Option<str> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.ResourcePage needs { http.Client, std.sys.Clock } fails { Client.Error }
+fn mcp.http.Client.list_resource_templates_page(mut c: Client, cursor: Option<str> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.TemplatePage needs { http.Client, std.sys.Clock } fails { Client.Error }
+fn mcp.http.Client.read_resource(mut c: Client, uri: str, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.ResourceRead needs { http.Client, std.sys.Clock } fails { Client.Error }
+fn mcp.http.Client.list_prompts_page(mut c: Client, cursor: Option<str> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.PromptPage needs { http.Client, std.sys.Clock } fails { Client.Error }
+fn mcp.http.Client.get_prompt(mut c: Client, name: str, arguments: [(str, str)] = [], move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.PromptResult needs { http.Client, std.sys.Clock } fails { Client.Error }
+fn mcp.http.Client.request(mut c: Client, method: str, params: Option<mcp.JsonObject> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {}, idempotent: bool = false,) -> mcp.JsonValue needs { http.Client, std.sys.Clock } fails { Client.Error }
+fn mcp.http.Client.close(mut c: Client) needs { http.Client, std.sys.Clock }
+struct mcp.http.Outcome { response: Response, event: Option<mcp.Event> = .None, stream_id: Option<u64> = .None, session_id: Option<str> = .None, closed_streams: Vec<u64> = [] }
+struct mcp.http.StreamFrames { bytes: Vec<u8>, finished: bool }
+struct mcp.http.Server { .. }
+fn mcp.http.Server.new(move config: Server.Config, move catalog: mcp.Catalog) -> Server fails { Error }
+fn mcp.http.Server.session_count(s: Server) -> u64
+fn mcp.http.Server.stream_count(s: Server) -> u64
+fn mcp.http.Server.set_catalog(mut s: Server, move catalog: mcp.Catalog)
+fn mcp.http.Server.evict_expired(mut s: Server, now_ns: u64) -> Vec<u64>
+fn mcp.http.Server.handle(mut s: Server, req: Request, now_ns: u64 = 0, new_session_id: Option<str> = .None,) -> Outcome fails { Error }
+fn mcp.http.Server.disconnect(mut s: Server, stream_id: u64) -> Option<mcp.CallId>
+fn mcp.http.Server.finish_stream(mut s: Server, stream_id: u64) -> bool
+fn mcp.http.Server.take_stream_frames(mut s: Server, stream_id: u64) -> StreamFrames
+fn mcp.http.Server.take_json_reply(mut s: Server, stream_id: u64) -> Option<Vec<u8>>
+fn mcp.http.Server.reply_tool(mut s: Server, stream_id: u64, move result: mcp.Tool.Result,) -> mcp.ReplyStatus
+fn mcp.http.Server.reply_resources(mut s: Server, stream_id: u64, move page: mcp.Page<mcp.Resource>,) -> mcp.ReplyStatus
+fn mcp.http.Server.reply_resource_contents(mut s: Server, stream_id: u64, move contents: Vec<mcp.Resource.Contents>, cache: Option<mcp.CachePolicy> = .None,) -> mcp.ReplyStatus fails { mcp.Error }
+fn mcp.http.Server.reply_prompts(mut s: Server, stream_id: u64, move page: mcp.Page<mcp.Prompt>,) -> mcp.ReplyStatus
+fn mcp.http.Server.reply_prompt(mut s: Server, stream_id: u64, move result: mcp.Prompt.Result,) -> mcp.ReplyStatus
+fn mcp.http.Server.reply_raw(mut s: Server, stream_id: u64, move result: mcp.JsonObject, result_type: str = "complete",) -> mcp.ReplyStatus
+fn mcp.http.Server.reply_error(mut s: Server, stream_id: u64, move error: jsonrpc.RpcError,) -> mcp.ReplyStatus
+fn mcp.http.Server.notify_progress(mut s: Server, stream_id: u64, progress: mcp.Progress) -> bool
+fn mcp.http.Server.notify_call(mut s: Server, stream_id: u64, method: str, params: Option<mcp.JsonObject> = .None,) -> bool
+fn mcp.http.Server.request_id(s: Server, stream_id: u64) -> Option<jsonrpc.Id>
+fn mcp.http.Server.with_session<R>(mut s: Server, stream_id: u64, f: (mut mcp.Session, mcp.CallId) -> R fails E,) -> Option<R> fails E
+fn mcp.http.format_sse_message(json_line: [u8]) -> Vec<u8> fails { Error }
+fn mcp.http.format_sse_keepalive() -> Vec<u8>
+struct mcp.http.SseEvent { event: str, data: str }
+struct mcp.http.SseDecoder { .. }
+fn mcp.http.SseDecoder.new(max_event_bytes: u64 = 16_777_216) -> SseDecoder fails { Error }
+fn mcp.http.SseDecoder.reset(mut d: SseDecoder)
+fn mcp.http.SseDecoder.feed(mut d: SseDecoder, chunk: [u8]) -> Vec<SseEvent> fails { Error }
+const mcp.http.ERROR_HEADER_MISMATCH: i32 = -32020
+enum mcp.http.Error.Kind { InvalidConfig InvalidHeader InvalidSessionId EmbeddedNewline EventTooLarge BodyTooLarge InvalidUtf8 }
+struct mcp.http.Error { kind: Error.Kind, message: str }
+enum mcp.http.Method { Post Get Delete Other }
+fn mcp.http.Method.parse(s: str) -> Method
+struct mcp.http.Header { name: str, value: str }
+fn mcp.http.Header.new(move name: str, move value: str) -> Header fails { Error }
+fn mcp.http.Header.encode_line(h: Header) -> Vec<u8> fails { Error }
+fn mcp.http.find_header(headers: [Header], name: str) -> Option<str>
+struct mcp.http.Request { method: Method, headers: Vec<Header>, body: Vec<u8> }
+enum mcp.http.ResponseBody { Empty Json { bytes: Vec<u8> } Sse { stream_id: u64, initial: Vec<u8> } }
+struct mcp.http.Response { status: u16, headers: Vec<Header>, body: ResponseBody }
+enum mcp.http.OriginPolicy { AllowAny AllowList { origins: Vec<str> } LoopbackOnly }
+enum mcp.http.HeaderPolicy { Strict IfPresent }
+enum mcp.http.EraPolicy { Dual ModernOnly }
+struct mcp.http.NameMapping { method: str, param_key: str }
+struct mcp.http.SessionId { .. }
+fn mcp.http.is_valid_session_id(raw: str) -> bool
+fn mcp.http.SessionId.parse(raw: str) -> SessionId fails { Error }
+fn mcp.http.SessionId.as_str(id: SessionId) -> view str from { id }
+struct mcp.http.Server.Config { session: mcp.Session.Config, origin: OriginPolicy = .LoopbackOnly, allowed_hosts: Vec<str> = [], require_standard_headers: HeaderPolicy = .Strict, era: EraPolicy = .Dual, extra_name_mappings: Vec<NameMapping> = [], max_message_bytes: u64 = 16_777_216, max_headers: u64 = 128, max_header_bytes: u64 = 65_536, max_sessions: u64 = 1_024, session_ttl_ns: u64 = 1_800_000_000_000, max_streams: u64 = 1_024, max_listen_streams_per_session: u64 = 4, max_stream_buffer_bytes: u64 = 16_777_216 }
+struct mcp.InputLimits { max_requests: u64 = 64, max_key_bytes: u64 = 1_024, max_request_state_bytes: u64 = 65_536, max_url_bytes: u64 = 8_192 }
+struct mcp.ElicitationSupport { form: bool = false, url: bool = false }
+enum mcp.InputRequest { ElicitForm { message: str, requested_schema: JsonObject } ElicitUrl { message: str, url: str } Other { kind: str, raw: JsonObject } }
+enum mcp.InputResponse { Accept { content: Option<JsonObject> = .None } Decline Cancel Other { raw: JsonObject } }
+struct mcp.InputRequired { input_requests: Vec<(str, InputRequest)> = [], request_state: Option<str> = .None, meta: Option<JsonObject> = .None }
+struct mcp.InputContinuation { input_responses: Option<JsonObject> = .None, request_state: Option<str> = .None }
+fn mcp.InputLimits.validate(limits: InputLimits) fails { Error }
+fn mcp.validate_elicitation_url(url: str, max_url_bytes: u64 = 8_192) fails { Error }
+fn mcp.elicitation_support(client_capabilities: Option<JsonObject>) -> ElicitationSupport
+fn mcp.elicitation_capability(support: ElicitationSupport = ElicitationSupport { form: true },) -> JsonObject fails { Error }
+fn mcp.encode_input_required(required: InputRequired, limits: InputLimits = InputLimits {},) -> JsonObject fails { Error }
+fn mcp.decode_input_required(raw: JsonObject, limits: InputLimits = InputLimits {},) -> InputRequired fails { Error }
+fn mcp.encode_input_responses(responses: [(str, InputResponse)], limits: InputLimits = InputLimits {},) -> JsonObject fails { Error }
+fn mcp.decode_input_responses(raw: JsonObject, limits: InputLimits = InputLimits {},) -> Vec<(str, InputResponse)> fails { Error }
+fn mcp.find_input_response(responses: [(str, InputResponse)], key: str) -> Option<InputResponse>
+fn mcp.InputContinuation.decode(c: InputContinuation, limits: InputLimits = InputLimits {},) -> (Vec<(str, InputResponse)>, Option<str>) fails { Error }
+fn mcp.extract_input_continuation(params: JsonObject, limits: InputLimits = InputLimits {},) -> Option<InputContinuation> fails { Error }
+fn mcp.Session.reply_input_required(mut s: Session, id: CallId, required: InputRequired, limits: InputLimits = InputLimits {},) -> ReplyStatus fails { Error }
+struct mcp.oauth.BearerChallenge { realm: Option<str> = .None, resource_metadata: Option<str> = .None, scope: Option<str> = .None, error: Option<str> = .None, error_description: Option<str> = .None, error_uri: Option<str> = .None }
+enum mcp.oauth.AuthChallenge.Kind { Unauthorized InsufficientScope }
+struct mcp.oauth.AuthChallenge { kind: AuthChallenge.Kind, bearer: Option<BearerChallenge> = .None }
+fn mcp.oauth.parse_www_authenticate(header: str) -> Vec<BearerChallenge> fails { Error }
+fn mcp.oauth.classify_auth_response(status: u16, www_authenticate: Option<str>,) -> Option<AuthChallenge>
+struct mcp.oauth.ProtectedResourceMetadata { resource: str, authorization_servers: Vec<str>, scopes_supported: Option<Vec<str>> = .None }
+struct mcp.oauth.AuthServerMetadata { issuer: str, authorization_endpoint: str, token_endpoint: str, registration_endpoint: Option<str> = .None, code_challenge_methods_supported: Vec<str>, client_id_metadata_document_supported: bool = false, authorization_response_iss_parameter_supported: bool = false, scopes_supported: Option<Vec<str>> = .None, token_endpoint_auth_methods_supported: Option<Vec<str>> = .None }
+fn mcp.oauth.canonical_resource_uri(resource_url: str) -> str fails { Error }
+struct mcp.oauth.MetadataCandidate { url: str, expected_resource: str }
+fn mcp.oauth.protected_resource_metadata_candidates(resource_url: str,) -> Vec<MetadataCandidate> fails { Error }
+fn mcp.oauth.protected_resource_metadata_urls(resource_url: str) -> Vec<str> fails { Error }
+fn mcp.oauth.auth_server_metadata_urls(issuer_url: str) -> Vec<str> fails { Error }
+fn mcp.oauth.parse_protected_resource_metadata(json: str, expected_resource: str,) -> ProtectedResourceMetadata fails { Error }
+fn mcp.oauth.parse_auth_server_metadata(json: str, expected_issuer: str,) -> AuthServerMetadata fails { Error }
+enum mcp.oauth.Error.Kind { InvalidConfig InvalidUrl InvalidChallenge InvalidMetadata ResourceMismatch IssuerMismatch UnsupportedPkce InvalidRegistration NoRegistrationMethod InvalidCallback StateMismatch MissingIssuer InvalidToken }
+struct mcp.oauth.Error { kind: Error.Kind, message: str }
+struct mcp.oauth.Pkce { verifier: str, challenge: str, method: str }
+impl std.Show for mcp.oauth.Pkce
+fn mcp.oauth.Pkce.from_entropy(entropy: [u8; 32]) -> Pkce
+fn mcp.oauth.select_scope(challenge_scope: Option<str>, prm_scopes_supported: Option<Vec<str>>,) -> Option<str>
+fn mcp.oauth.merge_scopes(previous: Option<str>, challenged: str) -> Option<str>
+struct mcp.oauth.AuthorizationRequest { authorization_endpoint: str, client_id: str, redirect_uri: str, code_challenge: str, state: str, resource: str, scope: Option<str> = .None }
+impl std.Show for mcp.oauth.AuthorizationRequest
+fn mcp.oauth.build_authorization_url(req: AuthorizationRequest) -> str fails { Error }
+struct mcp.oauth.CallbackError { error: str, error_description: Option<str> = .None, error_uri: Option<str> = .None }
+enum mcp.oauth.CallbackResponse { Authorized { code: str, iss: Option<str> } Denied { error: CallbackError, iss: Option<str> } }
+impl std.Show for mcp.oauth.CallbackResponse
+fn mcp.oauth.validate_callback(callback_url_or_query: str, expected_state: str, expected_issuer: str, require_iss: bool,) -> CallbackResponse fails { Error }
+enum mcp.oauth.ApplicationType { Native Web }
+fn mcp.oauth.ApplicationType.to_str(t: ApplicationType) -> str
+enum mcp.oauth.TokenAuthMethod { Public ClientSecretBasic ClientSecretPost }
+fn mcp.oauth.TokenAuthMethod.to_str(m: TokenAuthMethod) -> str
+fn mcp.oauth.TokenAuthMethod.parse(raw: str) -> Option<TokenAuthMethod>
+struct mcp.oauth.ClientCredentials { client_id: str, client_secret: Option<str> = .None, auth_method: TokenAuthMethod = .Public }
+impl std.Show for mcp.oauth.ClientCredentials
+struct mcp.oauth.ClientConfig { pre_registered: Option<ClientCredentials> = .None, cimd_url: Option<str> = .None, allow_dcr: bool = true }
+enum mcp.oauth.ClientRegistration { PreRegistered { credentials: ClientCredentials } Cimd { client_id: str } Dynamic { registration_endpoint: str } }
+fn mcp.oauth.validate_cimd_url(url: str) fails { Error }
+fn mcp.oauth.select_client_registration(as_meta: AuthServerMetadata, config: ClientConfig,) -> ClientRegistration fails { Error }
+struct mcp.oauth.CimdDocument { client_id: str, client_name: str, redirect_uris: Vec<str>, client_uri: Option<str> = .None, logo_uri: Option<str> = .None, scope: Option<str> = .None, application_type: ApplicationType = .Native, grant_types: Vec<str> = ["authorization_code", "refresh_token"], response_types: Vec<str> = ["code"], token_endpoint_auth_method: str = "none", jwks_uri: Option<str> = .None }
+fn mcp.oauth.encode_cimd_document(doc: CimdDocument) -> str fails { Error }
+struct mcp.oauth.DcrRequest { client_name: str, redirect_uris: Vec<str>, application_type: ApplicationType = .Native, grant_types: Vec<str> = ["authorization_code", "refresh_token"], response_types: Vec<str> = ["code"], token_endpoint_auth_method: TokenAuthMethod = .Public, scope: Option<str> = .None, client_uri: Option<str> = .None }
+fn mcp.oauth.encode_dcr_request(req: DcrRequest) -> str fails { Error }
+struct mcp.oauth.DcrResponse { client_id: str, client_secret: Option<str> = .None, client_id_issued_at: Option<i64> = .None, client_secret_expires_at: Option<i64> = .None, token_endpoint_auth_method: Option<str> = .None, redirect_uris: Option<Vec<str>> = .None }
+impl std.Show for mcp.oauth.DcrResponse
+fn mcp.oauth.parse_dcr_response(json: str) -> DcrResponse fails { Error }
+struct mcp.oauth.CodeExchangeRequest { code: str, redirect_uri: str, code_verifier: str, resource: str, client: ClientCredentials }
+impl std.Show for mcp.oauth.CodeExchangeRequest
+struct mcp.oauth.RefreshRequest { refresh_token: str, resource: str, client: ClientCredentials, scope: Option<str> = .None }
+impl std.Show for mcp.oauth.RefreshRequest
+struct mcp.oauth.TokenSet { access_token: str, token_type: str, expires_at_secs: Option<i64> = .None, refresh_token: Option<str> = .None, scope: Option<str> = .None }
+impl std.Show for mcp.oauth.TokenSet
+struct mcp.oauth.TokenKey { issuer: str, resource: str }
+struct mcp.oauth.TokenPolicy { refresh_ahead: std.time.Duration = std.time.seconds(30) }
+fn mcp.oauth.TokenPolicy.validate(p: TokenPolicy) fails { Error }
+enum mcp.oauth.TokenAction { Use Refresh Reauthorize }
+fn mcp.oauth.encode_basic_auth_header(client_id: str, client_secret: str) -> str fails { Error }
+fn mcp.oauth.encode_code_exchange_form(req: CodeExchangeRequest) -> str fails { Error }
+fn mcp.oauth.encode_refresh_form(req: RefreshRequest) -> str fails { Error }
+fn mcp.oauth.parse_token_response(json: str, now_secs: i64) -> TokenSet fails { Error }
+fn mcp.oauth.token_action(token: Option<TokenSet>, now_secs: i64, closing: bool, policy: TokenPolicy = TokenPolicy {},) -> TokenAction fails { Error }
+struct mcp.process.Config { startup_timeout: std.time.Duration = std.time.seconds(30), probe_timeout: std.time.Duration = std.time.seconds(3), read_timeout: std.time.Duration = std.time.seconds(15), close_grace: std.time.Duration = std.time.seconds(2), max_stderr_bytes: u64 = 4_096, read_slice: std.time.Duration = std.time.millis(50) }
+fn mcp.process.Config.validate(c: Config) fails { mcp.client.Error }
+fn mcp.process.Config.effective_probe_timeout(c: Config) -> std.time.Duration
+enum mcp.process.Step { Event { event: mcp.client.Event } Timeout Closed { exit: Option<std.sys.Exit> } }
+struct mcp.process.Child { .. }
+fn mcp.process.Child.spawn(cmd: std.sys.Command, config: Config = Config {},) -> Child needs { std.sys.Process } fails { mcp.client.Error }
+fn mcp.process.Child.pid(c: Child) -> u32
+fn mcp.process.Child.stderr_tail(c: Child) -> Option<str>
+fn mcp.process.Child.flush(mut c: Child, mut client: mcp.client.Client,) -> bool needs { std.sys.Process } fails { mcp.client.Error }
+fn mcp.process.Child.next(mut c: Child, mut client: mcp.client.Client, timeout: Option<std.time.Duration> = .None,) -> Step needs { std.sys.Process, std.sys.Clock } fails { mcp.client.Error }
+fn mcp.process.Child.close(move c: Child, mut client: mcp.client.Client,) -> Vec<mcp.client.Event> needs { std.sys.Process }
+fn mcp.process.Child.abort(move c: Child) needs { std.sys.Process }
+fn mcp.process.connect(cmd: std.sys.Command, move client_config: mcp.client.Client.Config, config: Config = Config {},) -> (Child, mcp.client.Client) needs { std.sys.Process, std.sys.Clock } fails { mcp.client.Error }
 struct mcp.JsonObject { .. }
 fn mcp.JsonObject.parse(raw: str) -> JsonObject fails { Error }
 fn mcp.JsonObject.from_value(value: std.json.Value) -> JsonObject fails { Error }
 fn mcp.JsonObject.from_typed<T: std.Json>(value: T) -> JsonObject fails { Error }
 fn mcp.JsonObject.as_bytes(o: JsonObject) -> [u8] from { o }
 fn mcp.JsonObject.as_str(o: JsonObject) -> view str from { o }
+fn mcp.JsonObject.into_value(move o: JsonObject) -> JsonValue
+struct mcp.JsonValue { .. }
+fn mcp.JsonValue.parse(raw: str) -> JsonValue fails { Error }
+fn mcp.JsonValue.from_value(value: std.json.Value) -> JsonValue fails { Error }
+fn mcp.JsonValue.from_typed<T: std.Json>(value: T) -> JsonValue fails { Error }
+fn mcp.JsonValue.as_bytes(v: JsonValue) -> [u8] from { v }
+fn mcp.JsonValue.as_str(v: JsonValue) -> view str from { v }
 struct mcp.Schema { .. }
 fn mcp.Schema.empty_object() -> Schema
 fn mcp.Schema.parse(raw: str) -> Schema fails { Error }
 fn mcp.Schema.from_value(value: std.json.Value) -> Schema fails { Error }
 fn mcp.Schema.as_bytes(s: Schema) -> [u8] from { s }
 fn mcp.Schema.as_str(s: Schema) -> view str from { s }
+fn mcp.Schema.into_object(move s: Schema) -> JsonObject
 struct mcp.CallId { .. }
 enum mcp.Phase { Uninitialized Initializing { version: Version, client: Implementation } Ready { version: Version, client: Implementation } }
-struct mcp.Session.Config { server: Implementation, instructions: Option<str> = .None, max_message_bytes: u64 = DEFAULT_MAX_MESSAGE_BYTES, max_in_flight: u64 = DEFAULT_MAX_IN_FLIGHT, tool_changes: ChangePolicy = .Fixed, resource_changes: ChangePolicy = .Fixed, prompt_changes: ChangePolicy = .Fixed, logging: LoggingPolicy = .Disabled, cache: CachePolicy = CachePolicy {} }
+enum mcp.UnhandledRequestPolicy { Reject Forward }
+struct mcp.Session.Config { server: Implementation, instructions: Option<str> = .None, max_message_bytes: u64 = DEFAULT_MAX_MESSAGE_BYTES, max_in_flight: u64 = DEFAULT_MAX_IN_FLIGHT, max_outbound_messages: u64 = 256, max_outbound_bytes: u64 = 16_777_216, max_id_bytes: u64 = 1_024, max_progress_token_bytes: u64 = 1_024, max_cursor_bytes: u64 = 65_536, tool_changes: ChangePolicy = .Fixed, resource_changes: ChangePolicy = .Fixed, prompt_changes: ChangePolicy = .Fixed, modern_subscriptions: bool = false, resource_subscriptions: bool = false, logging: LoggingPolicy = .Disabled, cache: CachePolicy = CachePolicy {}, unhandled_requests: UnhandledRequestPolicy = .Reject, extensions: Option<JsonObject> = .None }
 fn mcp.Session.Config.new(move name: str, move version: str) -> Session.Config
-struct mcp.Tool.Call { id: CallId, name: str, arguments_raw: str, meta: RequestMetadata }
+struct mcp.Tool.Call { id: CallId, name: str, arguments_raw: str, meta: RequestMetadata, input: Option<InputContinuation> = .None }
 fn mcp.Tool.Call.decode<T: std.Json>(call: Tool.Call) -> T fails { std.json.Bad }
-struct mcp.Resource.Read { id: CallId, uri: str, meta: RequestMetadata }
+struct mcp.Resource.Read { id: CallId, uri: str, meta: RequestMetadata, input: Option<InputContinuation> = .None }
 struct mcp.ListRequest { id: CallId, cursor: Option<str>, meta: RequestMetadata }
-struct mcp.Prompt.Get { id: CallId, name: str, arguments: Vec<(str, str)>, meta: RequestMetadata }
-enum mcp.Event { Initialized { version: Version, client: Implementation } CallTool { call: Tool.Call } ListResources { request: ListRequest } ReadResource { request: Resource.Read } ListPrompts { request: ListRequest } GetPrompt { request: Prompt.Get } Cancelled { call: Option<CallId>, request_id: jsonrpc.Id, reason: Option<str> } LogLevelChanged { level: LogLevel } }
+struct mcp.Prompt.Get { id: CallId, name: str, arguments: Vec<(str, str)>, meta: RequestMetadata, input: Option<InputContinuation> = .None }
+struct mcp.RawRequest { id: CallId, method: str, params: Option<JsonObject>, meta: RequestMetadata }
+enum mcp.Event { Initialized { version: Version, client: Implementation } CallTool { call: Tool.Call } ListResources { request: ListRequest } ReadResource { request: Resource.Read } ListPrompts { request: ListRequest } GetPrompt { request: Prompt.Get } Request { request: RawRequest } Cancelled { call: Option<CallId>, request_id: jsonrpc.Id, reason: Option<str> } LogLevelChanged { level: LogLevel } }
 enum mcp.Outbound.Kind { ImmediateReply Reply { call: CallId } CallNotification { call: CallId } Notification }
 struct mcp.Outbound { kind: Outbound.Kind, bytes: std.bytes.Bytes }
 enum mcp.ReplyStatus { Queued Cancelled Unknown }
@@ -8709,15 +9141,85 @@ fn mcp.Session.notify_list_changed(mut s: Session, kind: ListKind) -> bool
 fn mcp.Session.set_catalog(mut s: Session, move catalog: Catalog)
 fn mcp.Session.reply_tool(mut s: Session, id: CallId, move result: Tool.Result) -> ReplyStatus
 fn mcp.Session.reply_resources(mut s: Session, id: CallId, move page: Page<Resource>,) -> ReplyStatus
-fn mcp.Session.reply_resource_contents(mut s: Session, id: CallId, move contents: Vec<Resource.Contents>,) -> ReplyStatus
+fn mcp.Session.reply_resource_contents(mut s: Session, id: CallId, move contents: Vec<Resource.Contents>, cache: Option<CachePolicy> = .None,) -> ReplyStatus fails { Error }
 fn mcp.Session.reply_prompts(mut s: Session, id: CallId, move page: Page<Prompt>) -> ReplyStatus
 fn mcp.Session.reply_prompt(mut s: Session, id: CallId, move result: Prompt.Result) -> ReplyStatus
+fn mcp.Session.reply_raw(mut s: Session, id: CallId, move result: JsonObject, result_type: str = "complete",) -> ReplyStatus
+fn mcp.Session.cancel(mut s: Session, id: CallId) -> bool
+fn mcp.Session.request_id(s: Session, id: CallId) -> Option<jsonrpc.Id>
+fn mcp.Session.notify_call(mut s: Session, call: CallId, method: str, params: Option<JsonObject> = .None,) -> bool
 fn mcp.Session.reply_error(mut s: Session, id: CallId, move error: jsonrpc.RpcError,) -> ReplyStatus
 fn mcp.Session.notify_progress(mut s: Session, call: CallId, progress: Progress) -> bool
 fn mcp.Session.log<T: std.Json>(mut s: Session, level: LogLevel, logger: Option<str>, data: T,) -> bool
 fn mcp.Session.log_call<T: std.Json>(mut s: Session, call: CallId, level: LogLevel, logger: Option<str>, data: T,) -> bool
 fn mcp.Session.has_outbound(s: Session) -> bool
 fn mcp.Session.take_outbound(mut s: Session) -> Vec<Outbound>
+fn mcp.skills.list_page(mut client: mcp.client.Client, cursor: Option<str> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.CallId fails { mcp.client.Error }
+fn mcp.skills.get(mut client: mcp.client.Client, uri: str, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.CallId fails { mcp.client.Error }
+fn mcp.skills.read_directory(mut client: mcp.client.Client, uri: str, cursor: Option<str> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.CallId fails { mcp.client.Error }
+fn mcp.skills.decode_list(raw: mcp.JsonObject, limits: VerifyLimits = VerifyLimits {},) -> SkillPage fails { Error }
+fn mcp.skills.decode_get(raw: mcp.JsonObject, limits: VerifyLimits = VerifyLimits {},) -> SkillResult fails { Error }
+fn mcp.skills.decode_directory(raw: mcp.JsonObject) -> DirectoryPage fails { Error }
+struct mcp.skills.Registry.Config { directory_read: bool = false, page_size: Option<u64> = .None, limits: VerifyLimits = VerifyLimits {} }
+struct mcp.skills.Registry { .. }
+fn mcp.skills.Registry.new(config: Registry.Config = Registry.Config {}) -> Registry fails { Error }
+fn mcp.skills.Registry.capability(r: Registry) -> mcp.JsonObject fails { Error }
+fn mcp.skills.Registry.extensions(r: Registry) -> mcp.JsonObject fails { Error }
+fn mcp.skills.Registry.len(r: Registry) -> u64
+fn mcp.skills.Registry.is_empty(r: Registry) -> bool
+fn mcp.skills.Registry.get(r: Registry, uri: str) -> Option<Skill>
+fn mcp.skills.Registry.insert(mut r: Registry, move skill: Skill, listed: bool = true) fails { Error }
+fn mcp.skills.Registry.insert_directory(mut r: Registry, uri: str, move children: Vec<mcp.Resource> = [],) fails { Error }
+fn mcp.skills.handle_request(mut session: mcp.Session, registry: Registry, req: mcp.RawRequest, cache: mcp.CachePolicy = mcp.CachePolicy {},) -> bool fails { Error }
+const mcp.skills.EXTENSION_ID: str = "io.modelcontextprotocol/skills"
+const mcp.skills.META_PREFIX: str = "io.modelcontextprotocol.skills/"
+const mcp.skills.METHOD_LIST: str = "skills/list"
+const mcp.skills.METHOD_GET: str = "skills/get"
+const mcp.skills.METHOD_DIRECTORY_READ: str = "resources/directory/read"
+const mcp.skills.DIRECTORY_MIME_TYPE: str = "inode/directory"
+const mcp.skills.SKILL_FILENAME: str = "SKILL.md"
+struct mcp.skills.Capability { directory_read: bool = false }
+enum mcp.skills.MismatchKind { Unlisted Size Digest Frontmatter }
+enum mcp.skills.Error.Kind { Mismatch { check: MismatchKind, uri: str } InvalidSkill InvalidMessage LimitExceeded InvalidConfig }
+struct mcp.skills.Error { kind: Error.Kind, message: str }
+struct mcp.skills.VerifyLimits { max_file_bytes: u64 = 16_777_216, max_total_bytes: u64 = 16_777_216, max_manifest_files: u64 = 512, max_frontmatter_bytes: u64 = 65_536, max_frontmatter_depth: u64 = 32 }
+struct mcp.skills.SkillOrigin { server: str, uri: str }
+struct mcp.skills.SkillResource { uri: str, digest: str, size: u64 }
+enum mcp.skills.SkillResources { Manifest { items: Vec<SkillResource> } Dynamic }
+struct mcp.skills.Skill { uri: str, frontmatter: mcp.JsonObject, resources: SkillResources, meta: Option<mcp.JsonObject> = .None }
+struct mcp.skills.SkippedSkill { index: u64, reason: str }
+struct mcp.skills.SkillPage { skills: Vec<Skill>, skipped: Vec<SkippedSkill> = [], next_cursor: Option<str> = .None, cache: Option<mcp.client.CacheHint> = .None, meta: Option<mcp.JsonObject> = .None }
+struct mcp.skills.SkillResult { skill: Skill, cache: Option<mcp.client.CacheHint> = .None, meta: Option<mcp.JsonObject> = .None }
+struct mcp.skills.DirectoryPage { resources: Vec<mcp.Resource>, next_cursor: Option<str> = .None, cache: Option<mcp.client.CacheHint> = .None, meta: Option<mcp.JsonObject> = .None }
+fn mcp.skills.server_capability(directory_read: bool = false) -> mcp.JsonObject fails { Error }
+fn mcp.skills.server_extensions(directory_read: bool = false) -> mcp.JsonObject fails { Error }
+fn mcp.skills.client_capability() -> mcp.JsonObject fails { Error }
+fn mcp.skills.server_supports(caps: mcp.JsonObject) -> Option<Capability>
+fn mcp.skills.name_header_mappings() -> Vec<(str, str)>
+fn mcp.skills.is_directory(resource: mcp.Resource) -> bool
+fn mcp.skills.digest_sha256(bytes: [u8]) -> str
+fn mcp.skills.is_valid_digest(digest: str) -> bool
+fn mcp.skills.skill_root_uri(uri: str) -> Option<str>
+fn mcp.skills.skill_name_from_uri(uri: str) -> Option<str>
+fn mcp.skills.Skill.name(s: Skill) -> Option<str>
+fn mcp.skills.Skill.description(s: Skill) -> Option<str>
+fn mcp.skills.validate_skill(skill: Skill, limits: VerifyLimits = VerifyLimits {}) fails { Error }
+fn mcp.skills.verify_file(skill: Skill, uri: str, contents: [u8], limits: VerifyLimits = VerifyLimits {},) fails { Error }
+fn mcp.skills.verify_resource_contents(skill: Skill, item: mcp.Resource.Contents, limits: VerifyLimits = VerifyLimits {},) -> Vec<u8> fails { Error }
+enum mcp.stdio.Input { Chunk { bytes: Vec<u8> } Eof Error { error: Error } Wake }
+enum mcp.stdio.Step { Event { event: mcp.Event } Woken Cancelled Stopped { reason: StopReason } }
+linear struct mcp.stdio.Inbox { .. }
+struct mcp.stdio.Waker { .. }
+fn mcp.stdio.Inbox.new(capacity: u64 = 8) -> Inbox fails { Error }
+fn mcp.stdio.Inbox.sink(inbox: Inbox) -> std.sync.Sink<Input>
+fn mcp.stdio.Inbox.waker(inbox: Inbox) -> Waker
+fn mcp.stdio.Inbox.wake(inbox: Inbox)
+fn mcp.stdio.Inbox.close(inbox: Inbox)
+fn mcp.stdio.Inbox.release(move inbox: Inbox)
+fn mcp.stdio.Waker.share(w: Waker) -> Waker
+fn mcp.stdio.Waker.wake(w: Waker)
+fn mcp.stdio.Waker.release(move w: Waker)
+fn mcp.stdio.pump_stdin(sink: std.sync.Sink<Input>, config: Config = Config {}) needs { std.sys.Stdio }
 const mcp.stdio.DEFAULT_READ_CHUNK_BYTES: u64 = 65_536
 struct mcp.stdio.Config { read_chunk_bytes: u64 = DEFAULT_READ_CHUNK_BYTES }
 enum mcp.stdio.Error.Kind { Io EmbeddedNewline InvalidConfig }
@@ -8728,16 +9230,110 @@ fn mcp.stdio.Runner.new(config: Config = Config {}) -> Runner
 fn mcp.stdio.Runner.stop_reason(r: Runner) -> StopReason
 fn mcp.stdio.Runner.flush(mut r: Runner, mut session: mcp.Session,) -> bool needs { std.sys.Stdio } fails { Error }
 fn mcp.stdio.Runner.next(mut r: Runner, mut session: mcp.Session,) -> Option<mcp.Event> needs { std.sys.Stdio } fails { Error }
+fn mcp.stdio.Runner.next_from(mut r: Runner, mut session: mcp.Session, inbox: Inbox,) -> Step needs { std.sys.Stdio } fails { Error }
+const mcp.METHOD_SUBSCRIPTIONS_LISTEN: str = "subscriptions/listen"
+const mcp.NOTIFICATION_SUBSCRIPTIONS_ACKNOWLEDGED: str = "notifications/subscriptions/acknowledged"
+const mcp.NOTIFICATION_RESOURCES_UPDATED: str = "notifications/resources/updated"
+const mcp.META_SUBSCRIPTION_ID: str = "io.modelcontextprotocol/subscriptionId"
+struct mcp.SubscriptionFilter { tools_list_changed: bool = false, prompts_list_changed: bool = false, resources_list_changed: bool = false, resource_subscriptions: Vec<str> = [], extra: Option<JsonObject> = .None }
+struct mcp.ListenRequest { id: CallId, notifications: SubscriptionFilter, meta: RequestMetadata }
+struct mcp.SubscriptionAck { subscription_id: jsonrpc.Id, notifications: SubscriptionFilter, meta: JsonObject }
+struct mcp.SubscriptionResult { subscription_id: jsonrpc.Id, meta: JsonObject }
+fn mcp.SubscriptionFilter.is_empty(f: SubscriptionFilter) -> bool
+fn mcp.SubscriptionFilter.wants_list_changed(f: SubscriptionFilter, kind: ListKind) -> bool
+fn mcp.SubscriptionFilter.wants_resource(f: SubscriptionFilter, uri: str) -> bool
+fn mcp.SubscriptionFilter.with_extra_field(move f: SubscriptionFilter, key: str, value: JsonValue,) -> SubscriptionFilter fails { Error }
+fn mcp.SubscriptionFilter.encode(f: SubscriptionFilter) -> JsonObject fails { Error }
+fn mcp.SubscriptionFilter.decode(obj: JsonObject) -> SubscriptionFilter fails { Error }
+fn mcp.parse_listen_request(req: RawRequest) -> Option<ListenRequest> fails { jsonrpc.RpcError }
+fn mcp.extract_subscription_id(params: Option<JsonValue>) -> Option<jsonrpc.Id> fails { Error }
+fn mcp.Session.notify_subscription(mut s: Session, call: CallId, method: str, params: Option<JsonObject> = .None,) -> bool
+fn mcp.Session.ack_subscription(mut s: Session, call: CallId, honored: SubscriptionFilter,) -> bool fails { Error }
+fn mcp.Session.notify_subscription_list_changed(mut s: Session, call: CallId, kind: ListKind,) -> bool
+fn mcp.Session.notify_subscription_resource_updated(mut s: Session, call: CallId, uri: str,) -> bool fails { Error }
+fn mcp.Session.close_subscription(mut s: Session, call: CallId) -> ReplyStatus
+fn mcp.tasks.get(mut client: mcp.client.Client, task_id: str, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.CallId fails { Error, mcp.client.Error }
+fn mcp.tasks.update(mut client: mcp.client.Client, task_id: str, input_responses: mcp.JsonObject, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.CallId fails { Error, mcp.client.Error }
+fn mcp.tasks.cancel(mut client: mcp.client.Client, task_id: str, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.CallId fails { Error, mcp.client.Error }
+fn mcp.tasks.decode_call_outcome(outcome: mcp.client.CallOutcome) -> Option<Task> fails { Error }
+fn mcp.tasks.decode_get(value: mcp.JsonValue) -> DetailedTask fails { Error }
+fn mcp.tasks.decode_update(value: mcp.JsonValue) fails { Error }
+fn mcp.tasks.decode_cancel(value: mcp.JsonValue) fails { Error }
+fn mcp.tasks.decode_notification(method: str, params: Option<mcp.JsonValue>,) -> Option<DetailedTask> fails { Error }
+fn mcp.tasks.encode_detailed_task(task: DetailedTask) -> mcp.JsonObject fails { Error }
+fn mcp.tasks.missing_capability_error(message: str = "Missing required client capability",) -> jsonrpc.RpcError
+fn mcp.tasks.task_not_found_error() -> jsonrpc.RpcError
+fn mcp.tasks.task_expired_error() -> jsonrpc.RpcError
+fn mcp.tasks.parse_request(req: mcp.RawRequest) -> Option<ServerRequest> fails { jsonrpc.RpcError }
+fn mcp.tasks.encode_task_created(task: Task) -> (mcp.JsonObject, str) fails { Error }
+fn mcp.tasks.reply_task(mut session: mcp.Session, id: mcp.CallId, task: DetailedTask,) -> mcp.ReplyStatus fails { Error }
+fn mcp.tasks.reply_ack(mut session: mcp.Session, id: mcp.CallId) -> mcp.ReplyStatus fails { Error }
+fn mcp.tasks.notify_status(mut session: mcp.Session, call: mcp.CallId, task: DetailedTask,) -> bool fails { Error }
+struct mcp.tasks.Store.Config { max_tasks: u64 = 1_024, max_task_id_bytes: u64 = 1_024 }
+struct mcp.tasks.Store { .. }
+fn mcp.tasks.Store.new(config: Store.Config = Store.Config {}) -> Store fails { Error }
+fn mcp.tasks.Store.len(s: Store) -> u64
+fn mcp.tasks.Store.evict_expired(mut s: Store, now_ns: u64) -> u64
+fn mcp.tasks.Store.insert(mut s: Store, move task: DetailedTask, now_ns: u64) fails { Error }
+fn mcp.tasks.Store.get(mut s: Store, task_id: str, now_ns: u64) -> Option<DetailedTask>
+fn mcp.tasks.Store.transition(mut s: Store, move next: DetailedTask, now_ns: u64) fails { Error }
+fn mcp.tasks.Store.remove(mut s: Store, task_id: str) -> Option<DetailedTask>
+const mcp.tasks.FILTER_TASK_IDS: str = "taskIds"
+fn mcp.tasks.with_task_ids(move filter: mcp.SubscriptionFilter, task_ids: [str],) -> mcp.SubscriptionFilter fails { Error }
+fn mcp.tasks.task_ids(filter: mcp.SubscriptionFilter) -> Option<Vec<str>> fails { Error }
+fn mcp.tasks.parse_listen_task_ids(req: mcp.ListenRequest,) -> Option<Vec<str>> fails { jsonrpc.RpcError }
+const mcp.tasks.EXTENSION_ID: str = "io.modelcontextprotocol/tasks"
+const mcp.tasks.RESULT_TYPE_TASK: str = "task"
+const mcp.tasks.RESULT_TYPE_COMPLETE: str = "complete"
+const mcp.tasks.METHOD_GET: str = "tasks/get"
+const mcp.tasks.METHOD_UPDATE: str = "tasks/update"
+const mcp.tasks.METHOD_CANCEL: str = "tasks/cancel"
+const mcp.tasks.NOTIFICATION_TASKS: str = "notifications/tasks"
+const mcp.tasks.ERROR_MISSING_CLIENT_CAPABILITY: i32 = mcp.client.ERROR_MISSING_CLIENT_CAPABILITY
+enum mcp.tasks.Error.Kind { InvalidMessage InvalidTransition InvalidConfig LimitExceeded NotFound }
+struct mcp.tasks.Error { kind: Error.Kind, message: str }
+enum mcp.tasks.Status { Working InputRequired Completed Failed Cancelled }
+fn mcp.tasks.Status.to_str(s: Status) -> str
+fn mcp.tasks.Status.parse(raw: str) -> Option<Status>
+fn mcp.tasks.Status.is_terminal(s: Status) -> bool
+fn mcp.tasks.Status.can_transition(from: Status, to: Status) -> bool
+struct mcp.tasks.Task { task_id: str, status: Status, status_message: Option<str> = .None, created_at: str, last_updated_at: str, ttl_ms: Option<u64> = .None, poll_interval_ms: Option<u64> = .None }
+enum mcp.tasks.Task.State { Working InputRequired { input_requests: mcp.JsonObject } Completed { result: mcp.JsonObject } Failed { error: jsonrpc.RpcError } Cancelled }
+fn mcp.tasks.Task.State.status(s: Task.State) -> Status
+struct mcp.tasks.DetailedTask { task_id: str, state: Task.State, status_message: Option<str> = .None, created_at: str, last_updated_at: str, ttl_ms: Option<u64> = .None, poll_interval_ms: Option<u64> = .None }
+fn mcp.tasks.DetailedTask.status(t: DetailedTask) -> Status
+fn mcp.tasks.DetailedTask.to_task(t: DetailedTask) -> Task
+struct mcp.tasks.UpdateParams { task_id: str, input_responses: mcp.JsonObject }
+enum mcp.tasks.ServerRequest { Get { id: mcp.CallId, task_id: str } Update { id: mcp.CallId, params: UpdateParams } Cancel { id: mcp.CallId, task_id: str } }
+struct mcp.tasks.PollPolicy { poll_interval_floor: std.time.Duration = std.time.millis(250), max_poll_interval: std.time.Duration = std.time.seconds(60), fallback_interval: std.time.Duration = std.time.seconds(1) }
+fn mcp.tasks.PollPolicy.validate(p: PollPolicy) fails { Error }
+fn mcp.tasks.PollPolicy.clamp_poll_interval(p: PollPolicy, server_ms: Option<u64>,) -> std.time.Duration fails { Error }
+fn mcp.tasks.name_header_mappings() -> Vec<(str, str)>
+fn mcp.tasks.server_capability(existing: Option<mcp.JsonObject> = .None,) -> mcp.JsonObject fails { Error }
+fn mcp.tasks.client_capability(existing: Option<mcp.JsonObject> = .None,) -> mcp.JsonObject fails { Error }
+fn mcp.tasks.server_supports(caps: mcp.JsonObject) -> bool
+fn mcp.tasks.client_supports(caps: Option<mcp.JsonObject>) -> bool
+struct mcp.testing.PumpResult { server_events: Vec<mcp.Event> = [], client_events: Vec<mcp.client.Event> = [] }
+struct mcp.testing.Pair { client: mcp.client.Client, server: mcp.Session }
+fn mcp.testing.Pair.new(move client: mcp.client.Client, move server: mcp.Session) -> Pair
+fn mcp.testing.Pair.pump_client_to_server(mut p: Pair) -> Vec<mcp.Event>
+fn mcp.testing.Pair.pump_server_to_client(mut p: Pair) -> Vec<mcp.client.Event>
+fn mcp.testing.Pair.pump(mut p: Pair, max_rounds: u64 = 32) -> PumpResult
+fn mcp.testing.feed_one(mut s: mcp.Session, message: [u8]) -> (Option<mcp.Event>, Vec<Vec<u8>>)
+fn mcp.testing.ready_session(mut s: mcp.Session, version: str = "2025-11-25") -> Option<mcp.Event>
 struct mcp.Tool.Annotations { title: Option<str> = .None, read_only_hint: Option<bool> = .None, destructive_hint: Option<bool> = .None, idempotent_hint: Option<bool> = .None, open_world_hint: Option<bool> = .None }
-struct mcp.Tool { name: str, title: Option<str> = .None, description: Option<str> = .None, input_schema: Schema, output_schema: Option<Schema> = .None, annotations: Option<Tool.Annotations> = .None }
+enum mcp.Tool.Visibility { Listed Unlisted }
+struct mcp.Tool { name: str, title: Option<str> = .None, description: Option<str> = .None, input_schema: Schema, output_schema: Option<JsonObject> = .None, annotations: Option<Tool.Annotations> = .None, meta: Option<JsonObject> = .None, visibility: Tool.Visibility = .Listed }
 fn mcp.Tool.new(move name: str, move description: str, move input_schema: Schema) -> Tool
-fn mcp.Tool.with_output_schema(move t: Tool, move schema: Schema) -> Tool
+fn mcp.Tool.with_output_schema(move t: Tool, move schema: JsonObject) -> Tool
 fn mcp.Tool.with_annotations(move t: Tool, move annotations: Tool.Annotations) -> Tool
 fn mcp.Tool.with_title(move t: Tool, move title: str) -> Tool
-enum mcp.Resource.Contents { Text { uri: str, mime_type: Option<str> = .None, text: str } Blob { uri: str, mime_type: Option<str> = .None, blob_base64: str } }
+fn mcp.Tool.with_meta(move t: Tool, move meta: JsonObject) -> Tool
+fn mcp.Tool.with_visibility(move t: Tool, visibility: Tool.Visibility) -> Tool
+enum mcp.Resource.Contents { Text { uri: str, mime_type: Option<str> = .None, text: str, meta: Option<JsonObject> = .None } Blob { uri: str mime_type: Option<str> = .None blob_base64: str meta: Option<JsonObject> = .None } }
 enum mcp.Content { Text { text: str } Image { data_base64: str, mime_type: str } Audio { data_base64: str, mime_type: str } Resource { resource: Resource.Contents } ResourceLink { uri: str name: str description: Option<str> = .None mime_type: Option<str> = .None } }
 enum mcp.Tool.Status { Ok Error }
-struct mcp.Tool.Result { content: Vec<Content>, structured: Option<JsonObject> = .None, status: Tool.Status = .Ok }
+struct mcp.Tool.Result { content: Vec<Content>, structured: Option<JsonValue> = .None, status: Tool.Status = .Ok, meta: Option<JsonObject> = .None }
 fn mcp.Tool.Result.text(move text: str) -> Tool.Result
 fn mcp.Tool.Result.error(move message: str) -> Tool.Result
 fn mcp.Tool.Result.structured<T: std.Json>(value: T) -> Tool.Result fails { Error }
@@ -8759,7 +9355,7 @@ struct mcp.Progress { progress: f64, total: Option<f64> = .None, message: Option
 enum mcp.CachePolicy.Scope { Private Public }
 fn mcp.CachePolicy.Scope.to_str(scope: CachePolicy.Scope) -> str
 struct mcp.CachePolicy { ttl: Option<std.time.Duration> = .None, scope: CachePolicy.Scope = .Private }
-struct mcp.RequestMetadata { progress_token: Option<Progress.Token> = .None, protocol_version: Option<Version> = .None, client_info: Option<Implementation> = .None, log_level: Option<LogLevel> = .None }
+struct mcp.RequestMetadata { progress_token: Option<Progress.Token> = .None, protocol_version: Option<Version> = .None, client_info: Option<Implementation> = .None, log_level: Option<LogLevel> = .None, client_capabilities: Option<JsonObject> = .None, raw: Option<JsonObject> = .None }
 enum mcp.Version { V2025_06_18 V2025_11_25 V2026_07_28 }
 enum mcp.Version.Era { Handshake Modern }
 fn mcp.Version.to_str(v: Version) -> str
@@ -9279,6 +9875,32 @@ const motion.MAX_SETTLE: f32 = 4.0
 fn motion.settle_within(seg: Segment, ep: f32, ev: f32) -> f32
 fn motion.settle_after(seg: Segment, eps: f32) -> f32
 fn motion.settling(s: Spring, eps: f32) -> f32
+const motion.WHEEL_RUN_IDLE: f64 = 0.5
+enum motion.WheelCurve { Chromium FastStart CubicBezier { x1: f32, y1: f32, x2: f32, y2: f32 } Spring(Spring) }
+fn motion.WheelCurve.fast_start_spring() -> Spring
+struct motion.WheelEase { .. }
+fn motion.WheelEase.new(from: f64, to: f64, scale: f64, curve: WheelCurve) -> WheelEase
+fn motion.WheelEase.still(at: f64, curve: WheelCurve) -> WheelEase
+fn motion.WheelEase.follow(mut e: WheelEase, offset: f64)
+fn motion.WheelEase.applied(mut e: WheelEase, offset: f64)
+fn motion.WheelEase.target(e: WheelEase) -> f64
+fn motion.WheelEase.duration(e: WheelEase) -> f64
+fn motion.WheelEase.is_fresh(e: WheelEase) -> bool
+fn motion.WheelEase.ends_at_end(e: WheelEase) -> bool
+fn motion.WheelEase.aimed_at_end(mut e: WheelEase, at_end: bool)
+fn motion.WheelEase.value(e: WheelEase) -> f64
+fn motion.WheelEase.velocity(e: WheelEase) -> f64
+fn motion.WheelEase.done(e: WheelEase) -> bool
+fn motion.WheelEase.advance(mut e: WheelEase, dt: f64, catch_up: bool)
+fn motion.WheelEase.retarget(mut e: WheelEase, to: f64, scale: f64) -> bool
+fn motion.WheelEase.retarget_with(mut e: WheelEase, to: f64, scale: f64, curve: WheelCurve) -> bool
+fn motion.device_pixel(offset: f64, scale: f64) -> f64
+fn motion.on_grid_or_end(offset: f64, max: f64, scale: f64) -> f64
+fn motion.wheel_duration(delta: f64, scale: f64) -> f64
+enum motion.WheelDeltaKind { Idle Notched { at: f64 } Precise { at: f64 } }
+fn motion.WheelDeltaKind.new() -> WheelDeltaKind
+fn motion.WheelDeltaKind.step(mut k: WheelDeltaKind, now: f64, whole: bool) -> bool
+fn motion.WheelDeltaKind.reset(mut k: WheelDeltaKind)
 struct msgpack.Node { .. }
 struct msgpack.Doc { .. }
 fn msgpack.Doc.new() -> Doc
@@ -9721,13 +10343,18 @@ fn otel.SpanLimits.default() -> SpanLimits
 fn otel.truncate_utf8(s: str, max_len: u32) -> str
 fn otel.upsert_attribute(mut attrs: Vec<Attribute>, key: str, move val: AttrValue, max_attrs: u32, max_val_len: u32,) -> bool
 struct otel.Event { name: str, time_unix_nano: u64 = 0u64, attributes: Vec<Attribute> = [], dropped_attributes_count: u32 = 0u32 }
-struct otel.Link { context: TraceContext, attributes: Vec<Attribute> = [], dropped_attributes_count: u32 = 0u32 }
+struct otel.Link { context: TraceContext, attributes: Vec<Attribute> = [], dropped_attributes_count: u32 = 0u32, locality_known: bool = true }
+fn otel.Link.locality(l: Link) -> Locality
+fn otel.Link.otlp_flags(l: Link) -> u32
 struct otel.Resource { attributes: Vec<Attribute> = [], schema_url: str = "", dropped_attributes_count: u32 = 0u32 }
 fn otel.Resource.empty() -> Resource
+fn otel.Resource.standard() -> Resource
 fn otel.Resource.with_service_name(name: str) -> Resource
 fn otel.Resource.new(move attributes: Vec<Attribute>, schema_url: str = "") -> Resource
+fn otel.Resource.merge(move base: Resource, move updating: Resource) -> Resource
 struct otel.Scope { name: str = "", version: str = "", schema_url: str = "", attributes: Vec<Attribute> = [], dropped_attributes_count: u32 = 0u32 }
 fn otel.Scope.new(name: str, version: str = "", schema_url: str = "") -> Scope
+const otel.USER_AGENT: str = "OTel-OTLP-Exporter-blood/$SDK_VERSION"
 enum otel.Compression { Identity, Gzip }
 fn otel.Compression.parse(raw: str) -> Compression fails { Error }
 struct otel.Header { name: str, value: std.Redacted<str> }
@@ -9742,16 +10369,16 @@ fn otel.grpc.Config.from_env() -> Config needs { std.sys.Env } fails { otel.Erro
 fn otel.grpc.Config.call_options(config: Config) -> grpc.CallOptions fails { otel.Error }
 struct otel.grpc.Exporter { .. }
 fn otel.grpc.Exporter.new(move config: Config = Config {}) -> Exporter
-fn otel.grpc.Exporter.export_traces(exporter: Exporter, mut channel: grpc.Channel, request: otel.ExportTraceRequest,) -> otel.ExportTraceResponse needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { otel.Error, grpc.Status }
-fn otel.grpc.Exporter.export_spans(exporter: Exporter, mut channel: grpc.Channel, resource: otel.Resource, spans: [otel.SpanData],) -> otel.ExportTraceResponse needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { otel.Error, grpc.Status }
-fn otel.grpc.Exporter.export_metrics(exporter: Exporter, mut channel: grpc.Channel, request: otel.ExportMetricsRequest,) -> otel.ExportMetricsResponse needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { otel.Error, grpc.Status }
-fn otel.grpc.Exporter.export_logs(exporter: Exporter, mut channel: grpc.Channel, request: otel.ExportLogsRequest,) -> otel.ExportLogsResponse needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { otel.Error, grpc.Status }
+fn otel.grpc.Exporter.export_traces(exporter: Exporter, mut channel: grpc.Channel, request: otel.ExportTraceRequest,) -> otel.ExportTraceResponse needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { otel.Error, grpc.Status }
+fn otel.grpc.Exporter.export_spans(exporter: Exporter, mut channel: grpc.Channel, resource: otel.Resource, spans: [otel.SpanData],) -> otel.ExportTraceResponse needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { otel.Error, grpc.Status }
+fn otel.grpc.Exporter.export_metrics(exporter: Exporter, mut channel: grpc.Channel, request: otel.ExportMetricsRequest,) -> otel.ExportMetricsResponse needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { otel.Error, grpc.Status }
+fn otel.grpc.Exporter.export_logs(exporter: Exporter, mut channel: grpc.Channel, request: otel.ExportLogsRequest,) -> otel.ExportLogsResponse needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { otel.Error, grpc.Status }
 enum otel.http.Error { Transport { status: Option<u16>, retryable: bool, message: str }, InvalidEndpoint { endpoint: str }, UserinfoNotAllowed, InvalidHeader { name: str }, InvalidDuration { field: str }, UnsupportedProtocol, InvalidQueueCapacity, InvalidBatchSize }
 enum otel.http.Signal { Traces, Metrics, Logs }
 enum otel.http.Protocol { Protobuf, Json }
 fn otel.http.Protocol.content_type(p: Protocol) -> str
 enum otel.http.Config.Endpoint { Base(str), Exact(str) }
-struct otel.http.Config { endpoint: Config.Endpoint = .Base("http://127.0.0.1:4318"), protocol: Protocol = .Protobuf, compression: otel.Compression = .Identity, headers: Vec<otel.Header> = [], timeout: std.time.Duration = std.time.millis(10_000), max_retries: u32 = 3, initial_backoff: std.time.Duration = std.time.millis(100), max_backoff: std.time.Duration = std.time.millis(2_000), max_response_bytes: u64 = 1_048_576 }
+struct otel.http.Config { endpoint: Config.Endpoint = .Base("http://127.0.0.1:4318"), protocol: Protocol = .Protobuf, compression: otel.Compression = .Identity, headers: Vec<otel.Header> = [], timeout: std.time.Duration = std.time.millis(10_000), max_retries: u32 = 3, initial_backoff: std.time.Duration = std.time.millis(100), max_backoff: std.time.Duration = std.time.millis(2_000), jitter: bool = true, max_response_bytes: u64 = 1_048_576 }
 fn otel.http.Config.from_env(signal: Signal = .Traces) -> Config needs { std.sys.Env } fails { otel.Error, Error }
 fn otel.http.Config.validate(config: Config) fails { Error }
 fn otel.http.traces_url(endpoint: str) -> str
@@ -9812,6 +10439,7 @@ fn otel.TraceState.wire_len(ts: TraceState) -> u64
 fn otel.TraceState.push_header(ts: TraceState, mut out: std.bytes.Bytes)
 fn otel.TraceState.to_header(ts: TraceState) -> str
 struct otel.TraceContext { span: std.log.SpanContext, trace_state: TraceState = TraceState.empty() }
+enum otel.Locality { Unknown, Local, Remote }
 fn otel.TraceContext.otlp_flags(ctx: TraceContext) -> u32
 struct otel.IdGenerator { .. }
 fn otel.IdGenerator.seeded(seed: u64) -> IdGenerator
@@ -9836,6 +10464,7 @@ enum otel.AggregationTemporality { Unspecified, Delta, Cumulative }
 fn otel.AggregationTemporality.to_i32(t: AggregationTemporality) -> i32
 struct otel.Sum { data_points: Vec<NumberDataPoint> = [], aggregation_temporality: AggregationTemporality = .Unspecified, is_monotonic: bool = false }
 struct otel.HistogramDataPoint { start_time_unix_nano: u64 = 0u64, time_unix_nano: u64 = 0u64, count: u64 = 0u64, sum: Option<f64> = .None, bucket_counts: Vec<u64> = [], explicit_bounds: Vec<f64> = [], attributes: Vec<Attribute> = [], flags: u32 = 0u32, min: Option<f64> = .None, max: Option<f64> = .None }
+fn otel.HistogramDataPoint.from_cumulative(bounds: [f64], cumulative_counts: [u64], count: u64, time_unix_nano: u64, sum: Option<f64> = .None,) -> HistogramDataPoint fails { Error }
 struct otel.Histogram { data_points: Vec<HistogramDataPoint> = [], aggregation_temporality: AggregationTemporality = .Unspecified }
 enum otel.MetricData { Gauge(Gauge), Sum(Sum), Histogram(Histogram) }
 struct otel.Metric { name: str, description: str = "", unit: str = "", data: MetricData, metadata: Vec<Attribute> = [] }
@@ -9894,10 +10523,10 @@ const otel.DEFAULT_MAX_QUEUE_SIZE: u64 = 2048u64
 const otel.DEFAULT_MAX_EXPORT_BATCH_SIZE: u64 = 512u64
 const otel.DEFAULT_SCHEDULED_DELAY_MS: u64 = 5000u64
 const otel.DEFAULT_EXPORT_TIMEOUT_MS: u64 = 30_000u64
-struct otel.SpanData { context: TraceContext, parent_span_id: Option<std.log.SpanId> = .None, parent_is_remote: bool = false, name: str = "", kind: SpanKind = .Internal, start_time_unix_nano: u64 = 0u64, end_time_unix_nano: u64 = 0u64, attributes: Vec<Attribute> = [], dropped_attributes_count: u32 = 0u32, events: Vec<Event> = [], dropped_events_count: u32 = 0u32, links: Vec<Link> = [], dropped_links_count: u32 = 0u32, status: SpanStatus = .Unset, scope: Scope = Scope {} }
+struct otel.SpanData { context: TraceContext, parent_span_id: Option<std.log.SpanId> = .None, parent_locality: Locality = .Local, name: str = "", kind: SpanKind = .Internal, start_time_unix_nano: u64 = 0u64, end_time_unix_nano: u64 = 0u64, attributes: Vec<Attribute> = [], dropped_attributes_count: u32 = 0u32, events: Vec<Event> = [], dropped_events_count: u32 = 0u32, links: Vec<Link> = [], dropped_links_count: u32 = 0u32, status: SpanStatus = .Unset, scope: Scope = Scope {} }
 fn otel.SpanData.otlp_flags(s: SpanData) -> u32
 fn otel.SpanData.duration_ns(s: SpanData) -> u64
-struct otel.Span { context: TraceContext, parent_span_id: Option<std.log.SpanId> = .None, parent_is_remote: bool = false, name: str = "", kind: SpanKind = .Internal, start_time_unix_nano: u64 = 0u64, attributes: Vec<Attribute> = [], dropped_attributes_count: u32 = 0u32, events: Vec<Event> = [], dropped_events_count: u32 = 0u32, links: Vec<Link> = [], dropped_links_count: u32 = 0u32, status: SpanStatus = .Unset, scope: Scope = Scope {}, limits: SpanLimits = SpanLimits.default(), is_recording: bool = false }
+struct otel.Span { context: TraceContext, parent_span_id: Option<std.log.SpanId> = .None, parent_locality: Locality = .Local, name: str = "", kind: SpanKind = .Internal, start_time_unix_nano: u64 = 0u64, attributes: Vec<Attribute> = [], dropped_attributes_count: u32 = 0u32, events: Vec<Event> = [], dropped_events_count: u32 = 0u32, links: Vec<Link> = [], dropped_links_count: u32 = 0u32, status: SpanStatus = .Unset, scope: Scope = Scope {}, limits: SpanLimits = SpanLimits.default(), is_recording: bool = false }
 fn otel.Span.non_recording(move context: TraceContext) -> Span
 fn otel.Span.is_recording(s: Span) -> bool
 fn otel.Span.update_name(mut s: Span, name: str)
@@ -10028,6 +10657,25 @@ fn parquet.I128.add_assign(mut a: I128, other: I128)
 fn parquet.I128.push_decimal(a: I128, mut out: std.bytes.Bytes)
 struct parquet.ThriftCursor { .. }
 fn parquet.ThriftCursor.new(start: u64, end: u64) -> ThriftCursor
+enum parquet.TimeUnit { Millis, Micros, Nanos }
+enum parquet.ColumnType { Boolean, Int8, Int16, Int32, Int64, Uint8, Uint16, Uint32, Uint64, Float, Double, Binary, String, Json, Bson, FixedBinary { len: u32 }, Uuid, Date, Time { unit: TimeUnit, utc: bool }, Timestamp { unit: TimeUnit, utc: bool }, Decimal32 { precision: u32, scale: u32 }, Decimal64 { precision: u32, scale: u32 }, DecimalFixed { len: u32, precision: u32, scale: u32 } }
+fn parquet.ColumnType.physical_type(t: ColumnType) -> PhysicalType
+struct parquet.Field { name: str, column_type: ColumnType, nullable: bool = false, field_id: Option<i32> = .None, dictionary: Option<bool> = .None, codec: Option<CompressionCodec> = .None }
+enum parquet.Column.Values { Boolean(Vec<bool>), Int32(Vec<i32>), Int64(Vec<i64>), Uint32(Vec<u32>), Uint64(Vec<u64>), Float(Vec<f32>), Double(Vec<f64>), String(Vec<str>), Binary(Vec<Vec<u8>>) }
+struct parquet.Column { values: Column.Values, valid: Option<Vec<bool>> = .None }
+fn parquet.Column.len(col: Column) -> u64
+enum parquet.Writer.Error { InvalidOptions { message: str }, InvalidSchema { message: str }, InvalidData { message: str }, UnsupportedCodec { codec: CompressionCodec }, SizeLimit, Overflow }
+struct parquet.Writer.Options { codec: CompressionCodec = .Snappy, dictionary: bool = true, max_page_bytes: u64 = 1_048_576, max_dictionary_bytes: u64 = 1_048_576, max_dictionary_entries: u64 = 65_536, max_statistics_bytes: u64 = 4_096, statistics: bool = true, page_crc: bool = false }
+struct parquet.Writer { .. }
+fn parquet.Writer.new(schema: [Field], options: Writer.Options = Writer.Options {},) -> Writer fails { Writer.Error }
+fn parquet.Writer.set_created_by(mut w: Writer, created_by: Option<str>) fails { Writer.Error }
+fn parquet.Writer.push_metadata(mut w: Writer, key: str, value: Option<str>) fails { Writer.Error }
+fn parquet.Writer.bytes_written(w: Writer) -> u64
+fn parquet.Writer.num_rows(w: Writer) -> u64
+fn parquet.Writer.num_row_groups(w: Writer) -> u64
+fn parquet.Writer.write_row_group(mut w: Writer, columns: [Column], mut out: Vec<u8>,) fails { Writer.Error }
+fn parquet.Writer.finish(move w: Writer, mut out: Vec<u8>) fails { Writer.Error }
+fn parquet.encode(schema: [Field], columns: [Column], options: Writer.Options = Writer.Options {},) -> Vec<u8> fails { Writer.Error }
 struct pdf.Lexer { .. }
 fn pdf.Lexer.new(start: u64, end: u64) -> Lexer
 const pdf.MAX_FILE_SIZE: u64 = 536_870_912
@@ -10123,32 +10771,32 @@ fn pg.Conn.dropped_params(c: Conn) -> u64
 fn pg.Conn.clear_stmt_cache(mut c: Conn)
 fn pg.Conn.drain_notices(mut c: Conn) -> Vec<ServerError>
 fn pg.Conn.drain_notifications(mut c: Conn) -> Vec<Notification>
-fn pg.Conn.listen(mut c: Conn, channel: str) needs { std.sys.Net, std.sys.Poll } fails { Error }
-fn pg.Conn.unlisten(mut c: Conn, channel: str) needs { std.sys.Net, std.sys.Poll } fails { Error }
-fn pg.Conn.unlisten_all(mut c: Conn) needs { std.sys.Net, std.sys.Poll } fails { Error }
-fn pg.Conn.notify(mut c: Conn, channel: str, payload: str) needs { std.sys.Net, std.sys.Poll } fails { Error }
-fn pg.Conn.check_idle(mut c: Conn) -> bool needs { std.sys.Net }
-fn pg.Conn.poll_notification(mut c: Conn) -> Option<Notification> needs { std.sys.Net } fails { Error }
-fn pg.connect(config: Config) -> Conn needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { Error }
-fn pg.connect_with_roots(config: Config, move roots: tls.TrustStore) -> Conn needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error }
-fn pg.connect_with_stream(config: Config, move stream: TcpTransport) -> Conn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { Error }
-fn pg.connect_with_stream_roots(config: Config, move stream: TcpTransport, move roots: tls.TrustStore) -> Conn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error }
-fn pg.Conn.close(move c: Conn) needs { std.sys.Net, std.sys.Poll }
-fn pg.Conn.simple_query(mut c: Conn, sql: str) -> Vec<QueryResult> needs { std.sys.Net, std.sys.Poll } fails { Error }
-fn pg.Conn.exec(mut c: Conn, sql: str, params: [Param], stmt_id: u64, prepare: PrepareMode) -> i64 needs { std.sys.Net, std.sys.Poll } fails { Error }
-fn pg.Conn.query(mut c: Conn, sql: str, params: [Param], stmt_id: u64, prepare: PrepareMode) -> QueryResult needs { std.sys.Net, std.sys.Poll } fails { Error }
+fn pg.Conn.listen(mut c: Conn, channel: str) needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error }
+fn pg.Conn.unlisten(mut c: Conn, channel: str) needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error }
+fn pg.Conn.unlisten_all(mut c: Conn) needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error }
+fn pg.Conn.notify(mut c: Conn, channel: str, payload: str) needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error }
+fn pg.Conn.check_idle(mut c: Conn) -> bool needs { std.sys.Net, tls.Tls }
+fn pg.Conn.poll_notification(mut c: Conn) -> Option<Notification> needs { std.sys.Net, tls.Tls } fails { Error }
+fn pg.connect(config: Config) -> Conn needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } fails { Error }
+fn pg.connect_with_roots(config: Config, move roots: tls.TrustStore) -> Conn needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, crypto.Crypto, tls.Tls } fails { Error }
+fn pg.connect_with_stream(config: Config, move stream: TcpTransport) -> Conn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } fails { Error }
+fn pg.connect_with_stream_roots(config: Config, move stream: TcpTransport, move roots: tls.TrustStore) -> Conn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, crypto.Crypto, tls.Tls } fails { Error }
+fn pg.Conn.close(move c: Conn) needs { std.sys.Net, std.sys.Poll, tls.Tls }
+fn pg.Conn.simple_query(mut c: Conn, sql: str) -> Vec<QueryResult> needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error }
+fn pg.Conn.exec(mut c: Conn, sql: str, params: [Param], stmt_id: u64, prepare: PrepareMode) -> i64 needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error }
+fn pg.Conn.query(mut c: Conn, sql: str, params: [Param], stmt_id: u64, prepare: PrepareMode) -> QueryResult needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error }
 fn pg.quote_ident(ident: str) -> str fails { Error }
 fn pg.quote_literal(s: str) -> str fails { Error }
-fn pg.Conn.copy_out(mut c: Conn, sql: str, on_chunk: [u8] -> () from { on_chunk } fails E,) -> u64 needs { std.sys.Net, std.sys.Poll } fails { Error, E }
-fn pg.Conn.copy_out_chunks(mut c: Conn, sql: str) -> Vec<Vec<u8>> needs { std.sys.Net, std.sys.Poll } fails { Error }
+fn pg.Conn.copy_out(mut c: Conn, sql: str, on_chunk: [u8] -> () from { on_chunk } fails E,) -> u64 needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error, E }
+fn pg.Conn.copy_out_chunks(mut c: Conn, sql: str) -> Vec<Vec<u8>> needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error }
 linear struct pg.CopyIn { .. }
 enum pg.CopyInOpen { Opened { writer: CopyIn }, Failed { conn: Conn, error: Error } }
-fn pg.CopyIn.open(move c: Conn, sql: str) -> CopyInOpen needs { std.sys.Net, std.sys.Poll }
-fn pg.CopyIn.write(mut w: CopyIn, data: [u8]) needs { std.sys.Net, std.sys.Poll } fails { Error }
-fn pg.CopyIn.finish(move w: CopyIn) -> (Conn, Result<u64, Error>) needs { std.sys.Net, std.sys.Poll }
-fn pg.CopyIn.abort(move w: CopyIn, reason: str) -> Conn needs { std.sys.Net, std.sys.Poll }
-fn pg.Conn.copy_in(mut c: Conn, sql: str, next_chunk: (mut Vec<u8>) -> bool from { next_chunk } fails E,) -> u64 needs { std.sys.Net, std.sys.Poll } fails { Error, E }
-fn pg.Conn.copy_in_chunks(mut c: Conn, sql: str, chunks: [Vec<u8>]) -> u64 needs { std.sys.Net, std.sys.Poll } fails { Error }
+fn pg.CopyIn.open(move c: Conn, sql: str) -> CopyInOpen needs { std.sys.Net, std.sys.Poll, tls.Tls }
+fn pg.CopyIn.write(mut w: CopyIn, data: [u8]) needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error }
+fn pg.CopyIn.finish(move w: CopyIn) -> (Conn, Result<u64, Error>) needs { std.sys.Net, std.sys.Poll, tls.Tls }
+fn pg.CopyIn.abort(move w: CopyIn, reason: str) -> Conn needs { std.sys.Net, std.sys.Poll, tls.Tls }
+fn pg.Conn.copy_in(mut c: Conn, sql: str, next_chunk: (mut Vec<u8>) -> bool from { next_chunk } fails E,) -> u64 needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error, E }
+fn pg.Conn.copy_in_chunks(mut c: Conn, sql: str, chunks: [Vec<u8>]) -> u64 needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error }
 struct pg.ServerError { severity: str = "", code: str = "", message: str = "", detail: str = "", hint: str = "", position: u32 = 0u32, schema: str = "", table: str = "", column: str = "", constraint: str = "" }
 fn pg.ServerError.is_unique(e: ServerError) -> bool
 fn pg.ServerError.is_foreign_key(e: ServerError) -> bool
@@ -10206,12 +10854,12 @@ fn pg.Pipeline.add_query(mut p: Pipeline, sql: str, move params: Vec<Param>)
 fn pg.Pipeline.add_exec_stmt(mut p: Pipeline, sql: str, move params: Vec<Param>, stmt_id: u64, prepare: PrepareMode)
 fn pg.Pipeline.add_query_stmt(mut p: Pipeline, sql: str, move params: Vec<Param>, stmt_id: u64, prepare: PrepareMode)
 fn pg.Pipeline.discard(move p: Pipeline)
-fn pg.Conn.run_pipeline(mut c: Conn, move p: Pipeline) -> Vec<PipelineResult> needs { std.sys.Net, std.sys.Poll } fails { Error }
+fn pg.Conn.run_pipeline(mut c: Conn, move p: Pipeline) -> Vec<PipelineResult> needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error }
 const pg.SCRAM_MAX_ITERATIONS: u32 = 1_000_000u32
 struct pg.ScramClient { .. }
 fn pg.ScramClient.client_first(nonce: str) -> (ScramClient, str) fails { Error }
 fn pg.ScramClient.client_first_with_user(user: str, nonce: str) -> (ScramClient, str) fails { Error }
-fn pg.ScramClient.handle_server_first(mut sc: ScramClient, password: str, msg: str) -> str fails { Error }
+fn pg.ScramClient.handle_server_first(mut sc: ScramClient, password: str, msg: str) -> str needs { crypto.Crypto } fails { Error }
 fn pg.ScramClient.verify_server_final(mut sc: ScramClient, msg: str) fails { Error }
 linear struct pg.TcpTransport { .. }
 fn pg.TcpTransport.new(move fd: std.os.Fd) -> TcpTransport
@@ -10222,9 +10870,9 @@ fn pg.dial_tcp(host: str, port: u16, timeout_ms: u64) -> TcpTransport needs { st
 enum pg.Isolation { ReadUncommitted, ReadCommitted, RepeatableRead, Serializable }
 struct pg.TxOptions { isolation: Isolation = .ReadCommitted, read_only: bool = false, deferrable: bool = false }
 fn pg.format_begin_sql(options: TxOptions) -> str
-fn pg.Conn.tx<T>(mut c: Conn, body: (mut Conn) -> T from { body } fails E,) -> T needs { std.sys.Net, std.sys.Poll } fails { Error, E }
-fn pg.Conn.tx_with<T>(mut c: Conn, options: TxOptions, body: (mut Conn) -> T from { body } fails E,) -> T needs { std.sys.Net, std.sys.Poll } fails { Error, E }
-fn pg.Conn.savepoint<T>(mut c: Conn, name: str, body: (mut Conn) -> T from { body } fails E,) -> T needs { std.sys.Net, std.sys.Poll } fails { Error, E }
+fn pg.Conn.tx<T>(mut c: Conn, body: (mut Conn) -> T from { body } fails E,) -> T needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error, E }
+fn pg.Conn.tx_with<T>(mut c: Conn, options: TxOptions, body: (mut Conn) -> T from { body } fails E,) -> T needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error, E }
+fn pg.Conn.savepoint<T>(mut c: Conn, name: str, body: (mut Conn) -> T from { body } fails E,) -> T needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error, E }
 struct pg.Jsonb { .. }
 fn pg.Jsonb.parse(s: str) -> Jsonb fails { Error }
 fn pg.Jsonb.from_binary(data: [u8]) -> Jsonb fails { Error }
@@ -11027,84 +11675,84 @@ fn redis.Client.client_id(c: Client) -> i64
 fn redis.Client.queued_pushes(c: Client) -> u64
 fn redis.Client.dropped_pushes(c: Client) -> u64
 fn redis.Client.pop_push(mut c: Client) -> Option<Vec<Value>>
-fn redis.Client.close(move c: Client) needs { std.sys.Net, std.sys.Poll }
-fn redis.Client.next_push(mut c: Client) -> Vec<Value> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.connect(config: Config) -> Client needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { Error }
-fn redis.Client.connect_url(url: str) -> Client needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { Error }
-fn redis.Client.connect_with_roots(config: Config, move roots: tls.TrustStore) -> Client needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error }
-fn redis.Client.connect_with_fd(config: Config, move fd: std.os.Fd) -> Client needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
+fn redis.Client.close(move c: Client) needs { std.sys.Net, std.sys.Poll, tls.Tls }
+fn redis.Client.next_push(mut c: Client) -> Vec<Value> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.connect(config: Config) -> Client needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } fails { Error }
+fn redis.Client.connect_url(url: str) -> Client needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } fails { Error }
+fn redis.Client.connect_with_roots(config: Config, move roots: tls.TrustStore) -> Client needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error }
+fn redis.Client.connect_with_fd(config: Config, move fd: std.os.Fd) -> Client needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
 struct redis.SetOptions { ex_seconds: Option<u64> = .None, px_millis: Option<u64> = .None, nx: bool = false, xx: bool = false, keep_ttl: bool = false, get: bool = false }
 struct redis.ScanResult { cursor: u64, keys: Vec<str> }
 struct redis.ScoredMember { member: str, score: f64 }
-fn redis.Client.cmd(mut c: Client, args: [Arg]) -> Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.cmd_raw(mut c: Client, args: [Arg]) -> Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.cmd_strs(mut c: Client, args: [str]) -> Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.ping(mut c: Client) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.ping_msg(mut c: Client, message: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.echo(mut c: Client, message: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.select(mut c: Client, db: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.dbsize(mut c: Client) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.flushdb(mut c: Client) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.get(mut c: Client, key: str) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.get_str(mut c: Client, key: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.get_i64(mut c: Client, key: str) -> Option<i64> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.get_f64(mut c: Client, key: str) -> Option<f64> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.set(mut c: Client, key: str, value: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.set_bytes(mut c: Client, key: str, value: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.set_ex(mut c: Client, key: str, value: str, seconds: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.set_nx(mut c: Client, key: str, value: str) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.set_with(mut c: Client, key: str, value: [u8], options: SetOptions) -> Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.mget_str(mut c: Client, keys: [str]) -> Vec<Option<str>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.mget(mut c: Client, keys: [str]) -> Vec<Option<Vec<u8>>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.mset(mut c: Client, pairs: [(str, str)]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.append(mut c: Client, key: str, value: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.getdel(mut c: Client, key: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.incr(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.incr_by(mut c: Client, key: str, delta: i64) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.incr_by_float(mut c: Client, key: str, delta: f64) -> f64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.decr(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.decr_by(mut c: Client, key: str, delta: i64) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.del(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.del_many(mut c: Client, keys: [str]) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.exists(mut c: Client, key: str) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.expire(mut c: Client, key: str, seconds: i64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.pexpire(mut c: Client, key: str, millis: i64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.ttl(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.pttl(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.persist(mut c: Client, key: str) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.key_type(mut c: Client, key: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.scan(mut c: Client, cursor: u64, pattern: Option<str>, count: Option<u64>) -> ScanResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.hget_str(mut c: Client, key: str, field: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.hget(mut c: Client, key: str, field: str) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.hset(mut c: Client, key: str, field: str, value: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.hdel(mut c: Client, key: str, field: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.hlen(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.hgetall(mut c: Client, key: str) -> Vec<(str, str)> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.hincrby(mut c: Client, key: str, field: str, delta: i64) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.lpush(mut c: Client, key: str, values: [str]) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.rpush(mut c: Client, key: str, values: [str]) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.lpop(mut c: Client, key: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.rpop(mut c: Client, key: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.llen(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.lrange(mut c: Client, key: str, start: i64, stop: i64) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.sadd(mut c: Client, key: str, members: [str]) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.srem(mut c: Client, key: str, members: [str]) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.sismember(mut c: Client, key: str, member: str) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.scard(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.smembers(mut c: Client, key: str) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.zadd(mut c: Client, key: str, score: f64, member: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.zscore(mut c: Client, key: str, member: str) -> Option<f64> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.zcard(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.zrange_with_scores(mut c: Client, key: str, start: i64, stop: i64) -> Vec<ScoredMember> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.publish(mut c: Client, channel: str, message: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.subscribe(mut c: Client, channels: [str]) -> Vec<Vec<Value>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.unsubscribe(mut c: Client, channels: [str]) -> Vec<Vec<Value>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.multi(mut c: Client) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.exec(mut c: Client) -> Option<Vec<Value>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.discard_tx(mut c: Client) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.watch(mut c: Client, keys: [str]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.unwatch(mut c: Client) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.eval(mut c: Client, script: str, keys: [str], args: [str]) -> Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
+fn redis.Client.cmd(mut c: Client, args: [Arg]) -> Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.cmd_raw(mut c: Client, args: [Arg]) -> Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.cmd_strs(mut c: Client, args: [str]) -> Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.ping(mut c: Client) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.ping_msg(mut c: Client, message: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.echo(mut c: Client, message: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.select(mut c: Client, db: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.dbsize(mut c: Client) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.flushdb(mut c: Client) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.get(mut c: Client, key: str) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.get_str(mut c: Client, key: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.get_i64(mut c: Client, key: str) -> Option<i64> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.get_f64(mut c: Client, key: str) -> Option<f64> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.set(mut c: Client, key: str, value: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.set_bytes(mut c: Client, key: str, value: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.set_ex(mut c: Client, key: str, value: str, seconds: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.set_nx(mut c: Client, key: str, value: str) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.set_with(mut c: Client, key: str, value: [u8], options: SetOptions) -> Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.mget_str(mut c: Client, keys: [str]) -> Vec<Option<str>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.mget(mut c: Client, keys: [str]) -> Vec<Option<Vec<u8>>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.mset(mut c: Client, pairs: [(str, str)]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.append(mut c: Client, key: str, value: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.getdel(mut c: Client, key: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.incr(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.incr_by(mut c: Client, key: str, delta: i64) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.incr_by_float(mut c: Client, key: str, delta: f64) -> f64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.decr(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.decr_by(mut c: Client, key: str, delta: i64) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.del(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.del_many(mut c: Client, keys: [str]) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.exists(mut c: Client, key: str) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.expire(mut c: Client, key: str, seconds: i64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.pexpire(mut c: Client, key: str, millis: i64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.ttl(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.pttl(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.persist(mut c: Client, key: str) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.key_type(mut c: Client, key: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.scan(mut c: Client, cursor: u64, pattern: Option<str>, count: Option<u64>) -> ScanResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.hget_str(mut c: Client, key: str, field: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.hget(mut c: Client, key: str, field: str) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.hset(mut c: Client, key: str, field: str, value: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.hdel(mut c: Client, key: str, field: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.hlen(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.hgetall(mut c: Client, key: str) -> Vec<(str, str)> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.hincrby(mut c: Client, key: str, field: str, delta: i64) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.lpush(mut c: Client, key: str, values: [str]) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.rpush(mut c: Client, key: str, values: [str]) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.lpop(mut c: Client, key: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.rpop(mut c: Client, key: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.llen(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.lrange(mut c: Client, key: str, start: i64, stop: i64) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.sadd(mut c: Client, key: str, members: [str]) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.srem(mut c: Client, key: str, members: [str]) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.sismember(mut c: Client, key: str, member: str) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.scard(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.smembers(mut c: Client, key: str) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.zadd(mut c: Client, key: str, score: f64, member: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.zscore(mut c: Client, key: str, member: str) -> Option<f64> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.zcard(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.zrange_with_scores(mut c: Client, key: str, start: i64, stop: i64) -> Vec<ScoredMember> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.publish(mut c: Client, channel: str, message: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.subscribe(mut c: Client, channels: [str]) -> Vec<Vec<Value>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.unsubscribe(mut c: Client, channels: [str]) -> Vec<Vec<Value>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.multi(mut c: Client) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.exec(mut c: Client) -> Option<Vec<Value>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.discard_tx(mut c: Client) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.watch(mut c: Client, keys: [str]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.unwatch(mut c: Client) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.eval(mut c: Client, script: str, keys: [str], args: [str]) -> Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
 enum redis.TlsMode { Disable, Require, VerifyFull }
 struct redis.Config { host: str = "127.0.0.1", port: u16 = 6379, username: str = "", password: str = "", db: u32 = 0, protocol: Protocol = .Resp3, client_name: str = "", tls: TlsMode = .Disable, connect_timeout_ms: u64 = 10_000, read_timeout_ms: u64 = 0, write_timeout_ms: u64 = 0, limits: Limits = Limits {}, max_pipeline_rx_bytes: u64 = 67_108_864, max_queued_pushes: u64 = 1024 }
 impl std.Show for redis.Config
@@ -11165,9 +11813,9 @@ fn redis.Pipeline.lpush(mut p: Pipeline, key: str, value: str)
 fn redis.Pipeline.rpush(mut p: Pipeline, key: str, value: str)
 fn redis.Pipeline.sadd(mut p: Pipeline, key: str, member: str)
 fn redis.Pipeline.zadd(mut p: Pipeline, key: str, score: f64, member: str)
-fn redis.Client.exec_pipeline(mut c: Client, move p: Pipeline) -> Vec<Result<Value, ServerError>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.exec_pipeline_tape(mut c: Client, move p: Pipeline, mut tape: RespTape) -> Vec<u64> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.exec_pipeline_ok(mut c: Client, move p: Pipeline) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
+fn redis.Client.exec_pipeline(mut c: Client, move p: Pipeline) -> Vec<Result<Value, ServerError>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.exec_pipeline_tape(mut c: Client, move p: Pipeline, mut tape: RespTape) -> Vec<u64> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.exec_pipeline_ok(mut c: Client, move p: Pipeline) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
 enum redis.Protocol { Resp2, Resp3 }
 struct redis.Limits { max_depth: u64 = 64, max_bulk_len: u64 = 536_870_912, max_aggregate_len: u64 = 1_048_576, max_frame_bytes: u64 = 67_108_864, max_line_len: u64 = 65_536 }
 fn redis.Limits.default() -> Limits
@@ -11333,7 +11981,7 @@ struct regex.PcreScratch { .. }
 fn regex.PcreScratch.budget_exceeded(sc: PcreScratch) -> bool
 fn regex.Parsed.allows_whole_buf(parsed: Parsed) -> bool
 fn regex.Parsed.allows_line_mode(parsed: Parsed, crlf: bool) -> bool
-struct regex.PcreOptions { case_insensitive: bool = false, multi_line: bool = false, dot_all: bool = false, crlf: bool = false, need_captures: bool = true }
+struct regex.PcreOptions { case_insensitive: bool = false, multi_line: bool = false, dot_all: bool = false, crlf: bool = false, need_captures: bool = true, script_extensions: bool = true }
 fn regex.compile_pcre(pattern: str) -> PcreMatcher fails { Refused }
 fn regex.compile_pcre_with(pattern: str, opts: PcreOptions) -> PcreMatcher fails { Refused }
 fn regex.PcreMatcher.has_reset_start(m: PcreMatcher) -> bool
@@ -12193,10 +12841,10 @@ fn sql.patch_one<T: Table + Row, P: Patch, I: ToVal>(id: I, patch: P,) -> T need
 fn sql.patch_opt<T: Table + Row, P: Patch, I: ToVal>(id: I, patch: P,) -> Option<T> needs { Db } fails { Error }
 fn sql.Tx.patch_one<T: Table + Row, P: Patch, I: ToVal>(tx: Tx, id: I, patch: P,) -> T needs { Db } fails { Error }
 fn sql.Tx.patch_opt<T: Table + Row, P: Patch, I: ToVal>(tx: Tx, id: I, patch: P,) -> Option<T> needs { Db } fails { Error }
-layer sql.pg.Open(config: PoolConfig): sql.Db, Pg needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { sql.Error }
-layer sql.pg.OpenWithRoots(config: PoolConfig, move roots: tls.TrustStore): sql.Db, Pg needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { sql.Error }
-layer sql.pg.Pooled(pool: Pool): sql.Db, Pg needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
-layer sql.pg.PooledWithRoots(pool: Pool): sql.Db, Pg needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { sql.Error }
+layer sql.pg.Open(config: PoolConfig): sql.Db, Pg needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } fails { sql.Error }
+layer sql.pg.OpenWithRoots(config: PoolConfig, move roots: tls.TrustStore): sql.Db, Pg needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, crypto.Crypto, tls.Tls } fails { sql.Error }
+layer sql.pg.Pooled(pool: Pool): sql.Db, Pg needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls }
+layer sql.pg.PooledWithRoots(pool: Pool): sql.Db, Pg needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, crypto.Crypto, tls.Tls } fails { sql.Error }
 service sql.pg.Pg
 fn sql.pg.Pg.begin_with(options: pg.TxOptions) -> u64 fails { sql.Error }
 fn sql.pg.Pg.notify(channel: str, payload: str) fails { sql.Error }
@@ -12216,14 +12864,14 @@ fn sql.pg.Pool.open_with_roots(config: PoolConfig, move roots: tls.TrustStore) -
 fn sql.pg.Pool.stats(p: Pool) -> pool.Stats
 fn sql.pg.Pool.last_server_error(p: Pool) -> Option<pg.ServerError>
 fn sql.pg.Pool.clear_stmt_caches(p: Pool)
-fn sql.pg.Pool.evict_expired(p: Pool) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
-fn sql.pg.Pool.close(move p: Pool) needs { std.sys.Net, std.sys.Poll }
-fn sql.pg.Pool.acquire(p: Pool) -> Lease needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { sql.Error }
-fn sql.pg.Pool.acquire_with_roots(p: Pool) -> Lease needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { sql.Error }
-fn sql.pg.Pool.release(p: Pool, move lease: Lease) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
-fn sql.pg.Pool.discard(p: Pool, move lease: Lease) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
-fn sql.pg.Pool.warmup(p: Pool) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { sql.Error }
-fn sql.pg.Pool.warmup_with_roots(p: Pool) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { sql.Error }
+fn sql.pg.Pool.evict_expired(p: Pool) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
+fn sql.pg.Pool.close(move p: Pool) needs { std.sys.Net, std.sys.Poll, tls.Tls }
+fn sql.pg.Pool.acquire(p: Pool) -> Lease needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } fails { sql.Error }
+fn sql.pg.Pool.acquire_with_roots(p: Pool) -> Lease needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, crypto.Crypto, tls.Tls } fails { sql.Error }
+fn sql.pg.Pool.release(p: Pool, move lease: Lease) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
+fn sql.pg.Pool.discard(p: Pool, move lease: Lease) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
+fn sql.pg.Pool.warmup(p: Pool) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } fails { sql.Error }
+fn sql.pg.Pool.warmup_with_roots(p: Pool) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, crypto.Crypto, tls.Tls } fails { sql.Error }
 const sql.pg.DEFAULT_STMT_CACHE_CAP: u64 = 64u64
 struct sql.Query { .. }
 struct sql.QueryBuilder { .. }
@@ -12322,9 +12970,10 @@ fn sql.internal.decode_at<T: FromVal>(r: Record, map: [u32], slot: u64) -> T fro
 fn sql.resolve_columns(requested: [str], available: [str]) -> Vec<u32> fails { Error }
 struct sql.sqlite.OpenOptions { readers: u64 = 0u64, busy_ms: u64 = DEFAULT_BUSY_TIMEOUT_MS, stmt_cache: sql.StmtCache = .Lru { cap: DEFAULT_STMT_CACHE_CAP }, trusted: bool = false, scratch: Option<str> = .None }
 struct sql.sqlite.MemoryOptions { busy_ms: u64 = DEFAULT_BUSY_TIMEOUT_MS, stmt_cache: sql.StmtCache = .Lru { cap: DEFAULT_STMT_CACHE_CAP }, migrations: Vec<sql.Migration> = [] }
-layer sql.sqlite.Open(path: str, options: OpenOptions): sql.Db, Sqlite needs { std.sys.Fs, std.sys.Clock } fails { sql.Error }
-layer sql.sqlite.Memory: sql.Db, Sqlite needs { std.sys.Clock } fails { sql.Error }
-layer sql.sqlite.MemoryWith(options: MemoryOptions): sql.Db, Sqlite needs { std.sys.Clock } fails { sql.Error }
+layer sql.sqlite.Open(path: str, options: OpenOptions): sql.Db, Sqlite needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error }
+layer sql.sqlite.Memory: sql.Db, Sqlite needs { std.sys.Clock, std.sys.Random } fails { sql.Error }
+layer sql.sqlite.MemoryWith(options: MemoryOptions): sql.Db, Sqlite needs { std.sys.Clock, std.sys.Random } fails { sql.Error }
+layer sql.sqlite.OpenBytes(move image: Vec<u8>, options: MemoryOptions): sql.Db, Sqlite needs { std.sys.Clock, std.sys.Random } fails { sql.Error }
 const sql.sqlite.DEFAULT_BUSY_TIMEOUT_MS: u64 = 5_000u64
 enum sql.sqlite.CheckpointMode { Passive, Full, Restart, Truncate }
 struct sql.sqlite.CheckpointStatus { busy: i64, log: i64, checkpointed: i64 }
@@ -12336,6 +12985,7 @@ fn sql.sqlite.Sqlite.last_insert_rowid() -> i64 fails { sql.Error }
 fn sql.sqlite.Sqlite.changes() -> i64 fails { sql.Error }
 fn sql.sqlite.Sqlite.wal_checkpoint_mode(mode: CheckpointMode) -> CheckpointStatus fails { sql.Error }
 fn sql.sqlite.Sqlite.wal_checkpoint() -> CheckpointStatus fails { sql.Error }
+fn sql.sqlite.Sqlite.export_bytes() -> Vec<u8> fails { sql.Error }
 const sql.sqlite.DEFAULT_STMT_CACHE_CAP: u64 = 64u64
 struct sql.Col<T> { .. }
 fn sql.Col.new<T>(table: str, name: str) -> Col<T> fails { Error }
@@ -12715,6 +13365,7 @@ fn terminal.draw_box(mut g: Grid, r: ui.tokens.Area, border: Border, style: Styl
 fn terminal.draw_divider_h(mut g: Grid, r: ui.tokens.Area, row: u64, border: Border, style: Style)
 fn terminal.draw_divider_v(mut g: Grid, r: ui.tokens.Area, col: u64, border: Border, style: Style)
 fn terminal.put_lanes(mut g: Grid, row: u64, x0: u64, a: [u64], b: [u64]) -> u64
+fn terminal.blend_rect(mut g: Grid, area: ui.tokens.Area, rgb24: u32, alpha: u8, backdrop_rgb24: u32,)
 struct terminal.Encoder { sync: bool, rep: bool = false, bce: bool = true, lf: bool = true, hard_scroll: bool = true, rows_clamped: bool = false, explicit_cursor_pos: bool = false, explicit_width: bool = false, stats: EncoderStats = EncoderStats {}, depth: std.sys.ColorDepth = std.sys.ColorDepth.Truecolor, palette: CapPalette = cap_palette(), has_frame: bool = false, pen_known: bool, pen_attr: u64, pen_b: u64, pos_known: bool, col: u64, row: u64, cursor_known: bool, cursor_shown: bool, osc8: bool = false, pen_link: u64 = 0, emit_link_ids: bool = false, pal_table: buf<u64> = std.buf.new<u64>(), color_cache: buf<u64> = tg_make_u64_buf(512, 0), pal_colors: Vec<u32> = [], pal_on: bool = false, pal_sent: bool = false, pal_reset_to: u64 = 0, pal_set_to: u64 = 0, pal_pending_to: u64 = 0, pal_gen: u64 = 0, pal_dirty: bool = false, depth_dirty: bool = false, pal_wait: Vec<u64> = [], inline: bool = false, area: u64 = 0 }
 fn terminal.new_encoder(sync: bool) -> Encoder
 fn terminal.encoder_inline(mut e: Encoder)
@@ -12789,6 +13440,7 @@ fn terminal.cell_width(g: Grid, col: u64, row: u64) -> u8 requires col < g.cols 
 fn terminal.cell_style(g: Grid, col: u64, row: u64) -> Style requires col < g.cols && row < g.rows
 fn terminal.cell_text(g: Grid, col: u64, row: u64) -> str requires col < g.cols && row < g.rows
 fn terminal.write_cell_utf8(g: Grid, a: u64, mut out: std.bytes.Bytes)
+fn terminal.is_kitty_placeholder(pool: GraphemePool, a: u64) -> bool
 fn terminal.cell_link(a: u64) -> u64
 fn terminal.link_slot(mut g: Grid, url: str) -> u64
 fn terminal.link_generation(g: Grid) -> u64
@@ -13023,6 +13675,70 @@ fn terminal.WinTestConsole.open() -> WinTestConsole needs { HostSys }
 fn terminal.WinTestConsole.is_open(tc: WinTestConsole) -> bool
 fn terminal.WinTestConsole.input(tc: WinTestConsole) -> WinTestInput
 fn terminal.WinTestConsole.close(move tc: WinTestConsole) needs { HostSys }
+fn text.font.Face.glyph_bounds(face: Face, glyph: GlyphId) -> Option<Bounds> fails { Error }
+fn text.font.Face.outline_into<S: OutlineSink>(face: Face, glyph: GlyphId, mut scratch: Scratch, mut out: S,) fails { Error }
+const text.font.MAX_FONT_BYTES: u64 = 268_435_456
+const text.font.MAX_TABLES: u16 = 256
+const text.font.MAX_COLLECTION_FACES: u32 = 256
+const text.font.MAX_COMPOUND_DEPTH: u32 = 32
+const text.font.MAX_COMPOUND_COMPONENTS: u32 = 1024
+const text.font.MAX_OUTLINE_POINTS: u32 = 65_536
+const text.font.MAX_OUTLINE_COORDINATE: f32 = 67_108_864.0
+struct text.font.FaceId { .. }
+fn text.font.FaceId.from_u32(raw: u32) -> Option<FaceId>
+fn text.font.FaceId.to_u32(id: FaceId) -> u32
+struct text.font.GlyphId { .. }
+const text.font.GlyphId.NOTDEF: GlyphId = GlyphId { raw: 0 }
+fn text.font.GlyphId.from_u16(raw: u16) -> GlyphId
+fn text.font.GlyphId.from_u32(raw: u32) -> Option<GlyphId>
+fn text.font.GlyphId.to_u32(id: GlyphId) -> u32
+struct text.font.Tag { .. }
+fn text.font.Tag.from_u32(raw: u32) -> Tag
+fn text.font.Tag.from_bytes(bytes: [u8; 4]) -> Tag
+fn text.font.Tag.to_u32(tag: Tag) -> u32
+struct text.font.Error { kind: Error.Kind, at: u64 }
+enum text.font.Error.Kind { InvalidMagic, InvalidIndex, Truncated, OffsetOverflow, ChecksumMismatch, MissingTable, InvalidTable, CyclicGlyph, LimitExceeded, UnsupportedOutline, UnsupportedVariation, InvalidSize }
+fn text.font.Error.message(err: Error) -> str
+struct text.font.Bounds { x_min: i16, y_min: i16, x_max: i16, y_max: i16 }
+enum text.font.OutlineFormat { TrueType, Cff, Cff2, AppleHvgl, BitmapOnly }
+trait text.font.OutlineSink
+fn text.font.OutlineSink.move_to(mut sink: Self, x: f32, y: f32)
+fn text.font.OutlineSink.line_to(mut sink: Self, x: f32, y: f32)
+fn text.font.OutlineSink.quad_to(mut sink: Self, cx: f32, cy: f32, x: f32, y: f32)
+fn text.font.OutlineSink.cubic_to(mut sink: Self, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32)
+fn text.font.OutlineSink.close(mut sink: Self)
+struct text.font.Scratch { .. }
+fn text.font.Scratch.new() -> Scratch
+struct text.font.Face.Metrics { units_per_em: u16, ascent: i32, descent: i32, line_gap: i32, cap_height: i32, x_height: i32, underline_offset: i32, underline_thickness: i32, strikeout_offset: i32, strikeout_thickness: i32 }
+struct text.font.Face.LineMetrics { ascent: f32, descent: f32, line_gap: f32, line_height: f32 }
+struct text.font.Face { .. }
+fn text.font.Face.metrics(face: Face) -> Face.Metrics
+fn text.font.Face.coordinates(face: Face) -> [i16] from { face }
+fn text.font.Face.with_coordinates(face: Face, coordinates: [i16],) -> Face from { face, coordinates } fails { Error }
+fn text.font.Face.line_metrics(face: Face, pixels_per_em: f32) -> Face.LineMetrics fails { Error }
+fn text.font.Face.outline_format(face: Face) -> OutlineFormat
+fn text.font.Face.glyph_count(face: Face) -> u16
+fn text.font.Face.bounds(face: Face) -> Bounds
+struct text.font.Store { .. }
+fn text.font.Store.new() -> Store
+fn text.font.Store.len(store: Store) -> u64
+fn text.font.Store.is_empty(store: Store) -> bool
+fn text.font.Store.insert(mut store: Store, move bytes: Vec<u8>, index: u32 = 0,) -> FaceId fails { Error }
+fn text.font.Store.insert_collection_into(mut store: Store, move bytes: Vec<u8>, mut out: Vec<FaceId>,) fails { Error }
+fn text.font.Store.face(store: Store, id: FaceId) -> Option<Face> from { store }
+fn text.font.collection_count(bytes: [u8]) -> u32 fails { Error }
+fn text.font.verify_checksums(bytes: [u8], index: u32 = 0) fails { Error }
+fn text.font.Face.from_bytes(bytes: [u8], index: u32 = 0) -> Face from { bytes } fails { Error }
+fn text.font.Face.table_bytes(face: Face, tag: Tag) -> Option<[u8]> from { face }
+fn text.font.Face.glyph_id(face: Face, scalar: u32, variation_selector: Option<u32> = .None,) -> Option<GlyphId>
+fn text.font.Face.kern_advance(face: Face, left: GlyphId, right: GlyphId) -> i16
+fn text.font.Face.advance_width(face: Face, glyph: GlyphId) -> u16
+fn text.font.Face.left_side_bearing(face: Face, glyph: GlyphId) -> i16
+fn text.font.Face.name(face: Face, name_id: u16) -> Option<str>
+fn text.font.Face.family_name(face: Face) -> Option<str>
+fn text.font.Face.subfamily_name(face: Face) -> Option<str>
+fn text.font.Face.full_name(face: Face) -> Option<str>
+fn text.font.Face.postscript_name(face: Face) -> Option<str>
 const time.DEFAULT_ZONEINFO_DIR: str = "/usr/share/zoneinfo"
 fn time.is_valid_zone_name(name: str) -> bool
 fn time.load_from_dir(dir: str, name: str) -> TimeZone needs { std.sys.Fs } fails { TzError, std.sys.IoError }
@@ -13137,6 +13853,8 @@ fn tls.AeadKey.seal(k: AeadKey, nonce: [u8; 12], aad: [u8], plain: [u8], mut out
 fn tls.AeadKey.open(k: AeadKey, nonce: [u8; 12], aad: [u8], sealed: [u8], mut out: std.bytes.Bytes) fails { BadTag }
 fn tls.aes_gcm_seal(key: [u8], nonce: [u8; 12], aad: [u8], plain: [u8], mut out: std.bytes.Bytes)
 fn tls.aes_gcm_open(key: [u8], nonce: [u8; 12], aad: [u8], sealed: [u8], mut out: std.bytes.Bytes) fails { BadTag }
+layer tls.awslc.Live: tls.Tls needs { Sys }
+shareable extern service tls.awslc.Sys
 fn tls.array32(src: [u8]) -> [u8; 32] requires src.len == 32
 linear struct tls.WipeGuard { .. }
 fn tls.WipeGuard.new() -> WipeGuard
@@ -13181,9 +13899,10 @@ fn tls.KeySchedule.early(hash: HashAlg) -> KeySchedule requires hash.len() <= 48
 fn tls.KeySchedule.enter_handshake(mut ks: KeySchedule, move shared: Secret32)
 fn tls.KeySchedule.enter_master(mut ks: KeySchedule)
 fn tls.KeySchedule.derive(ks: KeySchedule, label: str, transcript_hash: [u8], mut out: [u8]) requires transcript_hash.len == ks.hash.len() && out.len == ks.hash.len()
-fn tls.Client.from_shared(move server_name: ServerName, move roots: std.sync.Shared<TrustStore>, move alpn: Vec<str>, move sig_schemes: Vec<SigScheme>,) -> Client
+fn tls.Client.from_shared(move server_name: ServerName, move roots: std.sync.Shared<TrustStore>, move alpn: Vec<str>, move sig_schemes: Vec<SigScheme>, move groups: Vec<Group> = [],) -> Client
 fn tls.Client.from_config(move config: ClientConfig) -> Client
 fn tls.Client.handshake(c: Client, seed: [u8; 32], now: std.time.Timestamp) -> TlsHandshake
+fn tls.Client.open(c: Client, seed: [u8; 32], now: std.time.Timestamp) -> Conn needs { Tls } fails { Error }
 fn tls.Client.close(move c: Client)
 fn tls.TlsHandshake.client(move cfg: ClientConfig, seed: [u8; 32], now: std.time.Timestamp) -> TlsHandshake
 fn tls.TlsHandshake.step(move hs: TlsHandshake, mut rx: std.bytes.Bytes, mut tx: std.bytes.Bytes) -> Progress fails { Error }
@@ -13200,6 +13919,7 @@ fn tls.Session.open(mut s: Session, mut rx: std.bytes.Bytes, mut plain: std.byte
 fn tls.Session.close_notify(move s: Session, mut tx: std.bytes.Bytes)
 fn tls.Session.close_notify_in_place(mut s: Session, mut tx: std.bytes.Bytes)
 fn tls.Session.abort(move s: Session)
+fn tls.ServerConfig.validate(config: ServerConfig) fails { ServerConfigError }
 fn tls.TlsServer.from_config(move cfg: ServerConfig) -> TlsServer fails { ServerConfigError }
 fn tls.TlsServer.handshake(s: TlsServer, seed: [u8; 32]) -> ServerHandshake
 fn tls.TlsServer.close(move s: TlsServer)
@@ -13213,18 +13933,18 @@ struct tls.io.Handshake { .. }
 struct tls.io.Stream { .. }
 enum tls.io.HandshakeError { Timeout, Io, Protocol }
 enum tls.io.Drive { Waiting { hs: Handshake } Open { stream: Stream } }
-fn tls.io.Handshake.server_manual(server: tls.TlsServer, move fd: std.os.Fd, seed: [u8; 32]) -> Handshake
-fn tls.io.Handshake.client_manual(move cfg: tls.ClientConfig, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp) -> Handshake
-fn tls.io.Handshake.from_client_manual(client: tls.Client, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp) -> Handshake
-fn tls.io.Handshake.server(server: tls.TlsServer, move fd: std.os.Fd, seed: [u8; 32], now_ms: u64, timeout_ms: u64) -> Handshake
-fn tls.io.Handshake.client(move cfg: tls.ClientConfig, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp, now_ms: u64, timeout_ms: u64) -> Handshake
-fn tls.io.Handshake.from_client(client: tls.Client, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp, now_ms: u64, timeout_ms: u64) -> Handshake
+fn tls.io.Handshake.server_manual(server: tls.Server, move fd: std.os.Fd, seed: [u8; 32],) -> Handshake needs { std.sys.Net, tls.Tls } fails { tls.Error }
+fn tls.io.Handshake.client_manual(move config: tls.ClientConfig, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp,) -> Handshake needs { std.sys.Net, tls.Tls } fails { tls.Error }
+fn tls.io.Handshake.from_client_manual(client: tls.Client, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp,) -> Handshake needs { std.sys.Net, tls.Tls } fails { tls.Error }
+fn tls.io.Handshake.server(server: tls.Server, move fd: std.os.Fd, seed: [u8; 32], now_ms: u64, timeout_ms: u64,) -> Handshake needs { std.sys.Net, tls.Tls } fails { tls.Error }
+fn tls.io.Handshake.client(move config: tls.ClientConfig, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp, now_ms: u64, timeout_ms: u64,) -> Handshake needs { std.sys.Net, tls.Tls } fails { tls.Error }
+fn tls.io.Handshake.from_client(client: tls.Client, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp, now_ms: u64, timeout_ms: u64,) -> Handshake needs { std.sys.Net, tls.Tls } fails { tls.Error }
 fn tls.io.Handshake.borrow_fd(h: Handshake) -> std.os.BorrowedFd from { h }
 fn tls.io.Stream.borrow_fd(s: Stream) -> std.os.BorrowedFd from { s }
 fn tls.io.Handshake.wants_write(h: Handshake) -> bool from { h }
 fn tls.io.Handshake.pending_write(h: Handshake) -> u64
 fn tls.io.Handshake.buffered_read(h: Handshake) -> u64
-fn tls.io.Stream.from_session(move wire: Wire, move session: tls.Session, alpn: Option<str>) -> Stream
+fn tls.io.Stream.from_conn(move wire: Wire, move conn: tls.Conn, alpn: Option<str>,) -> Stream needs { tls.Tls }
 fn tls.io.Stream.alpn(s: Stream) -> Option<str>
 fn tls.io.Stream.is_alive(s: Stream) -> bool
 fn tls.io.Stream.peer_closed(s: Stream) -> bool
@@ -13234,14 +13954,14 @@ fn tls.io.Stream.sent_bytes(s: Stream) -> u64
 fn tls.io.Stream.buffered_read(s: Stream) -> u64
 fn tls.io.Stream.needs_recv(s: Stream) -> bool
 fn tls.io.Stream.readable(s: Stream) -> u64 needs { std.sys.Net } fails { std.sys.IoError }
-fn tls.io.Handshake.close(move hs: Handshake) needs { std.sys.Net }
-fn tls.io.Handshake.drive(move state: Handshake, now_ms: u64) -> Drive needs { std.sys.Net } fails { HandshakeError }
-fn tls.io.Handshake.advance(move state: Handshake) -> Drive needs { std.sys.Net } fails { tls.Error }
-fn tls.io.Stream.read(move s: Stream, mut plain: std.bytes.Bytes) -> (Stream, Flow) needs { std.sys.Net }
-fn tls.io.Stream.read_buffered(move s: Stream, mut plain: std.bytes.Bytes) -> (Stream, Flow) needs { std.sys.Net }
-fn tls.io.Stream.write(move s: Stream, plain: [u8]) -> (Stream, Flow) needs { std.sys.Net }
-fn tls.io.Stream.write_pair(move s: Stream, head: [u8], body: [u8]) -> (Stream, Flow) needs { std.sys.Net }
-fn tls.io.Stream.flush(mut s: Stream) -> Flush needs { std.sys.Net }
+fn tls.io.Handshake.close(move hs: Handshake) needs { std.sys.Net, tls.Tls }
+fn tls.io.Handshake.drive(move state: Handshake, now_ms: u64,) -> Drive needs { std.sys.Net, tls.Tls } fails { HandshakeError }
+fn tls.io.Handshake.advance(move state: Handshake) -> Drive needs { std.sys.Net, tls.Tls } fails { tls.Error }
+fn tls.io.Stream.read(move s: Stream, mut plain: std.bytes.Bytes) -> (Stream, Flow) needs { std.sys.Net, tls.Tls }
+fn tls.io.Stream.read_buffered(move s: Stream, mut plain: std.bytes.Bytes) -> (Stream, Flow) needs { std.sys.Net, tls.Tls }
+fn tls.io.Stream.write(move s: Stream, plain: [u8]) -> (Stream, Flow) needs { std.sys.Net, tls.Tls }
+fn tls.io.Stream.write_pair(move s: Stream, head: [u8], body: [u8]) -> (Stream, Flow) needs { std.sys.Net, tls.Tls }
+fn tls.io.Stream.flush(mut s: Stream) -> Flush needs { std.sys.Net, tls.Tls }
 struct tls.io.Closing { .. }
 enum tls.io.Shutdown { Done, Pending { closing: Closing }, Failed { error: tls.Error } }
 fn tls.io.Closing.borrow(c: Closing) -> std.os.BorrowedFd from { c }
@@ -13249,10 +13969,10 @@ fn tls.io.Closing.wants_write(c: Closing) -> bool
 fn tls.io.Closing.close(move c: Closing) needs { std.sys.Net }
 fn tls.io.Closing.finish(move c: Closing) -> Shutdown needs { std.sys.Net }
 fn tls.io.Shutdown.close(move s: Shutdown) -> Flush needs { std.sys.Net }
-fn tls.io.Stream.close_notify(move s: Stream) -> Wire
-fn tls.io.Stream.shutdown_write(move s: Stream) -> Shutdown needs { std.sys.Net }
-fn tls.io.Stream.into_fd(move s: Stream) -> std.os.Fd
-fn tls.io.Stream.close(move s: Stream) needs { std.sys.Net }
+fn tls.io.Stream.close_notify(move s: Stream) -> Wire needs { tls.Tls }
+fn tls.io.Stream.shutdown_write(move s: Stream) -> Shutdown needs { std.sys.Net, tls.Tls }
+fn tls.io.Stream.into_fd(move s: Stream) -> std.os.Fd needs { tls.Tls }
+fn tls.io.Stream.close(move s: Stream) needs { std.sys.Net, tls.Tls }
 enum tls.io.Flow { Moved { n: u64 }, Blocked, Ended, Failed { error: tls.Error } }
 enum tls.io.Flush { Done, Pending, Failed { error: tls.Error } }
 struct tls.io.Wire { .. }
@@ -13266,7 +13986,7 @@ fn tls.io.Wire.queue_write(mut w: Wire, bytes: [u8])
 fn tls.io.Wire.queue_read(mut w: Wire, bytes: [u8])
 fn tls.io.Wire.take_read(mut w: Wire, mut dst: std.bytes.Bytes)
 fn tls.io.Wire.clear_read(mut w: Wire)
-fn tls.io.Wire.step_client_handshake(mut w: Wire, move hs: tls.TlsHandshake) -> tls.Progress fails { tls.Error }
+fn tls.io.Wire.step_handshake(mut w: Wire, conn: tls.Conn) -> tls.Step needs { tls.Tls } fails { tls.Error }
 fn tls.io.Wire.readable(w: Wire) -> u64 needs { std.sys.Net } fails { std.sys.IoError }
 fn tls.io.Wire.half_close(w: Wire) needs { std.sys.Net } fails { std.sys.IoError }
 fn tls.io.Wire.drain(mut w: Wire) -> Result<bool, tls.Error> needs { std.sys.Net }
@@ -13275,8 +13995,6 @@ fn tls.io.Wire.needs_recv(w: Wire) -> bool
 fn tls.io.Wire.receive(mut w: Wire) -> Flow needs { std.sys.Net }
 fn tls.io.Wire.into_fd(move w: Wire) -> std.os.Fd
 fn tls.io.Wire.close(move w: Wire) needs { std.sys.Net }
-layer tls.openssl.Live: tls.Tls needs { Sys }
-shareable extern service tls.openssl.Sys
 const tls.RECORD_HEADER_LEN: u64 = 5
 const tls.RECORD_MAX_CIPHER: u64 = RECORD_MAX_PLAIN + 256
 enum tls.Frame { Partial Whole { kind: RecordKind, len: u64 } }
@@ -13316,9 +14034,17 @@ fn tls.Conn.mint(issuer: Conn.Issuer, slot: u32, gen: u32) -> Conn
 fn tls.Conn.parts(c: Conn, issuer: Conn.Issuer) -> Option<(u32, u32)>
 fn tls.Conn.into_parts(move c: Conn, issuer: Conn.Issuer) -> Result<(u32, u32), Conn>
 fn tls.Conn.abandon(move c: Conn)
-enum tls.Step { NeedMore, Established { peer: PeerInfo } }
+linear struct tls.Server { .. }
+fn tls.Server.mint(issuer: Conn.Issuer, slot: u32, gen: u32) -> Server
+fn tls.Server.parts(s: Server, issuer: Conn.Issuer) -> Option<(u32, u32)>
+fn tls.Server.into_parts(move s: Server, issuer: Conn.Issuer) -> Result<(u32, u32), Server>
+fn tls.Server.abandon(move s: Server)
+enum tls.Step { NeedMore, Established { peer: PeerInfo }, ServerEstablished { peer: ServerPeer } }
 shareable service tls.Tls
 fn tls.Tls.open_client(server_name: ServerName, roots: std.sync.Shared<TrustStore>, alpn: [str], sig_schemes: [SigScheme], seed: [u8; 32], now: std.time.Timestamp,) -> Conn fails { Error }
+fn tls.Tls.open_server(move config: ServerConfig) -> Server fails { Error, ServerConfigError }
+fn tls.Tls.accept(server: Server, seed: [u8; 32]) -> Conn fails { Error }
+fn tls.Tls.close_server(move server: Server)
 fn tls.Tls.step(c: Conn, mut rx: Vec<u8>, mut tx: Vec<u8>) -> Step fails { Error }
 fn tls.Tls.open_record(c: Conn, mut rx: Vec<u8>, mut plain: Vec<u8>, mut tx: Vec<u8>,) -> Opened fails { Error }
 fn tls.Tls.seal_pair(c: Conn, head: [u8], body: [u8], mut tx: Vec<u8>) fails { Error }
@@ -13328,6 +14054,7 @@ fn tls.Tls.peer_closed(c: Conn) -> bool
 fn tls.Tls.close_notify(move c: Conn, mut tx: Vec<u8>) -> bool
 fn tls.Tls.close(move c: Conn)
 fn tls.Tls.seal(c: Conn, plain: [u8], mut tx: Vec<u8>) needs { Tls } fails { Error }
+layer tls.Disabled: Tls
 struct tls.Sha2 { .. }
 fn tls.Sha2.new(alg: HashAlg) -> Sha2
 fn tls.Sha2.alg(h: Sha2) -> HashAlg
@@ -13381,7 +14108,7 @@ fn tls.CipherSuite.hash(s: CipherSuite) -> HashAlg
 fn tls.CipherSuite.aead(s: CipherSuite) -> AeadAlg
 fn tls.CipherSuite.from_code(code: u16) -> Option<CipherSuite>
 enum tls.Group { X25519, Secp256r1, Secp384r1 }
-const tls.GROUPS: [Group; 2] = [Group.X25519, Group.Secp256r1]
+const tls.GROUPS: [Group; 3] = [.X25519, .Secp256r1, .Secp384r1]
 fn tls.Group.code(g: Group) -> u16
 fn tls.Group.share_len(g: Group) -> u64
 fn tls.Group.from_code(code: u16) -> Option<Group>
@@ -13402,7 +14129,7 @@ enum tls.Rule { BadRecord RecordOverflow BadRecordMac SeqOverflow UnexpectedMess
 fn tls.Rule.alert(r: Rule) -> Alert
 enum tls.CertError { BadEncoding NotVersion3 UnsupportedKey UnsupportedSignature BadSignature NotYetValid Expired UnknownIssuer NotCa CaAsLeaf PathLenExceeded ChainTooDeep KeyUsage ExtendedKeyUsage UnknownCriticalExtension NameMismatch NameConstraints ConstraintBudget SignatureBudget }
 fn tls.CertError.alert(e: CertError) -> Alert
-enum tls.Error { Cert { fault: CertError, depth: u8 } Alert { code: u8, at: Phase } Protocol { rule: Rule, at: Phase } Truncated { at: Phase } Io { fault: std.sys.IoError } }
+enum tls.Error { Cert { fault: CertError, depth: u8 } Alert { code: u8, at: Phase } Protocol { rule: Rule, at: Phase } Truncated { at: Phase } Io { fault: std.sys.IoError } Disabled }
 fn tls.Error.alert(e: Error) -> Option<Alert>
 struct tls.BadTag {}
 struct tls.BadKeyShare { group: Group }
@@ -13423,6 +14150,7 @@ fn tls.ServerKey.p256(scalar: [u8; 32]) -> ServerKey fails { ServerConfigError }
 fn tls.ServerKey.p384(scalar: [u8; 48]) -> ServerKey fails { ServerConfigError }
 fn tls.ServerKey.rsa(n: [u8], e: [u8], d: [u8], p: [u8], q: [u8], dp: [u8], dq: [u8], q_inv: [u8]) -> ServerKey fails { ServerConfigError }
 fn tls.ServerKey.kind(k: ServerKey) -> ServerKeyKind
+fn tls.ServerKey.expose_secret(k: ServerKey) -> [u8]
 fn tls.ServerKey.duplicate(k: ServerKey) -> ServerKey
 fn tls.ServerKey.zeroize(mut k: ServerKey)
 fn tls.internal.disarm_server_key(move k: ServerKey)
@@ -13442,7 +14170,7 @@ linear struct tls.TlsServer { .. }
 linear struct tls.ServerHandshake { .. }
 enum tls.ServerProgress { NeedMore { hs: ServerHandshake } Established { session: Session, peer: ServerPeer } }
 struct tls.ServerPeer { suite: CipherSuite, group: Group, alpn: Option<str> }
-struct tls.ClientConfig { server_name: ServerName, roots: TrustStore, alpn: Vec<str> = [], sig_schemes: Vec<SigScheme> = [] }
+struct tls.ClientConfig { server_name: ServerName, roots: TrustStore, alpn: Vec<str> = [], sig_schemes: Vec<SigScheme> = [], groups: Vec<Group> = [] }
 linear struct tls.Client { .. }
 struct tls.TrustAnchor { der: Vec<u8>, cert: Cert }
 struct tls.TrustStore { .. }
@@ -13463,12 +14191,6 @@ struct tls.Session { .. }
 linear struct tls.TlsHandshake { .. }
 enum tls.Progress { NeedMore { hs: TlsHandshake } Established { session: Session, peer: PeerInfo } }
 enum tls.Opened { NeedMore Data Handled PeerClosed }
-struct tls.UnauditedStore { .. }
-fn tls.UnauditedStore.new() -> UnauditedStore
-fn tls.UnauditedStore.share(store: UnauditedStore) -> UnauditedStore
-fn tls.UnauditedStore.issuer(store: UnauditedStore) -> Conn.Issuer
-fn tls.UnauditedStore.release(move store: UnauditedStore)
-layer tls.UnauditedFromStore(store: UnauditedStore): Tls
 layer tls.Unaudited: Tls
 struct tls.KeyUsage { digital_signature: bool, key_cert_sign: bool }
 struct tls.Eku { server_auth: bool, client_auth: bool, any_eku: bool = false }
@@ -15142,6 +15864,7 @@ fn ui.doc.Document.new(move text: str, limit: HistoryLimit) -> Document
 fn ui.doc.Document.rev(doc: Document) -> u64
 fn ui.doc.Document.undo_len(doc: Document) -> u64
 fn ui.doc.Document.redo_len(doc: Document) -> u64
+fn ui.doc.Document.last_caret(doc: Document) -> Option<u64>
 fn ui.doc.Document.len(doc: Document) -> u64
 fn ui.doc.Document.line_count(doc: Document) -> u64
 fn ui.doc.Document.push_text(doc: Document, mut out: str)
@@ -15153,7 +15876,6 @@ fn ui.doc.remap_selection(sel: Selection, delta: EditDelta) -> Selection
 fn ui.doc.remap_span(span: ByteSpan, delta: EditDelta, start_edge: Edge, end_edge: Edge) -> Option<ByteSpan>
 struct ui.doc.EditorSession<Key> { owner: Key, selection: Selection = Selection {}, scroll_y: f32 = 0.0, rev: u64 = 0 }
 fn ui.doc.EditorSession.remap<Key>(mut pane: EditorSession<Key>, doc: Document, delta: EditDelta) -> bool
-struct ui.doc.Change { delta: EditDelta, removed: str, inserted: str }
 const ui.doc.HISTORY_SLOTS: u64 = 64
 struct ui.doc.History { .. }
 fn ui.doc.History.new(limit: HistoryLimit) -> History
@@ -15165,6 +15887,12 @@ fn ui.doc.map_offset_biased(pos: u64, delta: EditDelta, edge: Edge) -> u64
 fn ui.doc.map_offset_tracked(pos: u64, delta: EditDelta, edge: Edge) -> Option<u64>
 fn ui.doc.map_offset(pos: u64, delta: EditDelta) -> u64
 fn ui.doc.reconcile(sel: Selection, seen: u64, doc: Document, delta: EditDelta) -> Option<Selection>
+enum ui.doc.LengthLimit.Unit { Bytes Utf16 Graphemes }
+struct ui.doc.LengthLimit { unit: LengthLimit.Unit, max: u64 }
+fn ui.doc.LengthLimit.measure(limit: LengthLimit, text: str) -> u64
+fn ui.doc.LengthLimit.fits(limit: LengthLimit, text: str) -> bool
+fn ui.doc.LengthLimit.fit_prefix(limit: LengthLimit, text: str) -> u64
+fn ui.doc.LengthLimit.fit_replace(limit: LengthLimit, base: str, selection: Selection, insert: str,) -> u64
 const ui.DOCUMENT: u32 = 4
 const ui.PANE: u32 = 5
 struct ui.SharedDocument { owner: ui.authority.Owner, lifetimes: ui.authority.ControlRegistry, .. }
@@ -15269,7 +15997,7 @@ fn ui.TextField.accepts(f: TextField, displayed_rev: u64, change: FieldChange) -
 fn ui.TextField.apply_change(mut f: TextField, change: FieldChange) -> FieldAction
 struct ui.FieldFont { size: f32 = 13.0, face: u8 = 0, letter_spacing: f32 = 0.0, tabular_digits: bool = false }
 fn ui.FieldFont.text_font(font: FieldFont) -> ui.Font
-struct ui.FieldLine { dirty: bool = true, host: u64 = 0, font: FieldFont = FieldFont {}, bytes: Vec<u64> = [], x: Vec<f32> = [], width: f32 = 0.0, scroll: f32 = 0.0, ordered: bool = true }
+struct ui.FieldLine { dirty: bool = true, host: u64 = 0, font: FieldFont = FieldFont {}, bytes: Vec<u64> = [], x: Vec<f32> = [], width: f32 = 0.0, scroll: f32 = 0.0, ordered: bool = true, .. }
 fn ui.FieldLine.shape(mut line: FieldLine, text: str, host: u64, font: FieldFont) needs { ui.WindowHost }
 fn ui.FieldLine.offset(line: FieldLine, byte: u64) -> f32
 fn ui.FieldLine.nearest(line: FieldLine, target: f32) -> u64
@@ -15330,6 +16058,8 @@ fn ui.engine.text_run_is_wrapped(align: u8, size_pt: f32, rect_h: f32) -> bool
 const ui.engine.RUN_BANDED: u8 = 8u8
 const ui.engine.RUN_CLIP_INDEX: u8 = 64u8
 const ui.engine.ICON_CLIP_INDEX: u8 = 64u8
+const ui.engine.RUN_OVERLAY: u8 = 128u8
+const ui.engine.RUN_SIZE_UNITS_PER_PT: f32 = 64.0
 struct ui.engine.FrostUniforms { rect: simd<f32, 4>, viewport_pt: simd<f32, 2>, radius: f32, alpha: f32, scale: f32, squircle: u32, pad: simd<f32, 2> }
 struct ui.engine.GlyphInst { pos: simd<f32, 2>, color: simd<f16, 4>, size: simd<f16, 2>, uv_pos: simd<f16, 2>, uv_size: simd<f16, 2>, clip_ix: u32 }
 struct ui.engine.StrokeInst { ctrl: simd<f32, 4>, end_w: simd<f32, 4>, arc: simd<f16, 4>, ink: simd<f16, 4>, meta: simd<u32, 4> }
@@ -15388,12 +16118,14 @@ fn ui.engine.StrokeInst.with_band(s: ui.engine.StrokeInst, band: u32) -> ui.engi
 fn ui.engine.stroke_inst(x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32, half_w: f32, len_pt: f32, s0: f32, s1: f32, feather_px: f32, dash_period: f32, dash_duty_q8: u32, kind: u32, caps: u32, ink: ui.Color, alpha_mul: f32, clip_ix: u32,) -> ui.engine.StrokeInst
 fn ui.engine.text_run(rect: ui.Rect, clip: ui.Rect, byte_off: u32, byte_len: u32, size_pt: f32, face: u8, align: u8, r: u8, g: u8, b: u8, a: u8) -> ui.engine.TextRun
 fn ui.engine.TextRun.shifted(r: ui.engine.TextRun, dx: f32, dy: f32, loose: f32) -> ui.engine.TextRun
+fn ui.engine.TextRun.size_pt(r: ui.engine.TextRun) -> f32
 fn ui.engine.icon_run(rect: ui.Rect, clip: ui.Rect, byte_off: u32, byte_len: u32, size_pt: f32, kind: u8, weight: u8, r: u8, g: u8, b: u8, a: u8) -> ui.engine.IconRun
 fn ui.engine.icon_symbol(rect: ui.Rect, clip: ui.Rect, byte_off: u32, byte_len: u32, size_pt: f32, weight: u8, overlay: bool, r: u8, g: u8, b: u8, a: u8) -> ui.engine.IconRun
 fn ui.engine.icon_file(rect: ui.Rect, clip: ui.Rect, byte_off: u32, byte_len: u32, overlay: bool, alpha: u8) -> ui.engine.IconRun
 fn ui.engine.icon_emoji(rect: ui.Rect, clip: ui.Rect, byte_off: u32, byte_len: u32, overlay: bool, alpha: u8) -> ui.engine.IconRun
 fn ui.engine.icon_prewarm(byte_off: u32, byte_len: u32) -> ui.engine.IconRun
 fn ui.engine.IconRun.with_band(ir: ui.engine.IconRun, band: u32) -> ui.engine.IconRun
+fn ui.engine.IconRun.size_pt(ir: ui.engine.IconRun) -> f32
 fn ui.engine.image_inst(rect: ui.Rect, clip: ui.Rect, image: ui.ImageId, flags: u32, alpha: f32) -> ui.engine.ImageInst
 fn ui.engine.ImageInst.with_clip_ix(im: ui.engine.ImageInst, clip_ix: u32) -> ui.engine.ImageInst
 const ui.engine.CLIP_INDEX_SLOTS: u64 = 32_768u64
@@ -15516,6 +16248,15 @@ fn ui.handoff.sample_finite(sample: MorphSnapshot) -> bool
 const ui.QUIT_APP: u32 = 1u32
 const ui.EV_REOPEN: u32 = 19u32
 const ui.EV_HIDDEN: u32 = 20u32
+const ui.EV_ALERT: u32 = 21u32
+const ui.ALERT_CANCEL: i32 = 0i32
+const ui.ALERT_CONFIRM: i32 = 1i32
+struct ui.AlertId { .. }
+fn ui.AlertId.from_raw(raw: i32) -> Option<ui.AlertId>
+fn ui.AlertId.raw(id: ui.AlertId) -> i32
+enum ui.Alert.Style { Warning Informational Critical }
+enum ui.Alert.Action { Default Destructive }
+struct ui.Alert { title: str, message: str = "", confirm: str = "OK", cancel: Option<str> = .None, style: ui.Alert.Style = .Warning, action: ui.Alert.Action = .Default, replace: bool = false }
 const ui.HAPTIC_ALIGNMENT: u32 = 0u32
 const ui.HAPTIC_LEVEL_CHANGE: u32 = 1u32
 const ui.HAPTIC_GENERIC: u32 = 2u32
@@ -15645,6 +16386,7 @@ fn ui.WindowHost.watch_fd(host: u64, fd: i32, event_kind: u32) -> u64 = "blood_u
 fn ui.WindowHost.rearm_fd(watch: u64) -> u64 = "blood_ui_rearm_fd"
 fn ui.WindowHost.unwatch_fd(watch: u64) -> u64 = "blood_ui_unwatch_fd"
 fn ui.WindowHost.font_features(host: u64, face: u64, features: [u8]) -> u64 = "blood_ui_font_features"
+fn ui.WindowHost.show_alert(host: u64, title: [u8], message: [u8], confirm: [u8], cancel: [u8], flags: u64) -> u64 = "blood_ui_show_alert"
 extern service ui.MacUnsafeHost
 fn ui.MacUnsafeHost.set_external_texture(host: u64, slot: u64, kind: u64, object: u64, flags: u64) -> u64 = "blood_mac_set_external_texture"
 extern service ui.AndroidViewHost
@@ -16224,7 +16966,7 @@ struct ui.engine.Caret { field: ui.Id, at: u32 }
 struct ui.engine.DeclaredSelection { owner: ui.authority.Owner, text_rev: u64, anchor: u64, caret: u64 }
 struct ui.engine.Selection { field: ui.Id, anchor: u32, head: u32 }
 struct ui.engine.Preedit { field: ui.Id, len: u32, cursor_start: u32, cursor_end: u32, doc_rev: u64 = 0, start: u64 = 0, end: u64 = 0 }
-struct ui.engine.ScrollAt { id: ui.Id, y: ui.engine.Sprung, touched: u64 = 0u64, stretch: ui.engine.StretchPair = ui.engine.StretchPair {}, stretch_x: ui.engine.StretchPair = ui.engine.StretchPair {}, list_residual: bool = false }
+struct ui.engine.ScrollAt { id: ui.Id, y: ui.engine.Sprung, touched: u64 = 0u64, stretch: ui.engine.StretchPair = ui.engine.StretchPair {}, stretch_x: ui.engine.StretchPair = ui.engine.StretchPair {}, wheel: Option<motion.WheelEase> = .None, wheel_last_ns: u64 = 0u64, wheel_most: f32 = 0.0, list_residual: bool = false }
 struct ui.engine.DragGrip { owner: ui.authority.Owner, window: u64, epoch: u64, rect: ui.Rect, start_x: f32, start_y: f32 }
 enum ui.engine.Pointer { Away Hovers Touches { serial: u64 } }
 const ui.engine.INPUT_CLICK_WINDOW_NS: u64 = 400_000_000u64
@@ -16238,7 +16980,7 @@ const ui.engine.SCALE_XY_CAP: u64 = 16u64
 struct ui.engine.ScaleXy { id: ui.Id = ui.Id { bits: 0u64 }, sx: f32 = 1.0, sy: f32 = 1.0, anchor_x: f32 = 0.5, anchor_y: f32 = 0.5, child_sx: f32 = 1.0, child_sy: f32 = 1.0, child_anchor_x: f32 = 0.5, child_anchor_y: f32 = 0.0 }
 const ui.engine.STRETCH_OUTSET_CAP: u64 = 4u64
 struct ui.engine.StretchOutset { id: ui.Id = ui.Id { bits: 0u64 }, top: f32 = 0.0, bottom: f32 = 0.0 }
-struct ui.engine.Ephemera { hover: ui.Id, press: ui.Id, grip: Option<ui.authority.Pick> = .None, grip_serial: u64 = 0, held_field_tap: Option<ui.authority.Pick> = .None, drag: Option<ui.engine.DragGrip> = .None, input_grip: Option<ui.engine.InputGrip> = .None, input_hover: Option<ui.engine.InputTarget> = .None, input_ancestors: Vec<ui.engine.InputTarget> = [], input_focused: Option<ui.engine.InputTarget> = .None, input_focused_rect: ui.Rect = ui.Rect.zero(), input_clicks: ui.engine.InputClickTracker = ui.engine.InputClickTracker {}, focus: ui.Id, focus_owner: Option<ui.authority.Owner> = .None, pointer_focus: bool = false, voice: ui.Id, pointer_x: f32, pointer_y: f32, pointer: ui.engine.Pointer = .Away, caret: Option<ui.engine.Caret>, selection: Option<ui.engine.Selection>, declared_selection: Option<ui.engine.DeclaredSelection> = .None, deferred_selection: Option<ui.engine.DeclaredSelection> = .None, preedit: Option<ui.engine.Preedit>, preedit_bytes: Vec<u8>, preedit_document: Option<ui.authority.Owner> = .None, cancel_ime: bool = false, scroll: Vec<ui.engine.ScrollAt>, scroll_cap: u64, scroll_clock: u64, pixel_scale: f32 = 1.0, .. }
+struct ui.engine.Ephemera { hover: ui.Id, press: ui.Id, grip: Option<ui.authority.Pick> = .None, grip_serial: u64 = 0, held_field_tap: Option<ui.authority.Pick> = .None, drag: Option<ui.engine.DragGrip> = .None, input_grip: Option<ui.engine.InputGrip> = .None, input_hover: Option<ui.engine.InputTarget> = .None, input_ancestors: Vec<ui.engine.InputTarget> = [], input_focused: Option<ui.engine.InputTarget> = .None, input_focused_rect: ui.Rect = ui.Rect.zero(), input_clicks: ui.engine.InputClickTracker = ui.engine.InputClickTracker {}, focus: ui.Id, focus_owner: Option<ui.authority.Owner> = .None, pointer_focus: bool = false, voice: ui.Id, pointer_x: f32, pointer_y: f32, pointer: ui.engine.Pointer = .Away, caret: Option<ui.engine.Caret>, selection: Option<ui.engine.Selection>, declared_selection: Option<ui.engine.DeclaredSelection> = .None, deferred_selection: Option<ui.engine.DeclaredSelection> = .None, preedit: Option<ui.engine.Preedit>, preedit_bytes: Vec<u8>, preedit_document: Option<ui.authority.Owner> = .None, cancel_ime: bool = false, scroll: Vec<ui.engine.ScrollAt>, scroll_cap: u64, scroll_clock: u64, pixel_scale: f32 = 1.0, wheel_kind: motion.WheelDeltaKind = motion.WheelDeltaKind.Idle, .. }
 fn ui.engine.Ephemera.with_capacity(cap: u64) -> ui.engine.Ephemera
 fn ui.engine.Ephemera.new() -> ui.engine.Ephemera
 fn ui.engine.Ephemera.follow_pointer(mut e: ui.engine.Ephemera, ev: ui.Input, serial: u64) -> bool
@@ -16266,6 +17008,10 @@ fn ui.engine.Ephemera.scroll_at(e: ui.engine.Ephemera, id: ui.Id, t_ns: u64) -> 
 fn ui.engine.Ephemera.scroll_busy(e: ui.engine.Ephemera, t_ns: u64) -> bool
 fn ui.engine.Ephemera.set_list_scroll(mut e: ui.engine.Ephemera, id: ui.Id, y: f32, t_ns: u64) -> bool
 fn ui.engine.Ephemera.scroll_by(mut e: ui.engine.Ephemera, id: ui.Id, dy: f32, most: f32, t_ns: u64) -> bool
+fn ui.engine.Ephemera.scroll_wheel_notch(mut e: ui.engine.Ephemera, id: ui.Id, dy: f32, most: f32, t_ns: u64) -> bool
+fn ui.engine.Ephemera.cancel_wheel_ease(mut e: ui.engine.Ephemera, id: ui.Id, t_ns: u64) -> bool
+fn ui.engine.Ephemera.finish_wheel_eases(mut e: ui.engine.Ephemera, t_ns: u64) -> bool
+fn ui.engine.Ephemera.advance_wheel_eases(mut e: ui.engine.Ephemera, t_ns: u64, land: bool) -> bool
 fn ui.engine.Ephemera.pan(mut e: ui.engine.Ephemera, id: ui.Id, dy: f32, most: f32, view: f32, t_ns: u64, spring: Option<motion.Spring>) -> bool
 fn ui.engine.Ephemera.clear_list_scrolls(mut e: ui.engine.Ephemera, decl: ui.engine.Decl, t_ns: u64) -> bool
 fn ui.engine.Ephemera.fit_scrolls(mut e: ui.engine.Ephemera, decl: ui.engine.Decl, laid: ui.engine.Laid, t_ns: u64) -> bool
@@ -16718,7 +17464,7 @@ enum ui.KeyIn { Tab Enter Escape Backspace Space Insert Delete Home End PageUp P
 struct ui.Mods { cmd: bool = false, shift: bool = false, opt: bool = false, ctrl: bool = false }
 struct ui.engine.KeyBind { key: ui.KeyIn, mods: ui.Mods, msg: u32, id: ui.Id, scope: ui.Id, owner: ui.Id = ui.Id.none() }
 enum ui.ScrollPhase { None MayBegin Began Changed Stationary Ended Cancelled }
-enum ui.Input { Move { x: f32, y: f32 } Down { x: f32, y: f32 } Up { x: f32, y: f32 } Wheel { x: f32 y: f32 dy: f32 dx: f32 = 0.0 phase: ui.ScrollPhase = ui.ScrollPhase.None momentum_phase: ui.ScrollPhase = ui.ScrollPhase.None precise: bool = false } Pan { x: f32, y: f32, dy: f32 } Key { key: ui.KeyIn, mods: ui.Mods = ui.Mods {} } Preedit { text: str, cursor_start: u32 = 0u32, cursor_end: u32 = 0u32 } Commit { text: str, composed: bool = false } Cancel Focus { id: ui.Id } Activate { id: ui.Id } Voice { id: ui.Id } Resize { width: f32, height: f32 } Tick { now_ns: u64 } }
+enum ui.Input { Move { x: f32, y: f32 } Down { x: f32, y: f32 } Up { x: f32, y: f32 } Wheel { x: f32 y: f32 dy: f32 dx: f32 = 0.0 phase: ui.ScrollPhase = ui.ScrollPhase.None momentum_phase: ui.ScrollPhase = ui.ScrollPhase.None precise: bool = false notch: bool = false page: bool = false } Pan { x: f32, y: f32, dy: f32 } Key { key: ui.KeyIn, mods: ui.Mods = ui.Mods {} } Preedit { text: str, cursor_start: u32 = 0u32, cursor_end: u32 = 0u32 } Commit { text: str, composed: bool = false } Cancel Focus { id: ui.Id } Activate { id: ui.Id } Voice { id: ui.Id } Resize { width: f32, height: f32 } Tick { now_ns: u64 } }
 struct ui.engine.Later<Msg> { due_ns: u64, msg: Msg }
 const ui.engine.LATER_RESERVE: u64 = 32
 enum ui.HostClip { Local, Deferred, Wrote, Read, Rejected }
@@ -17142,7 +17888,7 @@ fn ui.terminal.encode_pty_resize_json(size: vt.GridSize) -> str
 fn ui.terminal.ws_framing_for_url(ws_url: str) -> WsFraming
 fn ui.terminal.pty_update_url_from_ws(ws_url: str) -> Option<str>
 fn ui.terminal.validate_auth_header(value: str) fails { std.sys.IoError }
-fn ui.terminal.send_pty_resize_http(update_url: str, size: vt.GridSize, config: http.ClientFetchConfig, timeout_ms: u64, auth_header: Option<str>,) -> u16 needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { http.ClientError, std.sys.IoError }
+fn ui.terminal.send_pty_resize_http(update_url: str, size: vt.GridSize, config: http.ClientFetchConfig, timeout_ms: u64, auth_header: Option<str>,) -> u16 needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } fails { http.ClientError, std.sys.IoError }
 fn ui.terminal.decode_ws_message_framed(framing: WsFraming, move msg: http.WsMessage) -> WsIncoming
 fn ui.terminal.decode_ws_event_framed(framing: WsFraming, move ev: http.WsEvent) -> WsIncoming
 fn ui.terminal.decode_ws_message(move msg: http.WsMessage) -> WsIncoming
@@ -17167,15 +17913,15 @@ fn ui.terminal.LocalSession.is_eof(session: LocalSession) -> bool
 fn ui.terminal.LocalSession.close(move session: LocalSession) -> pty.ExitStatus needs { pty.PtySys, std.os.Libc }
 fn ui.terminal.LocalSession.kill_and_close(move session: LocalSession) -> pty.ExitStatus needs { pty.PtySys, std.os.Libc }
 struct ui.terminal.WsSession { .. }
-fn ui.terminal.WsSession.connect(url: str, dial_config: http.WsDialConfig, auth_header: Option<str>,) -> WsSession needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { http.WsConnError, std.sys.IoError }
-fn ui.terminal.WsSession.connect_with_framing(url: str, dial_config: http.WsDialConfig, auth_header: Option<str>, framing: WsFraming,) -> WsSession needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { http.WsConnError, std.sys.IoError }
-fn ui.terminal.WsSession.poll_event(mut session: WsSession, timeout_ms: u64,) -> Option<WsIncoming> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { http.WsConnError }
-fn ui.terminal.WsSession.send_input(mut session: WsSession, data: [u8],) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { http.WsConnError }
+fn ui.terminal.WsSession.connect(url: str, dial_config: http.WsDialConfig, auth_header: Option<str>,) -> WsSession needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } fails { http.WsConnError, std.sys.IoError }
+fn ui.terminal.WsSession.connect_with_framing(url: str, dial_config: http.WsDialConfig, auth_header: Option<str>, framing: WsFraming,) -> WsSession needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } fails { http.WsConnError, std.sys.IoError }
+fn ui.terminal.WsSession.poll_event(mut session: WsSession, timeout_ms: u64,) -> Option<WsIncoming> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { http.WsConnError }
+fn ui.terminal.WsSession.send_input(mut session: WsSession, data: [u8],) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { http.WsConnError }
 fn ui.terminal.WsSession.last_cursor(session: WsSession) -> Option<u64>
 fn ui.terminal.WsSession.framing(session: WsSession) -> WsFraming
 fn ui.terminal.WsSession.is_closed(session: WsSession) -> bool
-fn ui.terminal.WsSession.close(move session: WsSession) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
-fn ui.terminal.WsSession.abort(move session: WsSession) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+fn ui.terminal.WsSession.close(move session: WsSession) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+fn ui.terminal.WsSession.abort(move session: WsSession) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
 fn ui.terminal.build_demo_sample() -> str
 struct ui.terminal.PaneProfile { platform: HostPlatform, metrics: CellMetrics, font_size_pt: f32, mono_face: u8, bold_face: u8, italic_face: u8, bold_italic_face: u8 = ui.FACE_MONO, option_as_alt: vt.OptionAsAlt, min_contrast: f32, color_emoji_icons: bool, scrollback_lines: u64 = se_DEFAULT_SCROLLBACK_LINES, bg_alpha: f32 = 1.0, dim_alpha: f32 = 0.0, cursor_blink_enabled: bool = true, copy_on_select: bool = false, bidi_enabled: bool = false, bidi_direction: vt.BidiDirection = .Ltr }
 fn ui.terminal.PaneProfile.default() -> PaneProfile
@@ -17874,6 +18620,8 @@ const ui.engine.WHEEL_MOMENTUM_SHIFT: u32 = 19u32
 const ui.engine.WHEEL_PHASE_MASK: u32 = 0x00070000u32
 const ui.engine.WHEEL_MOMENTUM_MASK: u32 = 0x00380000u32
 const ui.engine.WHEEL_PRECISE: u32 = 0x00400000u32
+const ui.engine.WHEEL_NOTCH: u32 = 0x00800000u32
+const ui.engine.WHEEL_PAGE: u32 = 0x01000000u32
 const ui.engine.BUTTON_SHIFT: u32 = 16u32
 const ui.engine.BUTTON_MASK: u32 = 0x00030000u32
 fn ui.engine.button_from_mods(bits: u32) -> ui.Button
@@ -17976,6 +18724,8 @@ fn ui.engine.wheel_phase_raw(phase: ui.ScrollPhase) -> u32
 fn ui.engine.wheel_phase(mods: u32) -> ui.ScrollPhase
 fn ui.engine.wheel_momentum_phase(mods: u32) -> ui.ScrollPhase
 fn ui.engine.wheel_precise(mods: u32) -> bool
+fn ui.engine.wheel_notch(mods: u32) -> bool
+fn ui.engine.wheel_page(mods: u32) -> bool
 fn ui.engine.pack_wheel_mods(mods: ui.Mods, phase: ui.ScrollPhase, momentum_phase: ui.ScrollPhase, precise: bool,) -> u32
 fn ui.Window.evict_icon_bytes(mut sh: ui.Window, key: [u8]) -> bool needs { ui.WindowHost }
 fn ui.Window.evict_icon(mut sh: ui.Window, key: str) -> bool needs { ui.WindowHost }
@@ -18055,6 +18805,7 @@ fn ui.Window.host_handle(sh: ui.Window) -> u64
 fn ui.Window.has_cap(sh: ui.Window, bit: u64) -> bool
 fn ui.Window.set_visible(mut sh: ui.Window, visible: bool) needs { ui.WindowHost }
 fn ui.Window.set_title(sh: ui.Window, title: str) -> bool needs { ui.WindowHost }
+fn ui.Window.show_alert(sh: ui.Window, alert: ui.Alert) -> Option<ui.AlertId> needs { ui.WindowHost }
 fn ui.Window.set_theme(mut sh: ui.Window, theme: ui.tokens.Theme) -> bool needs { ui.WindowHost }
 fn ui.Window.set_window_level(mut sh: ui.Window, level: ui.WindowLevel) -> bool needs { ui.WindowHost }
 fn ui.Window.set_logical_size(mut sh: ui.Window, w_pt: u32, h_pt: u32) needs { ui.WindowHost }
@@ -18565,7 +19316,7 @@ struct verify.Shrunk { draws: Vec<u64>, frames: Vec<StepFrame>, replays: u64, st
 fn verify.Shrunk.internal_error(s: Shrunk) -> Option<str>
 struct verify.ShrinkReport { draws_before: u64, draws_after: u64, replays: u64, stopped: bool }
 enum verify.RenderedInput { Diff { input: str, fast: str, oracle: str } }
-enum verify.WitnessOrigin { Trial { attempt: u64, trial_seed: u64, campaign_seed: u64, rejected_before: u64, draws: Vec<u64>, token: Option<str>, steps: Option<u64> = .None, }, CampaignEnd { seed: u64, attempted: u64 } }
+enum verify.WitnessOrigin { Trial { attempt: u64, trial_seed: u64, campaign_seed: Option<u64>, rejected_before: u64, draws: Vec<u64>, token: Option<str>, steps: Option<u64> = .None, }, CampaignEnd { seed: u64, attempted: u64 } }
 struct verify.TapeWitness { origin: WitnessOrigin, shrink: ShrinkReport, masked: u64, rendered: Option<RenderedInput> = .None, .. }
 fn verify.TapeWitness.token(w: TapeWitness) -> Option<str>
 struct verify.FailureReport { id: FailureId, detail: str, witness: TapeWitness }

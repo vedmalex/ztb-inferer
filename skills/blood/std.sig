@@ -28,7 +28,7 @@ fn std.meta.derive_ordinal(s: std.meta.Schema) -> std.meta.DerivePlan
 struct std.arena.Arena<Id, T> { .. }
 fn std.arena.Arena.new<Id, T>() -> Arena<Id, T>
 fn std.arena.Arena.with_capacity<Id, T>(cap: u64) -> Arena<Id, T>
-fn std.arena.Arena.filled<Id, T>(n: u64, move value: T) -> Arena<Id, T>
+fn std.arena.Arena.filled<Id, T: std.Clone>(n: u64, move value: T) -> Arena<Id, T>
 fn std.arena.Arena.from_vec<Id, T>(move vec: Vec<T>) -> Arena<Id, T>
 fn std.arena.Arena.len<Id, T>(a: Arena<Id, T>) -> u64
 fn std.arena.Arena.is_empty<Id, T>(a: Arena<Id, T>) -> bool
@@ -998,7 +998,8 @@ fn std.compress.zstd.Decoder.frames(d: Decoder) -> u64
 fn std.compress.zstd.Decoder.window_slides(d: Decoder) -> u64
 fn std.compress.zstd.Decoder.reset(mut d: Decoder)
 const std.compress.zstd.ONESHOT_WINDOW_LOG: u64 = 22
-fn std.compress.zstd.compress_with_scratch_into(input: [u8], mut scratch: CompressScratch, mut out: Vec<u8>) -> u64
+fn std.compress.zstd.compress_options_with_scratch_into(input: [u8], options: EncodeOptions, mut scratch: CompressScratch, mut out: Vec<u8>,) -> u64
+fn std.compress.zstd.compress_with_scratch_into(input: [u8], mut scratch: CompressScratch, mut out: Vec<u8>,) -> u64
 fn std.compress.zstd.compress_with_scratch(input: [u8], mut scratch: CompressScratch) -> Vec<u8>
 fn std.compress.zstd.compress(input: [u8]) -> Vec<u8>
 fn std.compress.zstd.compress_into(input: [u8], mut out: Vec<u8>) -> u64
@@ -1801,7 +1802,7 @@ fn std.BinaryHeap.into_vec<T>(move h: std.BinaryHeap<T>) -> Vec<T>
 impl<T> Default for std.BinaryHeap<T>
 const std.hot.TLS_HELD_HOT_LEASE: u64 = 264u64
 const std.hot.TLS_HOT_LEASE_UNWIND_ABI: u64 = 272u64
-const std.hot.HOT_LEASE_UNWIND_ABI: u64 = 1u64
+const std.hot.HOT_LEASE_UNWIND_ABI: u64 = 2u64
 const std.hot.HOT_LEASE_NODE_PREV: u64 = 0u64
 const std.hot.HOT_LEASE_NODE_ENTRY: u64 = 8u64
 const std.hot.HOT_LEASE_NODE_EXPECTED: u64 = 16u64
@@ -2538,14 +2539,15 @@ fn std.mem.swap<T: std.Storable + ?Discard>(mut a: T, mut b: T)
 fn std.mem.take<T: std.Default + std.Storable + ?Discard>(mut place: T) -> T
 fn std.mem.trim_heap() -> bool
 struct std.Box<T> { .. }
-fn std.Box.new<T>(move value: T) -> std.Box<T>
-fn std.Box.is_empty<T>(b: std.Box<T>) -> bool
-fn std.Box.view_of<T>(b: std.Box<T>) -> [T] from { b }
+fn std.Box.new<T: ?Discard>(move value: T) -> std.Box<T>
+fn std.Box.is_empty<T: ?Discard>(b: std.Box<T>) -> bool
+fn std.Box.view_of<T: ?Discard>(b: std.Box<T>) -> [T] from { b }
 fn std.Box.view_of_mut<T>(mut b: std.Box<T>) -> [T] from { b }
 fn std.Box.get<T: std.Clone>(b: std.Box<T>) -> T
-fn std.Box.view<T>(b: std.Box<T>) -> view T from { b }
+fn std.Box.view<T: ?Discard>(b: std.Box<T>) -> view T from { b }
 fn std.Box.set<T>(mut b: std.Box<T>, move value: T)
 fn std.Box.take<T>(mut b: std.Box<T>) -> T
+fn std.Box.into_inner<T: ?Discard>(move b: std.Box<T>) -> T
 impl<T: std.Eq> std.Eq for std.Box<T>
 impl<T: std.Ord> std.Ord for std.Box<T>
 impl<T: std.Hash> std.Hash for std.Box<T>
@@ -3837,6 +3839,7 @@ fn std.path.is_under_in(flavor: PathFlavor, path: str, dir: str) -> bool
 fn std.path.trim_dir_in(flavor: PathFlavor, p: str) -> str
 fn std.path.temp_base_of_in(flavor: PathFlavor, from_env: str) -> str
 fn std.path.join_in(flavor: PathFlavor, base: str, child: str) -> str
+fn std.path.anchor_in(flavor: PathFlavor, base: str, path: str) -> str
 fn std.path.parent_view_in(flavor: PathFlavor, p: str) -> std.Option<view str>
 fn std.path.parent_in(flavor: PathFlavor, p: str) -> str fails { std.NotFound }
 fn std.path.file_name_view_in(flavor: PathFlavor, p: str) -> std.Option<view str>
@@ -4972,7 +4975,7 @@ fn std.simd.f16x2.reduce_min(v: simd<f16, 2>) -> f16
 fn std.simd.f16x2.reduce_max(v: simd<f16, 2>) -> f16
 fn std.simd.f16x2.clamp(v: simd<f16, 2>, lo: f16, hi: f16) -> simd<f16, 2> requires lo <= hi
 fn std.simd.f16x2.to_f32(v: simd<f16, 2>) -> simd<f32, 2>
-fn std.slice.new<T>(len: u64, init: T) -> [T] needs { std.mem.Arena } = @intrinsic("region_slice_new")
+fn std.slice.new<T: std.Clone>(len: u64, init: T) -> [T] needs { std.mem.Arena } = @intrinsic("region_slice_new")
 fn std.slice.len<T: ?Discard>(xs: [T]) -> u64 = @intrinsic("slice_len")
 fn std.slice.is_empty<T: ?Discard>(xs: [T]) -> bool
 fn std.slice.swap<T: ?Discard>(mut xs: [T], i: u64, j: u64)
@@ -5880,7 +5883,6 @@ fn std.sys.win_check_find_fallback_path(units: [u16], len: u64) -> std.sys.WinFi
 enum std.sys.WinStatFollow { Follow, NoFollow }
 enum std.sys.WinFindFallbackOutcome { Accept { tag: u32 }, Fail { code: i32 } }
 fn std.sys.win_find_fallback_decision(attrs: u32, reserved0: u32, follow: std.sys.WinStatFollow, trimmed_len: u64, path_len: u64, gle: u32,) -> std.sys.WinFindFallbackOutcome
-fn std.sys.win_join_wide_path(base_units: [u16], rel: str) -> Vec<u16>
 fn std.sys.win_nt_rel_wide(rel: str) -> Option<Vec<u16>>
 const std.sys.WIN_ENABLE_PROCESSED_INPUT: u32 = 0x0001u32
 const std.sys.WIN_ENABLE_LINE_INPUT: u32 = 0x0002u32
@@ -6797,6 +6799,12 @@ fn std.text.push_pad_end(mut s: str, x: str, width: u64, fill: std.text.Char)
 fn std.text.push_quoted(mut s: str, x: str)
 fn std.text.fmt_quoted(x: str) -> str
 fn std.text.show<T: std.Show + ?Discard>(x: T) -> str
+enum std.text.MarkKind { Nonspacing, SpacingCombining, Enclosing }
+enum std.text.Decomposition { Single(std.text.Char), Pair(std.text.Char, std.text.Char) }
+fn std.text.combining_class(c: std.text.Char) -> u8
+fn std.text.mark_kind(c: std.text.Char) -> Option<std.text.MarkKind>
+fn std.text.compose(a: std.text.Char, b: std.text.Char) -> Option<std.text.Char>
+fn std.text.decompose(c: std.text.Char) -> Option<std.text.Decomposition>
 fn std.text.find_byte_in(s: str, from: u64, to: u64, c: u8) -> u64 requires from <= to && to <= s.len ensures { r => r >= from && r <= to }
 fn std.text.find_sub_in(s: str, from: u64, to: u64, needle: str) -> Option<u64> requires from <= to && to <= s.len
 fn std.text.lines(s: str) -> Vec<str>
@@ -7014,7 +7022,7 @@ fn std.Uuid.text(u: std.Uuid) -> str
 impl std.Show for std.Uuid
 fn std.Uuid.parse(s: str) -> std.Uuid fails { std.Malformed }
 fn std.buf.new<T: ?Discard>() -> buf<T> = @intrinsic("buf_new")
-fn std.buf.filled<T>(n: u64, move x: T) -> buf<T> = @intrinsic("buf_filled")
+fn std.buf.filled<T: std.Clone>(n: u64, move x: T) -> buf<T> = @intrinsic("buf_filled")
 fn std.buf.len<T: ?Discard>(b: buf<T>) -> u64 = @intrinsic("buf_len")
 fn std.buf.get<T>(b: buf<T>, i: u64) -> T = @intrinsic("buf_get")
 fn std.buf.set<T>(mut b: buf<T>, i: u64, move x: T) = @intrinsic("buf_set")
@@ -7049,7 +7057,7 @@ fn std.Vec.reserve<T: ?Discard>(mut v: std.Vec<T>, spare: u64)
 fn std.Vec.with_capacity_u8(cap: u64) -> std.Vec<u8>
 fn std.Vec.reserve_u8(mut v: std.Vec<u8>, spare: u64)
 fn std.Vec.with_capacity_default<T: std.Default + ?Discard>(cap: u64) -> std.Vec<T>
-fn std.Vec.filled<T>(n: u64, move x: T) -> std.Vec<T>
+fn std.Vec.filled<T: std.Clone>(n: u64, move x: T) -> std.Vec<T>
 fn std.Vec.from_fn<T>(n: u64, f: u64 -> T from { f } fails E) -> Vec<T> fails E
 fn std.Vec.len<T: ?Discard>(v: std.Vec<T>) -> u64
 fn std.Vec.cap<T: ?Discard>(v: std.Vec<T>) -> u64
@@ -7126,7 +7134,7 @@ fn std.Vec.find<T: std.Clone>(v: Vec<T>, pred: T -> bool) -> Option<T>
 fn std.Vec.count<T: ?Discard>(v: Vec<T>, pred: T -> bool) -> u64
 struct std.NonEmptyVec<T> { .. }
 fn std.NonEmptyVec.one<T>(move x: T) -> std.NonEmptyVec<T>
-fn std.NonEmptyVec.filled<T>(n: std.NonZeroU64, move x: T) -> std.NonEmptyVec<T>
+fn std.NonEmptyVec.filled<T: std.Clone>(n: std.NonZeroU64, move x: T) -> std.NonEmptyVec<T>
 fn std.NonEmptyVec.from_vec<T>(move v: std.Vec<T>,) -> std.Result<std.NonEmptyVec<T>, std.Vec<T>>
 fn std.NonEmptyVec.into_vec<T>(move v: std.NonEmptyVec<T>) -> std.Vec<T>
 fn std.NonEmptyVec.len<T>(v: std.NonEmptyVec<T>) -> u64
