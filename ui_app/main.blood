@@ -266,6 +266,27 @@ fn scan_dirs(dirs: [str]) -> Vec<ModelEntry> needs { std.sys.Fs } {
     out
 }
 
+fn resolve_active_path(discovered: [ModelEntry], role: ModelRole, pinned: str) -> str {
+    if pinned.len() > 0u64 {
+        let i: u64 = 0u64
+        while i < discovered.len() {
+            if discovered[i].role == role && discovered[i].full_path == pinned {
+                return pinned.clone()
+            }
+            i = i + 1u64
+        }
+    }
+    let last_p: str = ""
+    let i: u64 = 0u64
+    while i < discovered.len() {
+        if discovered[i].role == role {
+            last_p = discovered[i].full_path.clone()
+        }
+        i = i + 1u64
+    }
+    last_p
+}
+
 fn resolve_label(discovered: [ModelEntry], role: ModelRole, pinned: str) -> str {
     if pinned.len() > 0u64 {
         let i: u64 = 0u64
@@ -1090,9 +1111,19 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                         v.button("wf_01_unpin_model_embed", "Auto Embed", Msg.UnpinModel(ModelRole.Embed))
                     }
                     v.scroll("models_scroll", ui.Box { h: .Fill, gap: 6.0f32 }) { mut v =>
+                        let act_stt = resolve_active_path(s.discovered.view_of(), ModelRole.Stt, s.pinned_stt)
+                        let act_tts = resolve_active_path(s.discovered.view_of(), ModelRole.Tts, s.pinned_tts)
+                        let act_emb = resolve_active_path(s.discovered.view_of(), ModelRole.Embed, s.pinned_embed)
                         let mi: u64 = 0u64
                         while mi < s.discovered.len() {
-                            let lbl = s.discovered[mi].display_label
+                            let m = s.discovered[mi]
+                            let is_act: bool = match m.role {
+                                ModelRole.Stt => m.full_path == act_stt
+                                ModelRole.Tts => m.full_path == act_tts
+                                ModelRole.Embed => m.full_path == act_emb
+                            }
+                            let raw_lbl = m.display_label
+                            let lbl = if is_act { "★ [ACTIVE] $raw_lbl" } else { raw_lbl }
                             let ix = mi
                             v.button("wf_01_select_model_$ix", lbl, Msg.SelectModel(ix))
                             mi = mi + 1u64
@@ -1247,7 +1278,9 @@ fn on_live(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
                 let p = s.port
                 let f = s.sandbox_stt_in
                 let t0: u64 = std.perf.now_ns()
-                let res = run_curl_capture("curl -sf -X POST -F \"file=@$f\" http://127.0.0.1:$p/v1/audio/transcriptions")
+                // Auto-convert non-WAV (mp4/m4a/mp3/aac/etc.) via macOS built-in afconvert to 16kHz mono PCM16 WAV
+                let stt_cmd = "IN=\"$f\"; TMP=\"\"; case \"$$IN\" in *.wav|*.WAV) ;; *) TMP=\"/tmp/ztb_sb_in.wav\"; /usr/bin/afconvert -f WAVE -d LEI16@16000 -c 1 \"$$IN\" \"$$TMP\" >/dev/null 2>&1 || exit 1; IN=\"$$TMP\" ;; esac; RES=$$(curl -sf -X POST -F \"file=@$$IN\" http://127.0.0.1:$p/v1/audio/transcriptions); RC=$$?; [ -n \"$$TMP\" ] && rm -f \"$$TMP\"; printf '%s' \"$$RES\"; exit $$RC"
+                let res = run_curl_capture(stt_cmd)
                 let ms: u64 = (std.perf.now_ns() - t0) / 1000000u64
                 match res {
                     .Some(txt) => {
