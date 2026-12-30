@@ -162,7 +162,7 @@ fn run_voxcpm2_cli(args: [str], base: u64) needs { std.sys.Stdio, std.sys.Fs, st
     let model_path = args[base + 1u64]
     let out_wav = args[base + 2u64]
     let max_patches: u64 = parse_u64_simple(args[base + 3u64], 20u64)
-    let dit_steps: u64 = parse_u64_simple(args[base + 4u64], 8u64)
+    let dit_steps: u64 = parse_u64_simple(args[base + 4u64], 10u64)
     let tokens = parse_csv_u32(args[base + 5u64])
     run_voxcpm2_with_tokens(model_path, out_wav, max_patches, dit_steps, tokens.view_of())?
 }
@@ -176,7 +176,7 @@ fn run_voxcpm2_text_cli(args: [str], base: u64) needs { std.sys.Stdio, std.sys.F
     let tok_path = args[base + 2u64]
     let out_wav = args[base + 3u64]
     let max_patches: u64 = parse_u64_simple(args[base + 4u64], 120u64)
-    let dit_steps: u64 = parse_u64_simple(args[base + 5u64], 8u64)
+    let dit_steps: u64 = parse_u64_simple(args[base + 5u64], 10u64)
     let text = args[base + 6u64]
 
     let tok_bytes = std.sys.Fs.read(tok_path)?
