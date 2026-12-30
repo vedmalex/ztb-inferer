@@ -73,13 +73,16 @@ pub enum Msg {
     RevokeKey(u64)
     SetNewDir(str)
     AddDir
+    BrowseModelDir
     RemoveDir(u64)
     RescanModels
     SelectModel(u64)
     UnpinModel(ModelRole)
     SetSandboxSttIn(str)
+    BrowseSttFile
     SetSandboxTtsText(str)
     SetSandboxTtsOut(str)
+    BrowseTtsOut
     SetSandboxEmbedText(str)
     RunSandboxStt
     RunSandboxTts
@@ -552,10 +555,13 @@ pub fn apply_msg(mut s: AppState, move msg: Msg) {
                 push_log(mut s, "INFO", "Reset model slot to Auto (last-declared)")
             }
         }
-        Msg.SetSandboxSttIn(v) => { s.sandbox_stt_in = v }
+        Msg.SetSandboxSttIn(v) => { s.sandbox_stt_in = clean_dropped_path(v) }
+        Msg.BrowseSttFile => {}
         Msg.SetSandboxTtsText(v) => { s.sandbox_tts_text = v }
-        Msg.SetSandboxTtsOut(v) => { s.sandbox_tts_out = v }
+        Msg.SetSandboxTtsOut(v) => { s.sandbox_tts_out = clean_dropped_path(v) }
+        Msg.BrowseTtsOut => {}
         Msg.SetSandboxEmbedText(v) => { s.sandbox_embed_text = v }
+        Msg.BrowseModelDir => {}
         Msg.RunSandboxStt => {}
         Msg.RunSandboxTts => {}
         Msg.RunSandboxEmbed => {}
@@ -717,6 +723,48 @@ fn push_job(mut s: AppState, kind: str, target: str, status: str, dur_ms: u64) n
         s.avg_latency_ms = if s.ok_2xx == 1u64 { dur_ms } else { (s.avg_latency_ms + dur_ms) / 2u64 }
     } else {
         s.err_5xx = s.err_5xx + 1u64
+    }
+}
+
+fn clean_dropped_path(raw: str) -> str {
+    let t = trim_str(raw)
+    let b: [u8] = t
+    let s: u64 = 0u64
+    let e: u64 = b.len()
+    if e >= 2u64 && ((b[0u64] == 39u8 && b[e - 1u64] == 39u8) || (b[0u64] == 34u8 && b[e - 1u64] == 34u8)) {
+        s = 1u64
+        e = e - 1u64
+    }
+    match try std.bytes.to_str(b[s..e]) { .Ok(r) => r, .Err(_) => "" }
+}
+
+fn pick_macos_folder() -> Option<str> needs { std.sys.Process } {
+    match run_curl_capture("osascript -e 'POSIX path of (choose folder with prompt \"Select models directory\")' 2>/dev/null") {
+        .Some(p) => {
+            let c = canonical_dir(p)
+            if c.len() > 0u64 { .Some(c) } else { .None }
+        }
+        .None => .None
+    }
+}
+
+fn pick_macos_file() -> Option<str> needs { std.sys.Process } {
+    match run_curl_capture("osascript -e 'POSIX path of (choose file with prompt \"Select audio file (WAV)\")' 2>/dev/null") {
+        .Some(p) => {
+            let c = trim_str(p)
+            if c.len() > 0u64 { .Some(c) } else { .None }
+        }
+        .None => .None
+    }
+}
+
+fn pick_macos_save_wav() -> Option<str> needs { std.sys.Process } {
+    match run_curl_capture("osascript -e 'POSIX path of (choose file name with prompt \"Save synthesized WAV as\" default name \"sandbox_tts.wav\")' 2>/dev/null") {
+        .Some(p) => {
+            let c = trim_str(p)
+            if c.len() > 0u64 { .Some(c) } else { .None }
+        }
+        .None => .None
     }
 }
 
@@ -953,11 +1001,13 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                     v.text("sb_hdr", "Live Model Sandbox (runs against active server):", st_title)
                     v.row("sb_stt_row", ui.Box { gap: 8.0f32 }) { mut v =>
                         v.field("wf_01_sb_stt_in", "Input WAV path", s.sandbox_stt_in, ui.FieldSpec {}, { move v_str => Msg.SetSandboxSttIn(move v_str) })
+                        v.button("wf_01_sb_browse_stt", "Browse...", Msg.BrowseSttFile)
                         v.button("wf_01_sb_run_stt", "▶ Run STT", Msg.RunSandboxStt)
                     }
                     v.row("sb_tts_row", ui.Box { gap: 8.0f32 }) { mut v =>
                         v.field("wf_01_sb_tts_txt", "Text to synthesize", s.sandbox_tts_text, ui.FieldSpec {}, { move v_str => Msg.SetSandboxTtsText(move v_str) })
                         v.field("wf_01_sb_tts_out", "Output WAV path", s.sandbox_tts_out, ui.FieldSpec {}, { move v_str => Msg.SetSandboxTtsOut(move v_str) })
+                        v.button("wf_01_sb_browse_tts", "Save As...", Msg.BrowseTtsOut)
                         v.button("wf_01_sb_run_tts", "▶ Run TTS", Msg.RunSandboxTts)
                     }
                     v.row("sb_emb_row", ui.Box { gap: 8.0f32 }) { mut v =>
@@ -975,6 +1025,7 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                     v.text("mdl_hdr", "Model Directories (last-declared wins):", st_title)
                     v.row("add_dir_row", ui.Box { gap: 8.0f32 }) { mut v =>
                         v.field("wf_01_model_dir_input", "Add directory path", s.new_dir_str, ui.FieldSpec {}, { move v_str => Msg.SetNewDir(move v_str) })
+                        v.button("wf_01_browse_model_dir", "Browse...", Msg.BrowseModelDir)
                         v.button("wf_01_add_model_dir", "Add Path", Msg.AddDir)
                         v.button("wf_01_rescan_models", "Rescan", Msg.RescanModels)
                     }
@@ -1110,6 +1161,28 @@ fn on_live(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
         Msg.RescanModels => {
             s.discovered = scan_dirs(s.model_dirs.view_of())
             apply_msg(mut s, Msg.RescanModels)
+        }
+        Msg.BrowseModelDir => {
+            match pick_macos_folder() {
+                .Some(dir) => {
+                    s.new_dir_str = dir
+                    apply_msg(mut s, Msg.AddDir)
+                    s.discovered = scan_dirs(s.model_dirs.view_of())
+                }
+                .None => {}
+            }
+        }
+        Msg.BrowseSttFile => {
+            match pick_macos_file() {
+                .Some(f) => { s.sandbox_stt_in = f }
+                .None => {}
+            }
+        }
+        Msg.BrowseTtsOut => {
+            match pick_macos_save_wav() {
+                .Some(f) => { s.sandbox_tts_out = f }
+                .None => {}
+            }
         }
         Msg.RunSandboxStt => {
             if s.status != ServerStatus.Running {
