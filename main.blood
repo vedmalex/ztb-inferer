@@ -408,7 +408,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Net } fail
             }
         }
         provide { std.tasks.Tasks = std.tasks.PoolTasks, ztb_inferer.metal_gpu.MetalGpu } {
-            ztb_inferer.server.run_http_server(port, model_path, lang, use_gpu)?
+            ztb_inferer.server.run_http_server(port, models_dir, model_path, lang, use_gpu)?
         }
         return
     }

@@ -148,15 +148,177 @@ fn resample_to_16k(wav: ztb_inferer.audio.WavAudio) -> Vec<f32> {
     out
 }
 
+fn extract_json_string_field(body: [u8], key: str) -> str {
+    let kb: [u8] = key
+    let needle: Vec<u8> = Vec.with_capacity<u8>(kb.len() + 2u64)
+    needle.push(34u8)
+    let ki: u64 = 0u64
+    while ki < kb.len() {
+        needle.push(kb[ki])
+        ki = ki + 1u64
+    }
+    needle.push(34u8)
+    let nb: [u8] = needle.view_of()
+    let pos: i64 = find_bytes(body, nb, 0u64)
+    if pos < 0i64 { return "" }
+    let i: u64 = pos.to_u64() + nb.len()
+    while i < body.len() && (body[i] == 32u8 || body[i] == 9u8 || body[i] == 13u8 || body[i] == 10u8) {
+        i = i + 1u64
+    }
+    if i >= body.len() || body[i] != 58u8 { return "" }
+    i = i + 1u64
+    while i < body.len() && (body[i] == 32u8 || body[i] == 9u8 || body[i] == 13u8 || body[i] == 10u8) {
+        i = i + 1u64
+    }
+    if i >= body.len() || body[i] != 34u8 { return "" }
+    i = i + 1u64
+    let out: Vec<u8> = Vec.with_capacity<u8>(64u64)
+    while i < body.len() {
+        let c: u8 = body[i]
+        if c == 34u8 { break }
+        if c == 92u8 && i + 1u64 < body.len() {
+            let n: u8 = body[i + 1u64]
+            if n == 110u8 { out.push(10u8) }
+            else if n == 114u8 { out.push(13u8) }
+            else if n == 116u8 { out.push(9u8) }
+            else { out.push(n) }
+            i = i + 2u64
+        } else {
+            out.push(c)
+            i = i + 1u64
+        }
+    }
+    match try std.bytes.to_str(out.view_of()) {
+        .Ok(s) => s
+        .Err(_) => ""
+    }
+}
+
+fn run_embed_request(
+    model_path: str,
+    text: str,
+    use_gpu: bool,
+) -> Option<Vec<f32>> needs { std.sys.Fs, std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
+    let map = match try ztb_inferer.weights.load_mmap_ro(model_path, 1024u64) {
+        .Ok(m) => m
+        .Err(_) => return .None
+    }
+    let idx = match try ztb_inferer.gguf.parse_gguf(map.view_of()) {
+        .Ok(v) => v
+        .Err(_) => {
+            let _ = try map.close()
+            return .None
+        }
+    }
+    let model = match try ztb_inferer.embeddinggemma.load_model(map.view_of(), idx) {
+        .Ok(mdl) => mdl
+        .Err(_) => {
+            let _ = try map.close()
+            return .None
+        }
+    }
+    let gpu_ctx: u64 = 0u64
+    let bound: bool = false
+    if use_gpu {
+        let g: u64 = ztb_inferer.metal_gpu.MetalGpu.init()
+        if g != 0u64 && ztb_inferer.metal_gpu.MetalGpu.bind_weights(g, map.view_of()) == 1u32 {
+            gpu_ctx = g
+            bound = true
+        } else if g != 0u64 {
+            ztb_inferer.metal_gpu.MetalGpu.destroy(g)
+        }
+    }
+    let vec = ztb_inferer.embeddinggemma.embed_text_gpu(model, map.view_of(), text, gpu_ctx)
+    if bound {
+        ztb_inferer.metal_gpu.MetalGpu.unbind_weights(gpu_ctx)
+        ztb_inferer.metal_gpu.MetalGpu.destroy(gpu_ctx)
+    }
+    let _ = try map.close()
+    .Some(vec)
+}
+
+fn run_tts_request(
+    model_path: str,
+    tok_path: str,
+    text: str,
+    use_gpu: bool,
+) -> Option<Vec<u8>> needs { std.sys.Fs, std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
+    let tok_bytes = match try std.sys.Fs.read(tok_path) {
+        .Ok(b) => b
+        .Err(_) => return .None
+    }
+    let tok_str = match try std.bytes.to_str(tok_bytes) {
+        .Ok(s) => s
+        .Err(_) => return .None
+    }
+    let bpe = match try ztb_inferer.hf_tokenizer.load_bpe_tokenizer_json(tok_str) {
+        .Ok(t) => t
+        .Err(_) => return .None
+    }
+    let tokens = ztb_inferer.hf_tokenizer.encode_bpe(bpe, text, false)
+    let map = match try ztb_inferer.weights.load_mmap_ro(model_path, 1024u64) {
+        .Ok(m) => m
+        .Err(_) => return .None
+    }
+    let idx = match try ztb_inferer.gguf.parse_gguf(map.view_of()) {
+        .Ok(v) => v
+        .Err(_) => {
+            let _ = try map.close()
+            return .None
+        }
+    }
+    let max_patches: u64 = 120u64
+    let eng = match try ztb_inferer.voxcpm.load_voxcpm2_gguf(map.view_of(), idx, tokens.len() + max_patches + 16u64) {
+        .Ok(e) => e
+        .Err(_) => {
+            let _ = try map.close()
+            return .None
+        }
+    }
+    let vae = match try ztb_inferer.voxcpm_vae.load_vae_decoder(map.view_of(), idx) {
+        .Ok(v) => v
+        .Err(_) => {
+            let _ = try map.close()
+            return .None
+        }
+    }
+    let gpu_ctx: u64 = if use_gpu { ztb_inferer.metal_gpu.MetalGpu.init() } else { 0u64 }
+    let dit_gpu: u64 = 0u64
+    let lm_gpu: u64 = 0u64
+    let bound: bool = false
+    if use_gpu && gpu_ctx != 0u64 {
+        if ztb_inferer.metal_gpu.MetalGpu.bind_weights(gpu_ctx, map.view_of()) == 1u32 {
+            bound = true
+            dit_gpu = gpu_ctx
+            lm_gpu = gpu_ctx
+        }
+    }
+    let ph: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
+    let latents = ztb_inferer.voxcpm.synthesize_latents_hybrid(mut eng, map.view_of(), tokens.view_of(), max_patches, 10u64, 2.0f32, dit_gpu, lm_gpu, mut ph)
+    if bound {
+        ztb_inferer.metal_gpu.MetalGpu.unbind_weights(gpu_ctx)
+    }
+    let _ = try map.close()
+    let t_frames: u64 = latents.len() / 64u64
+    let pcm = ztb_inferer.voxcpm_vae.decode_latents_48k_gpu(vae, latents.view_of(), t_frames, gpu_ctx)
+    if gpu_ctx != 0u64 {
+        ztb_inferer.metal_gpu.MetalGpu.destroy(gpu_ctx)
+    }
+    let wav_bytes = ztb_inferer.qwen3_tts.encode_wav_pcm16(pcm.view_of(), 48000u32)
+    .Some(wav_bytes)
+}
+
 fn serve_loop(
     port: u16,
+    models_dir: str,
     stt_bytes: [u8],
     stt_eng_opt: Option<ztb_inferer.tinyasr_zipformer.Zipformer2Engine>,
     gpu_ctx: u64,
     stt_bound: bool,
     stt_ok: bool,
     default_lang: str,
-) needs { std.sys.Net, std.sys.Stdio, std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } fails { std.sys.IoError } {
+    use_gpu: bool,
+) needs { std.sys.Net, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } fails { std.sys.IoError } {
     let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001u32 }, port: port }
     let opts = std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 64i32, v6_only: .None }
     let listener = std.sys.Net.listen(addr, opts)?
@@ -207,9 +369,60 @@ fn serve_loop(
                     send_http(conn, "200 OK", "application/json", jb)
                 }
                 .Models => {
-                    let j = "{\"object\":\"list\",\"data\":[{\"id\":\"tinyasr-en-ru-uk.tzf\",\"object\":\"model\",\"owned_by\":\"ztb-inferer\"}]}\n"
+                    let j = "{\"object\":\"list\",\"data\":[{\"id\":\"tinyasr-en-ru-uk.tzf\",\"object\":\"model\",\"owned_by\":\"ztb-inferer\"},{\"id\":\"voxcpm2-q8_0.gguf\",\"object\":\"model\",\"owned_by\":\"ztb-inferer\"},{\"id\":\"embeddinggemma_300m_q8_0.gguf\",\"object\":\"model\",\"owned_by\":\"ztb-inferer\"}]}\n"
                     let jb: [u8] = j
                     send_http(conn, "200 OK", "application/json", jb)
+                }
+                .Embeddings => {
+                    let input_txt = extract_json_string_field(body, "input")
+                    if input_txt.len() == 0u64 {
+                        let e = "{\"error\":\"missing input field\"}\n"
+                        let eb: [u8] = e
+                        send_http(conn, "400 Bad Request", "application/json", eb)
+                    } else {
+                        let emb_path = "$models_dir/embeddinggemma_300m_q8_0.gguf"
+                        match run_embed_request(emb_path, input_txt, use_gpu) {
+                            .Some(vec) => {
+                                let out = std.bytes.Bytes.new()
+                                out.push_str("{\"object\":\"list\",\"data\":[{\"object\":\"embedding\",\"index\":0,\"embedding\":[")
+                                let vi: u64 = 0u64
+                                while vi < vec.len() {
+                                    if vi > 0u64 { out.push_str(",") }
+                                    let v: f32 = vec[vi]
+                                    out.push_str("$v")
+                                    vi = vi + 1u64
+                                }
+                                out.push_str("]}],\"model\":\"embeddinggemma_300m_q8_0\"}\n")
+                                send_http(conn, "200 OK", "application/json", out.view_of())
+                            }
+                            .None => {
+                                let e = "{\"error\":\"failed to run embeddinggemma\"}\n"
+                                let eb: [u8] = e
+                                send_http(conn, "500 Internal Server Error", "application/json", eb)
+                            }
+                        }
+                    }
+                }
+                .AudioSpeech => {
+                    let input_txt = extract_json_string_field(body, "input")
+                    if input_txt.len() == 0u64 {
+                        let e = "{\"error\":\"missing input field\"}\n"
+                        let eb: [u8] = e
+                        send_http(conn, "400 Bad Request", "application/json", eb)
+                    } else {
+                        let tts_path = "$models_dir/voxcpm2/voxcpm2-q8_0.gguf"
+                        let tok_path = "$models_dir/voxcpm2/tokenizer.json"
+                        match run_tts_request(tts_path, tok_path, input_txt, use_gpu) {
+                            .Some(wav_bytes) => {
+                                send_http(conn, "200 OK", "audio/wav", wav_bytes.view_of())
+                            }
+                            .None => {
+                                let e = "{\"error\":\"failed to synthesize speech with voxcpm2\"}\n"
+                                let eb: [u8] = e
+                                send_http(conn, "500 Internal Server Error", "application/json", eb)
+                            }
+                        }
+                    }
                 }
                 .AudioTranscriptions => {
                     let (ws, we) = extract_wav_slice(body)
@@ -253,6 +466,7 @@ fn serve_loop(
 
 pub fn run_http_server(
     port: u16,
+    models_dir: str,
     stt_model_path: str,
     default_lang: str,
     use_gpu: bool,
@@ -285,7 +499,7 @@ pub fn run_http_server(
                     }
                     .Err(_) => {}
                 }
-                let res = try serve_loop(port, m.view_of(), eng_opt, gpu_ctx, stt_bound, stt_ok, default_lang)
+                let res = try serve_loop(port, models_dir, m.view_of(), eng_opt, gpu_ctx, stt_bound, stt_ok, default_lang, use_gpu)
                 if stt_bound { ztb_inferer.metal_gpu.MetalGpu.unbind_weights(gpu_ctx) }
                 if gpu_ctx != 0u64 { ztb_inferer.metal_gpu.MetalGpu.destroy(gpu_ctx) }
                 let _ = try m.close()
@@ -298,7 +512,7 @@ pub fn run_http_server(
         }
     }
     let empty: [u8; 0] = []
-    serve_loop(port, empty, .None, 0u64, false, false, default_lang)?
+    serve_loop(port, models_dir, empty, .None, 0u64, false, false, default_lang, use_gpu)?
 }
 
 test "server route dispatch matches z-infer OpenAI-compatible API" {

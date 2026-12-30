@@ -269,3 +269,12 @@
   - `GET /v1/models` → OpenAI-compatible model list (`tinyasr-en-ru-uk.tzf`)
   - `POST /v1/audio/transcriptions` → multipart/raw WAV (16/48 kHz auto-resample) → resident TinyASR Zipformer2 + Metal GPU → `{"text":"..."}`
 - **Verification:** `blood check` PASS, `blood test --release` 40/40 PASS, live `curl` test against `127.0.0.1:18093` with `blood_metal_allgpu_q8_0_dit10_ru.wav` returned Russian transcript on `backend=metal_gpu`.
+
+## 2026-12-31 — HTTP Server `/v1/embeddings` (EmbeddingGemma) & `/v1/audio/speech` (VoxCPM2)
+- **Files:** `server.blood`, `main.blood`
+- **Features:**
+  - `POST /v1/embeddings`: OpenAI-compatible JSON `{"input":"..."}` → EmbeddingGemma 300M Q8_0 on Metal GPU → 768-dim JSON embedding.
+  - `POST /v1/audio/speech`: OpenAI-compatible JSON `{"input":"..."}` → VoxCPM2 Q8_0 (`dit_steps=10`) + AudioVAE V2 on Metal GPU → `audio/wav` (48 kHz PCM16 mono).
+  - `GET /v1/models`: lists `tinyasr-en-ru-uk.tzf`, `voxcpm2-q8_0.gguf`, `embeddinggemma_300m_q8_0.gguf`.
+  - Shared symlink `~/.cache/z-infer/models/embeddinggemma_300m_q8_0.gguf` created.
+- **Verification:** `blood check` PASS, live `curl` test on `127.0.0.1:18094` returned valid 768-dim embedding and 105 KB 48 kHz PCM16 WAV.
