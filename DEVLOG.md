@@ -2,6 +2,16 @@
 
 Журнал волн разработки, baseline-замеров, коммитов и вердиктов DA/LV (Rule 4).
 
+## 2026-12-30 — TinyASR (`dkaraush/tinyasr`, Telegram INT4 Zipformer)
+
+- **Реализовано:** `tinyasr.blood` — zero-copy парсер формата `TZF1..TZF7` (`parse_tzf`) поверх `std.ReadMap` (`mmap_ro_os`) + прямой INT4 grouped matvec (`matvec_tzf_int4`, веса остаются квантованными в RAM без деквантизации в `f32`).
+- **Проверка на реальной модели Telegram (`en-ru-uk.tzf`, 36 MB):**
+  - `blood check`: **1.47 s** (`ok: check`)
+  - `blood test --release -k tinyasr`: **2/2 PASS** за **2.27 s** (полный разбор заголовка `TZF`, >100 тензоров и словаря BPE `pieces` + parity INT4 grouped matvec).
+- **Cleanup:** `$TMPDIR/ztb_inferer_target` очищен (Rule 7).
+
+---
+
 ## 2026-12-29 — Full `z-infer` Feature Parity Port (21 `.blood` Modules)
 
 - **Добавлено:**

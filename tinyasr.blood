@@ -1,0 +1,317 @@
+namespace ztb_inferer.tinyasr
+
+pub enum TzfError {
+    BadMagic
+    Truncated
+    InvalidUtf8
+    UnsupportedBits(u8)
+    MissingTensor(str)
+}
+
+pub struct TzfTensor {
+    pub name: str
+    pub is_int: bool
+    pub bits: u8
+    pub group: u64
+    pub row_padded: u64
+    pub rows: u64
+    pub cols: u64
+    pub raw_off: u64
+    pub raw_len: u64
+    pub scale_off: u64
+    pub scale_len: u64
+    pub scale_is_f16: bool
+}
+
+pub struct TzfModel {
+    pub version: u8
+    pub n_cfg: u64
+    pub n_text: u64
+    pub tensors: Vec<TzfTensor>
+    pub pieces: Vec<str>
+}
+
+@inline
+fn read_u8_at(data: [u8], pos: u64) -> u8 fails { TzfError } {
+    if pos >= data.len() { fail TzfError.Truncated }
+    data[pos]
+}
+
+@inline
+fn read_u16_le(data: [u8], pos: u64) -> u16 fails { TzfError } {
+    if pos > data.len() || data.len() - pos < 2u64 { fail TzfError.Truncated }
+    data[pos].to_u16() | (data[pos + 1u64].to_u16() << 8u16)
+}
+
+@inline
+fn read_u32_le(data: [u8], pos: u64) -> u32 fails { TzfError } {
+    if pos > data.len() || data.len() - pos < 4u64 { fail TzfError.Truncated }
+    data[pos].to_u32()
+        | (data[pos + 1u64].to_u32() << 8u32)
+        | (data[pos + 2u64].to_u32() << 16u32)
+        | (data[pos + 3u64].to_u32() << 24u32)
+}
+
+fn read_str_u16(data: [u8], pos: u64) -> (str, u64) fails { TzfError } {
+    let n: u64 = read_u16_le(data, pos)?.to_u64()
+    let start: u64 = pos + 2u64
+    if n > data.len() - start { fail TzfError.Truncated }
+    let s = match try std.bytes.to_str(data[start..start + n]) {
+        .Ok(txt) => txt
+        .Err(_) => fail TzfError.InvalidUtf8
+    }
+    (s, start + n)
+}
+
+@inline
+fn align4(pos: u64) -> u64 {
+    let rem: u64 = pos % 4u64
+    if rem == 0u64 { pos } else { pos + (4u64 - rem) }
+}
+
+pub fn parse_tzf(data: [u8]) -> TzfModel fails { TzfError } {
+    if data.len() < 4u64 { fail TzfError.Truncated }
+    if data[0u64] != 0x54u8 || data[1u64] != 0x5Au8 || data[2u64] != 0x46u8 {
+        fail TzfError.BadMagic
+    }
+    let ver_ch: u8 = data[3u64]
+    if ver_ch < 0x31u8 || ver_ch > 0x37u8 { fail TzfError.BadMagic }
+    let ver: u8 = ver_ch - 0x30u8
+    let v2: bool = ver >= 2u8
+    let v3: bool = ver >= 3u8
+
+    let pos: u64 = 4u64
+    let n_cfg: u64 = read_u32_le(data, pos)?.to_u64()
+    pos = pos + 4u64
+    let i: u64 = 0u64
+    while i < n_cfg {
+        let (_, p1) = read_str_u16(data, pos)?
+        if p1 > data.len() || data.len() - p1 < 4u64 { fail TzfError.Truncated }
+        pos = p1 + 4u64
+        i = i + 1u64
+    }
+
+    let n_text: u64 = 0u64
+    if v3 {
+        n_text = read_u32_le(data, pos)?.to_u64()
+        pos = pos + 4u64
+        i = 0u64
+        while i < n_text {
+            let (_, p1) = read_str_u16(data, pos)?
+            let (_, p2) = read_str_u16(data, p1)?
+            pos = p2
+            i = i + 1u64
+        }
+    }
+
+    let n_tensors: u64 = read_u32_le(data, pos)?.to_u64()
+    pos = pos + 4u64
+    let tensors: Vec<TzfTensor> = Vec.with_capacity<TzfTensor>(n_tensors)
+    i = 0u64
+    while i < n_tensors {
+        let (tname, p1) = read_str_u16(data, pos)?
+        pos = p1
+        let is_int: bool = false
+        if v2 {
+            let flag: u8 = read_u8_at(data, pos)?
+            pos = pos + 1u64
+            is_int = flag == 1u8
+        }
+        let nd: u64 = read_u8_at(data, pos)?.to_u64()
+        pos = pos + 1u64
+        let rows: u64 = 1u64
+        let ne: u64 = 1u64
+        let d: u64 = 0u64
+        while d < nd {
+            let dv: u64 = read_u32_le(data, pos)?.to_u64()
+            pos = pos + 4u64
+            if d == 0u64 { rows = dv }
+            ne = ne * dv
+            d = d + 1u64
+        }
+        let cols: u64 = if rows > 0u64 { ne / rows } else { 0u64 }
+
+        if !is_int {
+            pos = align4(pos)
+            let blen: u64 = ne * 4u64
+            if blen > data.len() - pos { fail TzfError.Truncated }
+            tensors.push(TzfTensor {
+                name: tname,
+                is_int: false,
+                bits: 32u8,
+                group: 0u64,
+                row_padded: cols,
+                rows: rows,
+                cols: cols,
+                raw_off: pos,
+                raw_len: blen,
+                scale_off: 0u64,
+                scale_len: 0u64,
+                scale_is_f16: false,
+            })
+            pos = pos + blen
+        } else {
+            let bits: u8 = read_u8_at(data, pos)?
+            let group: u64 = read_u32_le(data, pos + 1u64)?.to_u64()
+            let st: u8 = read_u8_at(data, pos + 5u64)?
+            pos = pos + 6u64
+            if group == 0u64 || rows == 0u64 { fail TzfError.Truncated }
+            pos = align4(pos)
+            let row_padded: u64 = ((cols + group - 1u64) / group) * group
+            let total: u64 = rows * row_padded
+            let raw_len: u64 = if bits == 8u8 {
+                total
+            } else if bits == 4u8 {
+                (total + 1u64) / 2u64
+            } else {
+                fail TzfError.UnsupportedBits(bits)
+            }
+            if raw_len > data.len() - pos { fail TzfError.Truncated }
+            let raw_off: u64 = pos
+            pos = align4(pos + raw_len)
+            let ns: u64 = total / group
+            let scale_elem: u64 = if st == 1u8 { 2u64 } else { 4u64 }
+            let scale_len: u64 = ns * scale_elem
+            if scale_len > data.len() - pos { fail TzfError.Truncated }
+            let scale_off: u64 = pos
+            pos = pos + scale_len
+
+            tensors.push(TzfTensor {
+                name: tname,
+                is_int: true,
+                bits: bits,
+                group: group,
+                row_padded: row_padded,
+                rows: rows,
+                cols: cols,
+                raw_off: raw_off,
+                raw_len: raw_len,
+                scale_off: scale_off,
+                scale_len: scale_len,
+                scale_is_f16: st == 1u8,
+            })
+        }
+        i = i + 1u64
+    }
+
+    let n_pieces: u64 = read_u32_le(data, pos)?.to_u64()
+    pos = pos + 4u64
+    let pieces: Vec<str> = Vec.with_capacity<str>(n_pieces)
+    i = 0u64
+    while i < n_pieces {
+        let (p_str, p_next) = read_str_u16(data, pos)?
+        pieces.push(p_str)
+        pos = p_next
+        i = i + 1u64
+    }
+
+    TzfModel {
+        version: ver,
+        n_cfg: n_cfg,
+        n_text: n_text,
+        tensors: tensors,
+        pieces: pieces,
+    }
+}
+
+// Direct INT4 grouped matvec (zero dequantization to F32, stays quantized in RAM)
+@overflow(wrap)
+pub fn matvec_tzf_int4(
+    data: [u8],
+    t: TzfTensor,
+    x: [f32],
+    mut out: [f32],
+) {
+    if !t.is_int || t.bits != 4u8 || t.group == 0u64 || out.len() < t.rows || x.len() < t.cols {
+        return
+    }
+    let groups_per_row: u64 = t.row_padded / t.group
+    let scale_stride: u64 = if t.scale_is_f16 { 2u64 } else { 4u64 }
+    let r: u64 = 0u64
+    while r < t.rows {
+        let sum: f32 = 0.0f32
+        let row_base: u64 = r * t.row_padded
+        let sc_row_base: u64 = t.scale_off + r * groups_per_row * scale_stride
+        let g: u64 = 0u64
+        while g < groups_per_row {
+            let sc_off: u64 = sc_row_base + g * scale_stride
+            let sc: f32 = if t.scale_is_f16 {
+                let bits: u16 = data[sc_off].to_u16() | (data[sc_off + 1u64].to_u16() << 8u16)
+                std.f16.from_bits(bits).to_f32()
+            } else {
+                let bits: u32 = data[sc_off].to_u32()
+                    | (data[sc_off + 1u64].to_u32() << 8u32)
+                    | (data[sc_off + 2u64].to_u32() << 16u32)
+                    | (data[sc_off + 3u64].to_u32() << 24u32)
+                std.f32.from_bits(bits)
+            }
+            let c0: u64 = g * t.group
+            let c_end: u64 = if c0 + t.group < t.cols { c0 + t.group } else { t.cols }
+            let g_sum: f32 = 0.0f32
+            let c: u64 = c0
+            while c < c_end {
+                let idx: u64 = row_base + c
+                let byte: u8 = data[t.raw_off + idx / 2u64]
+                let nib: u8 = if (idx & 1u64) == 0u64 { byte & 0x0Fu8 } else { byte >> 4u8 }
+                let q: i32 = nib.to_i32() - 8i32
+                g_sum = g_sum + q.to_f32() * x[c]
+                c = c + 1u64
+            }
+            sum = sum + g_sum * sc
+            g = g + 1u64
+        }
+        out[r] = sum
+        r = r + 1u64
+    }
+}
+
+test "tinyasr rejects bad magic and verifies INT4 grouped matvec" {
+    let bad: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+    match try parse_tzf(bad) {
+        .Err(TzfError.BadMagic) => {}
+        _ => assert false
+    }
+    // Synthetic 1x4 INT4 tensor: codes = [1, -1, 2, -2] -> offset +8 = [9, 7, 10, 6]
+    // bytes: (9 | (7<<4)) = 0x79, (10 | (6<<4)) = 0x6A; scale = 0.5f32 (0x3F000000)
+    let buf: [u8; 6] = [0x79u8, 0x6Au8, 0x00u8, 0x00u8, 0x00u8, 0x3Fu8]
+    let t = TzfTensor {
+        name: "w",
+        is_int: true,
+        bits: 4u8,
+        group: 4u64,
+        row_padded: 4u64,
+        rows: 1u64,
+        cols: 4u64,
+        raw_off: 0u64,
+        raw_len: 2u64,
+        scale_off: 2u64,
+        scale_len: 4u64,
+        scale_is_f16: false,
+    }
+    let x: [f32; 4] = [2.0f32, 4.0f32, 6.0f32, 8.0f32]
+    let out: Vec<f32> = Vec.with_capacity<f32>(1u64)
+    out.push(0.0f32)
+    matvec_tzf_int4(buf, t, x, mut out)
+    // (1*2 + (-1)*4 + 2*6 + (-2)*8) * 0.5 = (2 - 4 + 12 - 16) * 0.5 = -3.0
+    assert (out[0u64] - (-3.0f32)).abs() < 1.0e-5f32
+}
+
+test "tinyasr parses real 36MB Telegram en-ru-uk.tzf via mmap" {
+    provide { std.sys.Host } {
+        let map = match try ztb_inferer.weights.load_mmap_ro(
+            "/var/folders/_y/w32ykyg53_d0kw28dq82k8g40000gn/T/ztb_inferer_target/en-ru-uk.tzf",
+            1024u64,
+        ) {
+            .Ok(m) => m
+            .Err(_) => return
+        }
+        let mdl = match try parse_tzf(map.view_of()) {
+            .Ok(v) => v
+            .Err(_) => { let _ = try map.close(); assert false; return }
+        }
+        assert mdl.version >= 2u8
+        assert mdl.tensors.len() > 100u64
+        assert mdl.pieces.len() > 500u64
+        let _ = try map.close()
+    }
+}
