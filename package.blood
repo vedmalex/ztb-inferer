@@ -3,7 +3,7 @@ Package {
     version: "0.1.0"
     entry: "ztb_inferer.main"
     ffi: Ffi {
-        symbols: ["ztb_metal_*"]
+        symbols: ["ztb_metal_*", "ztb_abi_*", "ztb_stt_*"]
         macos: Link {
             c_sources: ["metal_bridge.c"]
             frameworks: ["Metal", "Foundation"]

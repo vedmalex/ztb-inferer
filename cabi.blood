@@ -1,0 +1,114 @@
+namespace ztb_inferer.cabi
+
+// Stable C-ABI for embedding ztb-inferer (libztb_inferer.dylib) in Swift/C/C++ hosts
+// such as giga-pisar. Zero heap allocations across the ABI boundary.
+
+struct SttHandle {
+    map: std.ReadMap
+    eng: ztb_inferer.tinyasr_zipformer.Zipformer2Engine
+    gpu_ctx: u64
+    weights_bound: bool
+}
+
+@export("ztb_abi_version")
+pub fn ztb_abi_version() -> u32 {
+    1u32
+}
+
+@export("ztb_stt_open")
+pub fn ztb_stt_open(model_path: [u8], _n_threads: u32) -> u64 {
+    let path_str = match try std.bytes.to_str(model_path) {
+        .Ok(s) => s
+        .Err(_) => return 0u64
+    }
+    provide { std.sys.Host, ztb_inferer.metal_gpu.MetalGpu } {
+        let map = match try ztb_inferer.weights.load_mmap_ro(path_str, 1024u64) {
+            .Ok(m) => m
+            .Err(_) => return 0u64
+        }
+        let mdl = match try ztb_inferer.tinyasr.parse_tzf(map.view_of()) {
+            .Ok(v) => v
+            .Err(_) => { let _ = try map.close(); return 0u64 }
+        }
+        let eng = match try ztb_inferer.tinyasr_zipformer.load_zipformer2(map.view_of(), move mdl) {
+            .Ok(e) => e
+            .Err(_) => { let _ = try map.close(); return 0u64 }
+        }
+        let gpu_ctx: u64 = ztb_inferer.metal_gpu.MetalGpu.init()
+        let bound: bool = false
+        if gpu_ctx != 0u64 {
+            if ztb_inferer.metal_gpu.MetalGpu.bind_weights(gpu_ctx, map.view_of()) == 1u32 {
+                bound = true
+            } else {
+                ztb_inferer.metal_gpu.MetalGpu.destroy(gpu_ctx)
+                gpu_ctx = 0u64
+            }
+        }
+        let st = SttHandle {
+            map: map,
+            eng: eng,
+            gpu_ctx: gpu_ctx,
+            weights_bound: bound,
+        }
+        match std.hot.try_box_new_shared(move st) {
+            .Ok(id) => id
+            .Err(st_back) => {
+                let SttHandle { map: m_back, eng: _, gpu_ctx: g_back, weights_bound: b_back } = st_back
+                if b_back { ztb_inferer.metal_gpu.MetalGpu.unbind_weights(g_back) }
+                if g_back != 0u64 { ztb_inferer.metal_gpu.MetalGpu.destroy(g_back) }
+                let _ = try m_back.close()
+                0u64
+            }
+        }
+    }
+}
+
+@export("ztb_stt_transcribe_f32")
+pub fn ztb_stt_transcribe_f32(
+    handle: u64,
+    pcm_16k: [f32],
+    lang: [u8],
+    mut out_buf: [u8],
+) -> i32 {
+    if handle == 0u64 || pcm_16k.len() == 0u64 { return -1i32 }
+    let lang_s = match try std.bytes.to_str(lang) {
+        .Ok(s) => s
+        .Err(_) => "ru"
+    }
+    let lang_id: u64 = if lang_s == "ru" { 1u64 } else if lang_s == "uk" { 2u64 } else { 0u64 }
+
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, ztb_inferer.metal_gpu.MetalGpu } {
+        match std.hot.try_with_box<SttHandle, i32>(handle, { st =>
+            let txt = ztb_inferer.tinyasr_zipformer.transcribe_pcm_16k_gpu(
+                st.eng, st.map.view_of(), pcm_16k, lang_id, st.gpu_ctx,
+            )
+            let tb: [u8] = txt
+            let n: u64 = if tb.len() < out_buf.len() { tb.len() } else { out_buf.len() }
+            let i: u64 = 0u64
+            while i < n {
+                out_buf[i] = tb[i]
+                i = i + 1u64
+            }
+            n.to_i32()
+        }) {
+            .Some(rc) => rc
+            .None => -3i32
+        }
+    }
+}
+
+@export("ztb_stt_close")
+pub fn ztb_stt_close(handle: u64) {
+    if handle == 0u64 { return }
+    provide { std.sys.Host, ztb_inferer.metal_gpu.MetalGpu } {
+        match std.hot.try_box_into_inner<SttHandle>(handle) {
+            .Some(st) => {
+                let SttHandle { map: m_close, eng: _, gpu_ctx: g_close, weights_bound: b_close } = st
+                if b_close { ztb_inferer.metal_gpu.MetalGpu.unbind_weights(g_close) }
+                if g_close != 0u64 { ztb_inferer.metal_gpu.MetalGpu.destroy(g_close) }
+                let _ = try m_close.close()
+            }
+            .None => {}
+        }
+    }
+}
