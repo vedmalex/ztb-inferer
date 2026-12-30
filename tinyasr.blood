@@ -446,7 +446,31 @@ pub fn decode_pieces(mdl: TzfModel, token_ids: [u32]) -> str {
         }
         i = i + 1u64
     }
-    match try buf.to_str() {
+    let raw: [u8] = buf.view_of()
+    let start: u64 = 0u64
+    let end: u64 = raw.len()
+    while start < end && (raw[start] == 32u8 || raw[start] == 9u8 || raw[start] == 10u8 || raw[start] == 13u8) {
+        start = start + 1u64
+    }
+    while end > start && (raw[end - 1u64] == 32u8 || raw[end - 1u64] == 9u8 || raw[end - 1u64] == 10u8 || raw[end - 1u64] == 13u8) {
+        end = end - 1u64
+    }
+    // Strip stray unmatched trailing quote emitted by Zipformer2 TDT on clip boundary
+    if end > start && raw[end - 1u64] == 34u8 {
+        let q_cnt: u64 = 0u64
+        let qi: u64 = start
+        while qi < end {
+            if raw[qi] == 34u8 { q_cnt = q_cnt + 1u64 }
+            qi = qi + 1u64
+        }
+        if (q_cnt & 1u64) == 1u64 {
+            end = end - 1u64
+            while end > start && raw[end - 1u64] == 32u8 {
+                end = end - 1u64
+            }
+        }
+    }
+    match try std.bytes.to_str(raw[start..end]) {
         .Ok(s) => s
         .Err(_) => ""
     }
