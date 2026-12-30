@@ -665,6 +665,48 @@ fn owned_val_u64(v: bsqlite.OwnedVal) -> u64 {
     }
 }
 
+fn save_pin_db(role_key: str, path: str) needs { std.sys.Fs } {
+    let db_path = "/Users/vedmalex/.cache/z-infer/ztb_ui_jobs.db"
+    match try bsqlite.Database.open(db_path) {
+        .Ok(db) => {
+            let _ = try db.exec("CREATE TABLE IF NOT EXISTS route_pins (role TEXT PRIMARY KEY, full_path TEXT)")
+            let er = sql_escape(role_key)
+            let ep = sql_escape(path)
+            let _ = try db.exec("INSERT OR REPLACE INTO route_pins (role, full_path) VALUES ('$er', '$ep')")
+            db.close()
+        }
+        .Err(_) => {}
+    }
+}
+
+fn load_pins_db(mut s: AppState) needs { std.sys.Fs } {
+    let db_path = "/Users/vedmalex/.cache/z-infer/ztb_ui_jobs.db"
+    match try bsqlite.Database.open(db_path) {
+        .Ok(db) => {
+            let _ = try db.exec("CREATE TABLE IF NOT EXISTS route_pins (role TEXT PRIMARY KEY, full_path TEXT)")
+            match try db.query("SELECT role, full_path FROM route_pins") {
+                .Ok(rs) => {
+                    let i: u64 = 0u64
+                    while i < rs.rows.len() {
+                        let row = rs.rows[i]
+                        if row.vals.len() >= 2u64 {
+                            let rk = owned_val_str(row.vals[0u64])
+                            let rp = owned_val_str(row.vals[1u64])
+                            if rk == "stt" { s.pinned_stt = rp }
+                            else if rk == "tts" { s.pinned_tts = rp }
+                            else if rk == "embed" { s.pinned_embed = rp }
+                        }
+                        i = i + 1u64
+                    }
+                }
+                .Err(_) => {}
+            }
+            db.close()
+        }
+        .Err(_) => {}
+    }
+}
+
 fn save_job_db(jid: u64, kind: str, target: str, status: str, dur_ms: u64) needs { std.sys.Fs } {
     let db_path = "/Users/vedmalex/.cache/z-infer/ztb_ui_jobs.db"
     match try bsqlite.Database.open(db_path) {
@@ -949,28 +991,30 @@ fn draw(s: AppState, mut v: ui.View<Msg>) {
                         }
                     }
 
-                    // Active Models & Auth Card
-                    v.col("ov_models_card", ui.Box { gap: 10.0f32, style: bg_card }) { mut v =>
-                        let auth_txt = if !s.auth_enabled { "Open (no API key required)" } else if s.allow_localhost_no_auth { "Bearer Auth (Localhost 127.0.0.1 Open)" } else { "Bearer Auth (Strict)" }
+                    // OpenAI Routes & Default Models Card
+                    v.col("ov_models_card", ui.Box { gap: 8.0f32, style: bg_card }) { mut v =>
+                        let p = s.port
+                        let auth_txt = if !s.auth_enabled { "Open (no key)" } else if s.allow_localhost_no_auth { "Bearer Auth (Localhost Open)" } else { "Bearer Auth (Strict)" }
                         v.row("ov_auth_row", ui.Box { gap: 8.0f32, align: .Center }) { mut v =>
-                            v.text("ov_auth_k", "Security Policy:", st_muted)
-                            v.text("ov_auth", auth_txt, if s.auth_enabled { st_ok } else { st_accent })
+                            v.text("ov_routes_hdr", "OpenAI Agent Routes  •  Base URL: http://127.0.0.1:$p/v1", st_title)
+                            v.text("ov_auth", "[$auth_txt]", if s.auth_enabled { st_ok } else { st_accent })
                         }
                         let stt_lbl = resolve_label(s.discovered.view_of(), ModelRole.Stt, s.pinned_stt)
                         let tts_lbl = resolve_label(s.discovered.view_of(), ModelRole.Tts, s.pinned_tts)
                         let emb_lbl = resolve_label(s.discovered.view_of(), ModelRole.Embed, s.pinned_embed)
                         v.row("ov_stt_row", ui.Box { gap: 10.0f32, style: bg_kpi }) { mut v =>
-                            v.text("ov_stt_b", "STT", st_accent)
-                            v.text("ov_stt", stt_lbl, st_title)
+                            v.text("ov_stt_b", "STT   POST /v1/audio/transcriptions", st_accent)
+                            v.text("ov_stt", "->  $stt_lbl", st_title)
                         }
                         v.row("ov_tts_row", ui.Box { gap: 10.0f32, style: bg_kpi }) { mut v =>
-                            v.text("ov_tts_b", "TTS", st_purple)
-                            v.text("ov_tts", tts_lbl, st_title)
+                            v.text("ov_tts_b", "TTS   POST /v1/audio/speech", st_purple)
+                            v.text("ov_tts", "->  $tts_lbl", st_title)
                         }
                         v.row("ov_emb_row", ui.Box { gap: 10.0f32, style: bg_kpi }) { mut v =>
-                            v.text("ov_emb_b", "EMBED", st_ok)
-                            v.text("ov_emb", emb_lbl, st_title)
+                            v.text("ov_emb_b", "EMBED POST /v1/embeddings", st_ok)
+                            v.text("ov_emb", "->  $emb_lbl", st_title)
                         }
+                        v.text("ov_meta_routes", "Meta: GET /v1/models  •  GET /health (always open)  •  Header: Authorization: Bearer <API_KEY>", st_muted)
                     }
 
                     // Task Queue Card
@@ -1184,6 +1228,18 @@ fn on_live(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.s
                 .None => {}
             }
         }
+        Msg.SelectModel(ix) => {
+            apply_msg(mut s, Msg.SelectModel(ix))
+            save_pin_db("stt", s.pinned_stt)
+            save_pin_db("tts", s.pinned_tts)
+            save_pin_db("embed", s.pinned_embed)
+        }
+        Msg.UnpinModel(role) => {
+            apply_msg(mut s, Msg.UnpinModel(role))
+            save_pin_db("stt", s.pinned_stt)
+            save_pin_db("tts", s.pinned_tts)
+            save_pin_db("embed", s.pinned_embed)
+        }
         Msg.RunSandboxStt => {
             if s.status != ServerStatus.Running {
                 s.sandbox_output = "Error: start server first"
@@ -1264,6 +1320,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process } {
     st.system_dark = detect_macos_dark()
     st.discovered = scan_dirs(st.model_dirs.view_of())
     load_jobs_db(mut st)
+    load_pins_db(mut st)
     if is_port_in_use(st.port) {
         let p = st.port
         st.status = ServerStatus.Error
