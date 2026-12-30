@@ -1,0 +1,125 @@
+namespace ztb_inferer.voxcpm
+
+pub struct VoxCpmConfig {
+    pub is_v2: bool
+    pub hidden_size: u64
+    pub intermediate_size: u64
+    pub num_layers: u64
+    pub num_heads: u64
+    pub num_kv_heads: u64
+    pub head_dim: u64
+    pub vocab_size: u64
+    pub patch_size: u64
+    pub feat_dim: u64
+    pub fsq_latent_dim: u64
+    pub fsq_scale: f32
+    pub residual_lm_layers: u64
+    pub dit_layers: u64
+    pub dit_hidden: u64
+    pub cfg_rate: f32
+    pub out_sample_rate: u32
+}
+
+pub fn default_05b_config() -> VoxCpmConfig {
+    VoxCpmConfig {
+        is_v2: false,
+        hidden_size: 1024u64,
+        intermediate_size: 4096u64,
+        num_layers: 24u64,
+        num_heads: 16u64,
+        num_kv_heads: 2u64,
+        head_dim: 64u64,
+        vocab_size: 73448u64,
+        patch_size: 2u64,
+        feat_dim: 64u64,
+        fsq_latent_dim: 256u64,
+        fsq_scale: 9.0f32,
+        residual_lm_layers: 6u64,
+        dit_layers: 4u64,
+        dit_hidden: 1024u64,
+        cfg_rate: 2.0f32,
+        out_sample_rate: 16000u32,
+    }
+}
+
+pub fn default_v2_config() -> VoxCpmConfig {
+    VoxCpmConfig {
+        is_v2: true,
+        hidden_size: 2048u64,
+        intermediate_size: 6144u64,
+        num_layers: 28u64,
+        num_heads: 16u64,
+        num_kv_heads: 2u64,
+        head_dim: 128u64,
+        vocab_size: 73448u64,
+        patch_size: 4u64,
+        feat_dim: 64u64,
+        fsq_latent_dim: 512u64,
+        fsq_scale: 9.0f32,
+        residual_lm_layers: 8u64,
+        dit_layers: 12u64,
+        dit_hidden: 1024u64,
+        cfg_rate: 2.0f32,
+        out_sample_rate: 48000u32,
+    }
+}
+
+// Finite Scalar Quantization (FSQ): round(tanh(x) * scale) / scale
+@overflow(wrap)
+pub fn fsq_quantize_in_place(mut x: [f32], scale: f32) {
+    if scale <= 0.0f32 { return }
+    let inv_scale: f32 = 1.0f32 / scale
+    let i: u64 = 0u64
+    let n: u64 = x.len()
+    while i < n {
+        let s: f32 = x[i].tanh() * scale
+        let r: f32 = if s >= 0.0f32 { (s + 0.5f32).to_i32().to_f32() } else { (s - 0.5f32).to_i32().to_f32() }
+        x[i] = r * inv_scale
+        i = i + 1u64
+    }
+}
+
+// Classifier-Free Guidance (CFG) Euler ODE step for Local DiT
+// v = v_uncond + cfg_rate * (v_cond - v_uncond); x = x + v * dt
+@overflow(wrap)
+pub fn cfm_cfg_euler_step(mut x: [f32], v_cond: [f32], v_uncond: [f32], cfg_rate: f32, dt: f32) {
+    let n: u64 = x.len()
+    if v_cond.len() < n || v_uncond.len() < n { return }
+    let i: u64 = 0u64
+    while i < n {
+        let v: f32 = v_uncond[i] + cfg_rate * (v_cond[i] - v_uncond[i])
+        x[i] = x[i] + v * dt
+        i = i + 1u64
+    }
+}
+
+pub struct VoxCpm2Weights {
+    pub config: VoxCpmConfig
+    pub n_tensors: u64
+    pub data_base: u64
+}
+
+pub fn load_voxcpm2_safetensors(data: [u8]) -> VoxCpm2Weights fails { ztb_inferer.safetensors.SafetensorsError } {
+    let idx = ztb_inferer.safetensors.parse_safetensors(data)?
+    VoxCpm2Weights {
+        config: default_v2_config(),
+        n_tensors: idx.tensors.len(),
+        data_base: idx.data_base,
+    }
+}
+
+test "voxcpm fsq_quantize and cfm_cfg_euler_step" {
+    let x: Vec<f32> = Vec.with_capacity<f32>(3u64)
+    x.push(0.0f32); x.push(10.0f32); x.push(-10.0f32)
+    fsq_quantize_in_place(mut x, 9.0f32)
+    assert x[0u64].abs() < 1.0e-6f32
+    assert (x[1u64] - 1.0f32).abs() < 1.0e-5f32
+    assert (x[2u64] + 1.0f32).abs() < 1.0e-5f32
+
+    let lat: Vec<f32> = Vec.with_capacity<f32>(2u64)
+    lat.push(1.0f32); lat.push(2.0f32)
+    cfm_cfg_euler_step(mut lat, [3.0f32, 4.0f32], [1.0f32, 2.0f32], 2.0f32, 0.5f32)
+    // v = [1 + 2*(3-1), 2 + 2*(4-2)] = [5, 6]; lat = [1 + 2.5, 2 + 3.0] = [3.5, 5.0]
+    assert (lat[0u64] - 3.5f32).abs() < 1.0e-5f32
+    assert (lat[1u64] - 5.0f32).abs() < 1.0e-5f32
+}

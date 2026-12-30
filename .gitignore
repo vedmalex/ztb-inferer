@@ -1,4 +1,5 @@
 .blood/
+models/
 target/
 build/
 *.o
