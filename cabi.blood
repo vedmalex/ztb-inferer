@@ -39,6 +39,7 @@ pub fn ztb_stt_open(model_path: [u8], _n_threads: u32) -> u64 {
         if gpu_ctx != 0u64 {
             if ztb_inferer.metal_gpu.MetalGpu.bind_weights(gpu_ctx, map.view_of()) == 1u32 {
                 bound = true
+                ztb_inferer.tinyasr_zipformer.prepare_gpu(mut eng, gpu_ctx)
             } else {
                 ztb_inferer.metal_gpu.MetalGpu.destroy(gpu_ctx)
                 gpu_ctx = 0u64
@@ -53,7 +54,8 @@ pub fn ztb_stt_open(model_path: [u8], _n_threads: u32) -> u64 {
         match std.hot.try_box_new_shared(move st) {
             .Ok(id) => id
             .Err(st_back) => {
-                let SttHandle { map: m_back, eng: _, gpu_ctx: g_back, weights_bound: b_back } = st_back
+                let SttHandle { map: m_back, eng: e_back, gpu_ctx: g_back, weights_bound: b_back } = st_back
+                ztb_inferer.tinyasr_zipformer.free_gpu(mut e_back)
                 if b_back { ztb_inferer.metal_gpu.MetalGpu.unbind_weights(g_back) }
                 if g_back != 0u64 { ztb_inferer.metal_gpu.MetalGpu.destroy(g_back) }
                 let _ = try m_back.close()
@@ -103,7 +105,8 @@ pub fn ztb_stt_close(handle: u64) {
     provide { std.sys.Host, ztb_inferer.metal_gpu.MetalGpu } {
         match std.hot.try_box_into_inner<SttHandle>(handle) {
             .Some(st) => {
-                let SttHandle { map: m_close, eng: _, gpu_ctx: g_close, weights_bound: b_close } = st
+                let SttHandle { map: m_close, eng: e_close, gpu_ctx: g_close, weights_bound: b_close } = st
+                ztb_inferer.tinyasr_zipformer.free_gpu(mut e_close)
                 if b_close { ztb_inferer.metal_gpu.MetalGpu.unbind_weights(g_close) }
                 if g_close != 0u64 { ztb_inferer.metal_gpu.MetalGpu.destroy(g_close) }
                 let _ = try m_close.close()

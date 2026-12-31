@@ -55,3 +55,13 @@ void ztb_metal_kv_free(uint64_t kv_h) { (void)kv_h; }
 uint32_t ztb_metal_causal_stack(uint64_t ctx, uint64_t kv_h, uint32_t nl, uint32_t dm, uint32_t ff, uint32_t nh, uint32_t nkv, uint32_t hd, float eps, uint32_t ur, uint32_t sp, uint32_t nt, float *x, size_t xl, const float *nm, size_t nml, const float *cs, size_t csl, const float *sn, size_t snl, const uint64_t *wo, size_t wol, const uint32_t *wd, size_t wdl) {
     (void)ctx; (void)kv_h; (void)nl; (void)dm; (void)ff; (void)nh; (void)nkv; (void)hd; (void)eps; (void)ur; (void)sp; (void)nt; (void)x; (void)xl; (void)nm; (void)nml; (void)cs; (void)csl; (void)sn; (void)snl; (void)wo; (void)wol; (void)wd; (void)wdl; return 0;
 }
+uint64_t ztb_metal_tzf_alloc(uint64_t ctx, const float *f32, size_t f32l, const uint64_t *ro, size_t rol, const uint64_t *so, size_t sol, const uint32_t *lu, size_t lul, const uint32_t *mu, size_t mul) {
+    (void)ctx; (void)f32; (void)f32l; (void)ro; (void)rol; (void)so; (void)sol; (void)lu; (void)lul; (void)mu; (void)mul; return 0;
+}
+void ztb_metal_tzf_free(uint64_t tzf_h) { (void)tzf_h; }
+uint32_t ztb_metal_tzf_encode(uint64_t ctx, uint64_t tzf_h, const float *feats, size_t fl, uint32_t tf, uint32_t lang, float *enc, size_t el) {
+    (void)ctx; (void)tzf_h; (void)feats; (void)fl; (void)tf; (void)lang; (void)enc; (void)el; return 0;
+}
+uint32_t ztb_metal_tzf_transcribe(uint64_t ctx, uint64_t tzf_h, const float *feats, size_t fl, uint32_t tf, uint32_t lang, uint32_t *tok, size_t tl, uint32_t *nt, size_t ntl) {
+    (void)ctx; (void)tzf_h; (void)feats; (void)fl; (void)tf; (void)lang; (void)tok; (void)tl; (void)nt; (void)ntl; return 0;
+}

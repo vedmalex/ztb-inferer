@@ -118,6 +118,7 @@ pub struct Zipformer2Engine {
     pub vocab: u64
     pub shared: u64
     pub lang_size: u64
+    pub gpu_tzf: u64
 }
 
 fn zeros(n: u64) -> Vec<f32> {
@@ -506,6 +507,237 @@ pub fn load_zipformer2(data: [u8], move mdl: ztb_inferer.tinyasr.TzfModel) -> Zi
         vocab: 3104u64,
         shared: 32u64,
         lang_size: 1024u64,
+        gpu_tzf: 0u64,
+    }
+}
+
+fn push_f32_slice(mut blob: Vec<f32>, src: [f32]) -> u32 {
+    while (blob.len() % 4u64) != 0u64 { blob.push(0.0f32) }
+    let off: u32 = blob.len().to_u32()
+    let i: u64 = 0u64
+    while i < src.len() {
+        blob.push(src[i])
+        i = i + 1u64
+    }
+    off
+}
+
+fn push_bn_slice(mut blob: Vec<f32>, bn: TzfBiasNorm) -> u32 {
+    while (blob.len() % 4u64) != 0u64 { blob.push(0.0f32) }
+    let off: u32 = blob.len().to_u32()
+    let i: u64 = 0u64
+    while i < bn.bias.len() {
+        blob.push(bn.bias[i])
+        i = i + 1u64
+    }
+    blob.push(bn.scale)
+    off
+}
+
+fn push_lin_desc(
+    mdl: ztb_inferer.tinyasr.TzfModel,
+    lin: TzfLinear,
+    mut blob: Vec<f32>,
+    mut raw_offs: Vec<u64>,
+    mut scale_offs: Vec<u64>,
+    mut lin_u32: Vec<u32>,
+) {
+    let ten = mdl.tensors[lin.w_idx]
+    let has_b: u32 = if lin.bias.len() >= lin.rows { 1u32 } else { 0u32 }
+    let b_off: u32 = if has_b == 1u32 { push_f32_slice(mut blob, lin.bias.view_of()) } else { 0u32 }
+    let bits: u32 = if ten.is_int { ten.bits.to_u32() } else { 32u32 }
+    let grp: u32 = if ten.is_int { ten.group.to_u32() } else { 1u32 }
+    let sf16: u32 = if ten.scale_is_f16 { 1u32 } else { 0u32 }
+    raw_offs.push(ten.raw_off)
+    scale_offs.push(ten.scale_off)
+    lin_u32.push(lin.rows.to_u32())
+    lin_u32.push(lin.cols.to_u32())
+    lin_u32.push(ten.row_padded.to_u32())
+    lin_u32.push(grp)
+    lin_u32.push(bits)
+    lin_u32.push(sf16)
+    lin_u32.push(b_off)
+    lin_u32.push(has_b)
+}
+
+fn push_tensor_desc(
+    mdl: ztb_inferer.tinyasr.TzfModel,
+    w_idx: u64,
+    mut raw_offs: Vec<u64>,
+    mut scale_offs: Vec<u64>,
+    mut lin_u32: Vec<u32>,
+) {
+    let ten = mdl.tensors[w_idx]
+    let bits: u32 = if ten.is_int { ten.bits.to_u32() } else { 32u32 }
+    let grp: u32 = if ten.is_int { ten.group.to_u32() } else { 1u32 }
+    let sf16: u32 = if ten.scale_is_f16 { 1u32 } else { 0u32 }
+    raw_offs.push(ten.raw_off)
+    scale_offs.push(ten.scale_off)
+    lin_u32.push(ten.rows.to_u32())
+    lin_u32.push(ten.cols.to_u32())
+    lin_u32.push(ten.row_padded.to_u32())
+    lin_u32.push(grp)
+    lin_u32.push(bits)
+    lin_u32.push(sf16)
+    lin_u32.push(0u32)
+    lin_u32.push(0u32)
+}
+
+fn alloc_tzf_gpu(eng: Zipformer2Engine, gpu_ctx: u64) -> u64 needs { ztb_inferer.metal_gpu.MetalGpu } {
+    if gpu_ctx == 0u64 { return 0u64 }
+    let f32_blob: Vec<f32> = Vec.with_capacity<f32>(800000u64)
+    let raw_offs: Vec<u64> = Vec.with_capacity<u64>(288u64)
+    let scale_offs: Vec<u64> = Vec.with_capacity<u64>(288u64)
+    let lin_u32: Vec<u32> = Vec.with_capacity<u32>(288u64 * 8u64)
+    let meta_u32: Vec<u32> = Vec.with_capacity<u32>(320u64)
+
+    // 0..9 fixed descriptors
+    push_lin_desc(eng.mdl, eng.embed.pw1, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+    push_lin_desc(eng.mdl, eng.embed.pw2, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+    push_lin_desc(eng.mdl, eng.lstm.ih, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+    push_lin_desc(eng.mdl, eng.lstm.hh, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+    push_lin_desc(eng.mdl, eng.lstm.proj, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+    push_lin_desc(eng.mdl, eng.joiner_enc, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+    push_lin_desc(eng.mdl, eng.joiner_dec, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+    push_lin_desc(eng.mdl, eng.joiner_out, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+    push_lin_desc(eng.mdl, eng.joiner_dur, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+    push_tensor_desc(eng.mdl, eng.dec_emb_idx, mut raw_offs, mut scale_offs, mut lin_u32)
+
+    // 10.. layer descriptors (18 per layer)
+    let s: u64 = 0u64
+    while s < eng.stacks.len() {
+        let st = eng.stacks[s]
+        let l: u64 = 0u64
+        while l < st.layers.len() {
+            let ly = st.layers[l]
+            push_lin_desc(eng.mdl, ly.attn.in_proj, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+            push_lin_desc(eng.mdl, ly.attn.pos, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+            push_lin_desc(eng.mdl, ly.ff1.inp, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+            push_lin_desc(eng.mdl, ly.ff1.out, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+            push_lin_desc(eng.mdl, ly.nonlin.inp, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+            push_lin_desc(eng.mdl, ly.nonlin.out, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+            push_lin_desc(eng.mdl, ly.sa1.inp, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+            push_lin_desc(eng.mdl, ly.sa1.out, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+            push_lin_desc(eng.mdl, ly.conv1.inp, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+            push_lin_desc(eng.mdl, ly.conv1.out, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+            push_lin_desc(eng.mdl, ly.ff2.inp, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+            push_lin_desc(eng.mdl, ly.ff2.out, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+            push_lin_desc(eng.mdl, ly.sa2.inp, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+            push_lin_desc(eng.mdl, ly.sa2.out, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+            push_lin_desc(eng.mdl, ly.conv2.inp, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+            push_lin_desc(eng.mdl, ly.conv2.out, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+            push_lin_desc(eng.mdl, ly.ff3.inp, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+            push_lin_desc(eng.mdl, ly.ff3.out, mut f32_blob, mut raw_offs, mut scale_offs, mut lin_u32)
+            l = l + 1u64
+        }
+        s = s + 1u64
+    }
+
+    let c0_w_off = push_f32_slice(mut f32_blob, eng.embed.c0_w.view_of())
+    let c0_b_off = push_f32_slice(mut f32_blob, eng.embed.c0_b.view_of())
+    let c1_w_off = push_f32_slice(mut f32_blob, eng.embed.c1_w.view_of())
+    let c1_b_off = push_f32_slice(mut f32_blob, eng.embed.c1_b.view_of())
+    let c2_w_off = push_f32_slice(mut f32_blob, eng.embed.c2_w.view_of())
+    let c2_b_off = push_f32_slice(mut f32_blob, eng.embed.c2_b.view_of())
+    let dw_w_off = push_f32_slice(mut f32_blob, eng.embed.dw_w.view_of())
+    let dw_b_off = push_f32_slice(mut f32_blob, eng.embed.dw_b.view_of())
+    let out_w_off = push_f32_slice(mut f32_blob, eng.embed.out_w.view_of())
+    let out_b_off = push_f32_slice(mut f32_blob, eng.embed.out_b.view_of())
+    let emb_norm_off = push_bn_slice(mut f32_blob, eng.embed.norm)
+    let lang_embed_off = push_f32_slice(mut f32_blob, eng.lang_embed.view_of())
+    let n_langs: u32 = (eng.lang_embed.len() / 192u64).to_u32()
+    let out_down_off = push_f32_slice(mut f32_blob, eng.out_down.view_of())
+    let dec_conv_off = push_f32_slice(mut f32_blob, eng.dec_conv.view_of())
+    let gate_arr: [f32; 1] = [eng.lstm.gate]
+    let lstm_gate_off = push_f32_slice(mut f32_blob, gate_arr)
+
+    meta_u32.push(eng.stacks.len().to_u32())
+    meta_u32.push(eng.pos_dim.to_u32())
+    meta_u32.push(eng.dec_dim.to_u32())
+    meta_u32.push(eng.joiner_dim.to_u32())
+    meta_u32.push(eng.vocab.to_u32())
+    meta_u32.push(eng.shared.to_u32())
+    meta_u32.push(eng.lang_size.to_u32())
+    meta_u32.push(eng.lstm.hidden.to_u32())
+    meta_u32.push(c0_w_off)
+    meta_u32.push(c0_b_off)
+    meta_u32.push(c1_w_off)
+    meta_u32.push(c1_b_off)
+    meta_u32.push(c2_w_off)
+    meta_u32.push(c2_b_off)
+    meta_u32.push(dw_w_off)
+    meta_u32.push(dw_b_off)
+    meta_u32.push(out_w_off)
+    meta_u32.push(out_b_off)
+    meta_u32.push(emb_norm_off)
+    meta_u32.push(lang_embed_off)
+    meta_u32.push(n_langs)
+    meta_u32.push(out_down_off)
+    meta_u32.push(eng.out_down.len().to_u32())
+    meta_u32.push(dec_conv_off)
+    meta_u32.push(lstm_gate_off)
+    meta_u32.push(32u32)
+    meta_u32.push(4u32)
+    meta_u32.push(0u32)
+
+    s = 0u64
+    while s < eng.stacks.len() {
+        let st = eng.stacks[s]
+        let down_off: u32 = if st.ds > 1u64 { push_f32_slice(mut f32_blob, st.down.view_of()) } else { 0u32 }
+        let combine_off: u32 = if st.ds > 1u64 { push_f32_slice(mut f32_blob, st.combine.view_of()) } else { 0u32 }
+        meta_u32.push(st.layers.len().to_u32())
+        meta_u32.push(st.dim.to_u32())
+        meta_u32.push(st.ds.to_u32())
+        meta_u32.push(st.layers[0u64].attn.heads.to_u32())
+        meta_u32.push(st.layers[0u64].conv1.kernel.to_u32())
+        meta_u32.push(down_off)
+        meta_u32.push(combine_off)
+        s = s + 1u64
+    }
+
+    s = 0u64
+    while s < eng.stacks.len() {
+        let st = eng.stacks[s]
+        let l: u64 = 0u64
+        while l < st.layers.len() {
+            let ly = st.layers[l]
+            meta_u32.push(push_f32_slice(mut f32_blob, ly.conv1.causal_w.view_of()))
+            meta_u32.push(push_f32_slice(mut f32_blob, ly.conv1.causal_b.view_of()))
+            meta_u32.push(push_f32_slice(mut f32_blob, ly.conv1.chunk_w.view_of()))
+            meta_u32.push(push_f32_slice(mut f32_blob, ly.conv1.chunk_b.view_of()))
+            meta_u32.push(push_f32_slice(mut f32_blob, ly.conv1.scale.view_of()))
+            meta_u32.push(push_f32_slice(mut f32_blob, ly.conv2.causal_w.view_of()))
+            meta_u32.push(push_f32_slice(mut f32_blob, ly.conv2.causal_b.view_of()))
+            meta_u32.push(push_f32_slice(mut f32_blob, ly.conv2.chunk_w.view_of()))
+            meta_u32.push(push_f32_slice(mut f32_blob, ly.conv2.chunk_b.view_of()))
+            meta_u32.push(push_f32_slice(mut f32_blob, ly.conv2.scale.view_of()))
+            meta_u32.push(push_bn_slice(mut f32_blob, ly.norm))
+            meta_u32.push(push_f32_slice(mut f32_blob, ly.bypass.view_of()))
+            meta_u32.push(push_f32_slice(mut f32_blob, ly.bypass_mid.view_of()))
+            l = l + 1u64
+        }
+        s = s + 1u64
+    }
+
+    ztb_inferer.metal_gpu.MetalGpu.tzf_alloc(
+        gpu_ctx,
+        f32_blob.view_of(),
+        raw_offs.view_of(),
+        scale_offs.view_of(),
+        lin_u32.view_of(),
+        meta_u32.view_of(),
+    )
+}
+
+pub fn prepare_gpu(mut eng: Zipformer2Engine, gpu_ctx: u64) needs { ztb_inferer.metal_gpu.MetalGpu } {
+    if gpu_ctx == 0u64 || eng.gpu_tzf != 0u64 { return }
+    eng.gpu_tzf = alloc_tzf_gpu(eng, gpu_ctx)
+}
+
+pub fn free_gpu(mut eng: Zipformer2Engine) needs { ztb_inferer.metal_gpu.MetalGpu } {
+    if eng.gpu_tzf != 0u64 {
+        ztb_inferer.metal_gpu.MetalGpu.tzf_free(eng.gpu_tzf)
+        eng.gpu_tzf = 0u64
     }
 }
 
@@ -1125,6 +1357,30 @@ pub fn encode_full_gpu(
     lang: u64,
     gpu_ctx: u64,
 ) -> (Vec<f32>, u64) needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
+    let n_langs: u64 = eng.lang_embed.len() / 192u64
+    if t_frames < 16u64 || t_frames > 4294967295u64 || lang >= n_langs || lang > 4294967295u64 {
+        return (zeros(0u64), 0u64)
+    }
+    if gpu_ctx != 0u64 {
+        let tzf_h: u64 = if eng.gpu_tzf != 0u64 { eng.gpu_tzf } else { alloc_tzf_gpu(eng, gpu_ctx) }
+        if tzf_h != 0u64 {
+            let t0: u64 = t_frames - 2u64
+            let t1: u64 = (t0 - 3u64) / 2u64 + 1u64
+            let tc: u64 = t1 - 2u64
+            let ds_out: u64 = eng.out_down.len()
+            let te: u64 = (tc + ds_out - 1u64) / ds_out
+            let enc_out = zeros(te * 512u64)
+            let ok: u32 = ztb_inferer.metal_gpu.MetalGpu.tzf_encode(
+                gpu_ctx, tzf_h, feats, t_frames.to_u32(), lang.to_u32(), mut enc_out,
+            )
+            if eng.gpu_tzf == 0u64 {
+                ztb_inferer.metal_gpu.MetalGpu.tzf_free(tzf_h)
+            }
+            if ok == 1u32 {
+                return (enc_out, te)
+            }
+        }
+    }
     let (cur, tc) = run_embed(data, eng.mdl, eng.embed, feats, t_frames, gpu_ctx)
     // Add lang_embed[lang]
     let lv_off: u64 = lang * 192u64
@@ -1391,7 +1647,33 @@ pub fn transcribe_pcm_16k_gpu(
 ) -> str needs { std.tasks.Tasks, ztb_inferer.metal_gpu.MetalGpu } {
     let fb = ztb_inferer.tinyasr_fbank.init_fbank()
     let (feats, n_frames) = ztb_inferer.tinyasr_fbank.compute_frames_par(fb, pcm)
-    if n_frames < 16u64 { return "" }
+    let n_langs: u64 = eng.lang_embed.len() / 192u64
+    if n_frames < 16u64 || n_frames > 4294967295u64 || lang >= n_langs || lang > 4294967295u64 { return "" }
+    if gpu_ctx != 0u64 {
+        let tzf_h: u64 = if eng.gpu_tzf != 0u64 { eng.gpu_tzf } else { alloc_tzf_gpu(eng, gpu_ctx) }
+        if tzf_h != 0u64 {
+            let t0: u64 = n_frames - 2u64
+            let t1: u64 = (t0 - 3u64) / 2u64 + 1u64
+            let tc: u64 = t1 - 2u64
+            let ds_out: u64 = eng.out_down.len()
+            let te: u64 = (tc + ds_out - 1u64) / ds_out
+            let max_toks: u64 = te * 2u64 + 64u64
+            let tok_out: Vec<u32> = Vec.filled<u32>(max_toks, 0u32)
+            let n_toks_out: [u32; 1] = [0u32]
+            let ok: u32 = ztb_inferer.metal_gpu.MetalGpu.tzf_transcribe(
+                gpu_ctx, tzf_h, feats.view_of(), n_frames.to_u32(), lang.to_u32(),
+                mut tok_out, mut n_toks_out,
+            )
+            if eng.gpu_tzf == 0u64 {
+                ztb_inferer.metal_gpu.MetalGpu.tzf_free(tzf_h)
+            }
+            if ok == 1u32 {
+                let nt: u64 = n_toks_out[0u64].to_u64()
+                let capped: u64 = if nt <= max_toks { nt } else { max_toks }
+                return ztb_inferer.tinyasr.decode_pieces(eng.mdl, tok_out.view_of()[0u64..capped])
+            }
+        }
+    }
     let (enc, te) = encode_full_gpu(eng, data, feats.view_of(), n_frames, lang, gpu_ctx)
     let toks = greedy_tdt_gpu(eng, data, enc.view_of(), te, lang, gpu_ctx)
     ztb_inferer.tinyasr.decode_pieces(eng.mdl, toks.view_of())
@@ -1424,32 +1706,185 @@ test "tinyasr_zipformer loads real 36MB en-ru-uk.tzf and matches CPU vs Metal GP
             .Ok(e) => e
             .Err(_) => { let _ = try map.close(); assert false; return }
         }
-        let silence = zeros(4000u64) // 0.25 s at 16 kHz
+        // Non-constant modulated multi-tone PCM (1.5 s at 16 kHz) to exercise non-trivial encoder dynamics
+        let pcm: Vec<f32> = Vec.with_capacity<f32>(24000u64)
+        let si: u64 = 0u64
+        while si < 24000u64 {
+            let t: f64 = si.to_f64() / 16000.0f64
+            let (s1, _) = (6.2831853f64 * 220.0f64 * t).sin_cos()
+            let (s2, _) = (6.2831853f64 * 517.0f64 * t).sin_cos()
+            let (env, _) = (6.2831853f64 * 3.0f64 * t).sin_cos()
+            pcm.push(((0.35f64 * s1 + 0.25f64 * s2) * (0.5f64 + 0.5f64 * env)).to_f32())
+            si = si + 1u64
+        }
         let fb = ztb_inferer.tinyasr_fbank.init_fbank()
-        let (feats, n_frames) = ztb_inferer.tinyasr_fbank.compute_frames_par(fb, silence.view_of())
+        let (feats, n_frames) = ztb_inferer.tinyasr_fbank.compute_frames_par(fb, pcm.view_of())
         assert n_frames >= 16u64
         let (enc_cpu, te_cpu) = encode_full_gpu(eng, map.view_of(), feats.view_of(), n_frames, 0u64, 0u64)
         let gpu_ctx: u64 = ztb_inferer.metal_gpu.MetalGpu.init()
-        if gpu_ctx != 0u64 && ztb_inferer.metal_gpu.MetalGpu.bind_weights(gpu_ctx, map.view_of()) == 1u32 {
-            let (enc_gpu, te_gpu) = encode_full_gpu(eng, map.view_of(), feats.view_of(), n_frames, 0u64, gpu_ctx)
-            ztb_inferer.metal_gpu.MetalGpu.unbind_weights(gpu_ctx)
-            assert te_gpu == te_cpu
-            assert enc_gpu.len() == enc_cpu.len()
-            let dot: f64 = 0.0f64
-            let na: f64 = 0.0f64
-            let nb: f64 = 0.0f64
+        assert gpu_ctx != 0u64
+        assert ztb_inferer.metal_gpu.MetalGpu.bind_weights(gpu_ctx, map.view_of()) == 1u32
+        prepare_gpu(mut eng, gpu_ctx)
+        assert eng.gpu_tzf != 0u64
+        let (enc_gpu, te_gpu) = encode_full_gpu(eng, map.view_of(), feats.view_of(), n_frames, 0u64, gpu_ctx)
+        assert te_gpu == te_cpu
+        assert enc_gpu.len() == enc_cpu.len()
+        let dot: f64 = 0.0f64
+        let na: f64 = 0.0f64
+        let nb: f64 = 0.0f64
+        let i: u64 = 0u64
+        while i < enc_cpu.len() {
+            let a: f64 = enc_cpu[i].to_f64()
+            let b: f64 = enc_gpu[i].to_f64()
+            dot = dot + a * b
+            na = na + a * a
+            nb = nb + b * b
+            i = i + 1u64
+        }
+        assert na > 1.0f64
+        let cos: f64 = dot / (na.sqrt() * nb.sqrt())
+        assert cos > 0.999f64
+
+        // Negative bounds checks: invalid frames, lang (including u64->u32 wrap), and undersized slices fail closed cleanly
+        let short_pcm = zeros(400u64)
+        assert transcribe_pcm_16k_gpu(eng, map.view_of(), short_pcm.view_of(), 0u64, gpu_ctx) == ""
+        assert transcribe_pcm_16k_gpu(eng, map.view_of(), pcm.view_of(), 99u64, gpu_ctx) == ""
+        assert transcribe_pcm_16k_gpu(eng, map.view_of(), pcm.view_of(), 4294967296u64, gpu_ctx) == ""
+        let (bad_lang_enc, bad_te) = encode_full_gpu(eng, map.view_of(), feats.view_of(), n_frames, 4294967296u64, gpu_ctx)
+        assert bad_te == 0u64 && bad_lang_enc.len() == 0u64
+        let dummy_enc = zeros(512u64)
+        assert ztb_inferer.metal_gpu.MetalGpu.tzf_encode(gpu_ctx, eng.gpu_tzf, feats.view_of(), 8u32, 0u32, mut dummy_enc) == 0u32
+        assert ztb_inferer.metal_gpu.MetalGpu.tzf_encode(gpu_ctx, eng.gpu_tzf, feats.view_of(), n_frames.to_u32(), 99u32, mut dummy_enc) == 0u32
+        assert ztb_inferer.metal_gpu.MetalGpu.tzf_encode(gpu_ctx, eng.gpu_tzf, feats.view_of()[0u64..80u64], n_frames.to_u32(), 0u32, mut dummy_enc) == 0u32
+        assert ztb_inferer.metal_gpu.MetalGpu.tzf_encode(gpu_ctx, eng.gpu_tzf, feats.view_of(), n_frames.to_u32(), 0u32, mut dummy_enc) == 0u32
+        let empty_toks: Vec<u32> = Vec.with_capacity<u32>(0u64)
+        let n_tok_dummy: [u32; 1] = [0u32]
+        assert ztb_inferer.metal_gpu.MetalGpu.tzf_transcribe(gpu_ctx, eng.gpu_tzf, feats.view_of(), n_frames.to_u32(), 0u32, mut empty_toks, mut n_tok_dummy) == 0u32
+        let big_toks: Vec<u32> = Vec.filled<u32>(64u64, 0u32)
+        assert ztb_inferer.metal_gpu.MetalGpu.tzf_transcribe(gpu_ctx, eng.gpu_tzf, feats.view_of(), n_frames.to_u32(), 99u32, mut big_toks, mut n_tok_dummy) == 0u32
+
+        free_gpu(mut eng)
+        ztb_inferer.metal_gpu.MetalGpu.unbind_weights(gpu_ctx)
+        ztb_inferer.metal_gpu.MetalGpu.destroy(gpu_ctx)
+        let _ = try map.close()
+    }
+}
+
+test "tinyasr_zipformer E2E transcription parity CPU vs Metal GPU on real 4s RU speech" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, ztb_inferer.metal_gpu.MetalGpu } {
+        let map = match try ztb_inferer.weights.load_mmap_ro(
+            "/Users/vedmalex/work/ztb-inferer/models/tinyasr/en-ru-uk.tzf",
+            1024u64,
+        ) {
+            .Ok(m) => m
+            .Err(_) => return
+        }
+        let wav_bytes = match try std.sys.Fs.read("/Users/vedmalex/Downloads/blood_metal_allgpu_q8_0_dit10_ru.wav") {
+            .Ok(b) => b
+            .Err(_) => { let _ = try map.close(); return }
+        }
+        let wav = match try ztb_inferer.audio.decode_wav(wav_bytes) {
+            .Ok(w) => w
+            .Err(_) => { let _ = try map.close(); assert false; return }
+        }
+        let pcm16: Vec<f32> = if wav.sample_rate == 16000u32 {
+            wav.samples
+        } else if wav.sample_rate == 48000u32 {
+            let n16: u64 = wav.samples.len() / 3u64
+            let out: Vec<f32> = Vec.with_capacity<f32>(n16)
             let i: u64 = 0u64
-            while i < enc_cpu.len() {
-                let a: f64 = enc_cpu[i].to_f64()
-                let b: f64 = enc_gpu[i].to_f64()
-                dot = dot + a * b
-                na = na + a * a
-                nb = nb + b * b
+            while i < n16 {
+                out.push((wav.samples[i * 3u64] + wav.samples[i * 3u64 + 1u64] + wav.samples[i * 3u64 + 2u64]) * 0.33333334f32)
                 i = i + 1u64
             }
-            let cos: f64 = dot / (na.sqrt() * nb.sqrt())
-            assert cos > 0.999f64
+            out
+        } else {
+            let _ = try map.close()
+            assert false
+            return
         }
+        let mdl = match try ztb_inferer.tinyasr.parse_tzf(map.view_of()) {
+            .Ok(v) => v
+            .Err(_) => { let _ = try map.close(); assert false; return }
+        }
+        let eng = match try load_zipformer2(map.view_of(), move mdl) {
+            .Ok(e) => e
+            .Err(_) => { let _ = try map.close(); assert false; return }
+        }
+        let gpu_ctx: u64 = ztb_inferer.metal_gpu.MetalGpu.init()
+        assert gpu_ctx != 0u64
+        assert ztb_inferer.metal_gpu.MetalGpu.bind_weights(gpu_ctx, map.view_of()) == 1u32
+        prepare_gpu(mut eng, gpu_ctx)
+        assert eng.gpu_tzf != 0u64
+
+        let gpu_txt = transcribe_pcm_16k_gpu(eng, map.view_of(), pcm16.view_of(), 1u64, gpu_ctx)
+        let cpu_txt = transcribe_pcm_16k(eng, map.view_of(), pcm16.view_of(), 1u64)
+        assert gpu_txt.len() > 20u64
+        assert gpu_txt == cpu_txt
+
+        free_gpu(mut eng)
+        ztb_inferer.metal_gpu.MetalGpu.unbind_weights(gpu_ctx)
+        ztb_inferer.metal_gpu.MetalGpu.destroy(gpu_ctx)
         let _ = try map.close()
+    }
+}
+
+test "tinyasr_zipformer Metal tzf_alloc rejects malformed descriptors fail-closed" {
+    provide { std.sys.Host, ztb_inferer.metal_gpu.MetalGpu } {
+        let gpu_ctx: u64 = ztb_inferer.metal_gpu.MetalGpu.init()
+        if gpu_ctx == 0u64 { return }
+        let weights: Vec<u8> = Vec.filled<u8>(4096u64, 0u8)
+        assert ztb_inferer.metal_gpu.MetalGpu.bind_weights(gpu_ctx, weights.view_of()) == 1u32
+
+        let f32_blob: Vec<f32> = Vec.filled<f32>(16u64, 0.0f32)
+        let r0: Vec<u64> = Vec.with_capacity<u64>(0u64)
+        let u0: Vec<u32> = Vec.with_capacity<u32>(0u64)
+
+        // 1. Reject n_stacks != 6
+        let m_bad_stacks: Vec<u32> = Vec.filled<u32>(64u64, 1u32)
+        m_bad_stacks[0u64] = 5u32
+        assert ztb_inferer.metal_gpu.MetalGpu.tzf_alloc(gpu_ctx, f32_blob.view_of(), r0.view_of(), r0.view_of(), u0.view_of(), m_bad_stacks.view_of()) == 0u64
+
+        // 2. Reject uint32 total_layers wraparound (0x80000001 + 0x80000000 == 1)
+        let m_wrap: Vec<u32> = Vec.filled<u32>(100u64, 1u32)
+        m_wrap[0u64] = 6u32
+        m_wrap[28u64] = 2147483649u32
+        m_wrap[35u64] = 2147483648u32
+        assert ztb_inferer.metal_gpu.MetalGpu.tzf_alloc(gpu_ctx, f32_blob.view_of(), r0.view_of(), r0.view_of(), u0.view_of(), m_wrap.view_of()) == 0u64
+
+        // 3. Reject out_down_ds == 0 (prevents division by zero)
+        let n_lins: u64 = 10u64 + 6u64 * 18u64
+        let raw_offs: Vec<u64> = Vec.filled<u64>(n_lins, 0u64)
+        let scale_offs: Vec<u64> = Vec.filled<u64>(n_lins, 0u64)
+        let lin_u32: Vec<u32> = Vec.filled<u32>(n_lins * 8u64, 0u32)
+        let m_ds0: Vec<u32> = Vec.filled<u32>(28u64 + 42u64 + 78u64, 0u32)
+        m_ds0[0u64] = 6u32
+        m_ds0[1u64] = 48u32; m_ds0[2u64] = 4u32; m_ds0[3u64] = 4u32; m_ds0[4u64] = 8u32
+        m_ds0[5u64] = 2u32;  m_ds0[6u64] = 2u32; m_ds0[7u64] = 4u32; m_ds0[20u64] = 1u32
+        m_ds0[22u64] = 0u32; m_ds0[25u64] = 32u32; m_ds0[26u64] = 4u32
+        let s: u64 = 0u64
+        while s < 6u64 {
+            let b: u64 = 28u64 + s * 7u64
+            m_ds0[b] = 1u32; m_ds0[b + 1u64] = 512u32; m_ds0[b + 2u64] = 1u32; m_ds0[b + 3u64] = 4u32; m_ds0[b + 4u64] = 3u32
+            s = s + 1u64
+        }
+        assert ztb_inferer.metal_gpu.MetalGpu.tzf_alloc(gpu_ctx, f32_blob.view_of(), raw_offs.view_of(), scale_offs.view_of(), lin_u32.view_of(), m_ds0.view_of()) == 0u64
+
+        // 4. Reject invalid bits == 1 and OOB raw_off
+        m_ds0[22u64] = 2u32
+        let li: u64 = 0u64
+        while li < n_lins {
+            let lb: u64 = li * 8u64
+            lin_u32[lb] = 4u32; lin_u32[lb + 1u64] = 4u32; lin_u32[lb + 2u64] = 4u32; lin_u32[lb + 3u64] = 4u32; lin_u32[lb + 4u64] = 8u32
+            li = li + 1u64
+        }
+        lin_u32[4u64] = 1u32
+        assert ztb_inferer.metal_gpu.MetalGpu.tzf_alloc(gpu_ctx, f32_blob.view_of(), raw_offs.view_of(), scale_offs.view_of(), lin_u32.view_of(), m_ds0.view_of()) == 0u64
+        lin_u32[4u64] = 8u32
+        raw_offs[0u64] = 4096u64
+        assert ztb_inferer.metal_gpu.MetalGpu.tzf_alloc(gpu_ctx, f32_blob.view_of(), raw_offs.view_of(), scale_offs.view_of(), lin_u32.view_of(), m_ds0.view_of()) == 0u64
+
+        ztb_inferer.metal_gpu.MetalGpu.unbind_weights(gpu_ctx)
+        ztb_inferer.metal_gpu.MetalGpu.destroy(gpu_ctx)
     }
 }

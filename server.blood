@@ -487,6 +487,7 @@ pub fn run_http_server(
                                     if g != 0u64 && ztb_inferer.metal_gpu.MetalGpu.bind_weights(g, m.view_of()) == 1u32 {
                                         gpu_ctx = g
                                         stt_bound = true
+                                        ztb_inferer.tinyasr_zipformer.prepare_gpu(mut eng, g)
                                     } else if g != 0u64 {
                                         ztb_inferer.metal_gpu.MetalGpu.destroy(g)
                                     }
@@ -500,6 +501,10 @@ pub fn run_http_server(
                     .Err(_) => {}
                 }
                 let res = try serve_loop(port, models_dir, m.view_of(), eng_opt, gpu_ctx, stt_bound, stt_ok, default_lang, use_gpu)
+                match eng_opt {
+                    .Some(eng_ref) => ztb_inferer.tinyasr_zipformer.free_gpu(mut eng_ref)
+                    .None => {}
+                }
                 if stt_bound { ztb_inferer.metal_gpu.MetalGpu.unbind_weights(gpu_ctx) }
                 if gpu_ctx != 0u64 { ztb_inferer.metal_gpu.MetalGpu.destroy(gpu_ctx) }
                 let _ = try m.close()

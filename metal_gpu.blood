@@ -127,6 +127,32 @@ pub shareable extern service MetalGpu {
         rms_eps: f32,
         use_rope: u32,
     ) -> u32 = "ztb_metal_causal_stack"
+    fn tzf_alloc(
+        ctx: u64,
+        f32_blob: [f32],
+        lin_raw_offs: [u64],
+        lin_scale_offs: [u64],
+        lin_u32: [u32],
+        meta_u32: [u32],
+    ) -> u64 = "ztb_metal_tzf_alloc"
+    fn tzf_free(tzf_h: u64) = "ztb_metal_tzf_free"
+    fn tzf_encode(
+        ctx: u64,
+        tzf_h: u64,
+        feats: [f32],
+        t_frames: u32,
+        lang: u32,
+        mut enc_out: [f32],
+    ) -> u32 = "ztb_metal_tzf_encode"
+    fn tzf_transcribe(
+        ctx: u64,
+        tzf_h: u64,
+        feats: [f32],
+        t_frames: u32,
+        lang: u32,
+        mut tok_out: [u32],
+        mut n_toks_out: [u32],
+    ) -> u32 = "ztb_metal_tzf_transcribe"
 }
 
 test "metal_gpu initializes Apple Silicon device and passes Q8_0 matmul parity vs CPU" {

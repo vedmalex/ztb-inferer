@@ -2,6 +2,22 @@
 
 Журнал волн разработки, baseline-замеров, коммитов и вердиктов DA/LV (Rule 4).
 
+## 2026-12-31 — Wave 9: TinyASR Full-Graph Single-`MTLCommandBuffer` на Apple Metal GPU (>105×–114× realtime, `libztb_inferer.dylib` warm `54.4 ms`)
+
+- **План и архитектура (`docs/WAVE9_TINYASR_GPU_PLAN.md`, [`AGENTS.md`](AGENTS.md)):**
+  - Перенесён весь 6-стековый энкодер Zipformer2 (`Conv2dSubsampling`, `ConvNeXt`, `rel_pe`, 64×32 `simdgroup_half8x8` attention MMA + online softmax, depthwise conv, BiasNorm, bypass, downsample/upsample) + `joiner.encoder_proj` + гибридный Stateless/LSTM TDT greedy-декодер (`tzf_greedy_tdt` на 1024 потоках, преддеквантованные FP16-матрицы в `StorageModePrivate`) в **единый `MTLCommandBuffer`** на приватных GPU-буферах (`StorageModePrivate`, `0` промежуточных CPU↔GPU синхронизаций).
+  - Реализованы и подключены ядра `tzf_int4_matmul_mm64_h64`, `tzf_int8_matmul_mm64_h64`, `tzf_f32_matmul_mm64_h64` (64×64 плитки для `batch > 32`), fused-residual `accum` в линейных слоях (убрано 120 промежуточных `add_in_place` диспатчей), кэширование `ZtbTzfGraph` в `prepare_gpu` / `free_gpu` (`metal_gpu.blood`, `tinyasr_zipformer.blood`, `cabi.blood`, `main.blood`, `server.blood`, `metal_bridge_stub.c`).
+- **Бенчмарк и паритет (`en-ru-uk.tzf`, base `3d19443`, `BLOOD_CPU=native --opt 3 --lto thin`):**
+  - **4s RU (`~/Downloads/blood_metal_allgpu_q8_0_dit10_ru.wav`, `audio_ms=4000`):** CLI `asr_ms=97 ms` (до оптимизации `707 ms`; C-ABI `libztb_inferer.dylib`: `cold=127.7 ms`, **`warm=54.4 ms` / `73.5×` realtime**). Текст: *«Все различные отмарамы, особенно те из них, кто утвердился на пути самосознания.»* — 100% паритет с CPU (`transcribe_pcm_16k == transcribe_pcm_16k_gpu`).
+  - **30s EN (первые 30 s `~/Downloads/mns-1.mp4`, `audio_ms=30000`):** CLI `load_ms=106–110 ms`, **`asr_ms=273–285 ms` (`105×–110×` realtime, < 300 ms**; до оптимизации `5371 ms` — ускорение **~19×**). Текст совпадает с baseline Metal (`3d19443`).
+  - **HTTP-сервер (`bin/ztb_inferer serve --port 18095` на `127.0.0.1`) и `lib/libztb_inferer.dylib`:** `@rpath/libztb_inferer.dylib` пересобран (`_ztb_abi_version`, `_ztb_stt_open`, `_ztb_stt_transcribe_f32`, `_ztb_stt_close`), проверены `/health`, `/v1/audio/transcriptions` и C-ABI smoke-тест; бинарная ABI-совместимость с `Giga Pisar.app` подтверждена (`nm -gU` / `otool -L`).
+- **Quality Gates, DA/LV и Rule 7:**
+  - `clang -fsyntax-only -Wall -Wextra -Wno-deprecated-declarations` (`metal_bridge.c`, `metal_bridge_stub.c`): 0 errors / 0 warnings; `blood check`: PASS; **`blood test --release`: `43/43 PASS` (0 fail, 0 skipped)**, включая автономный negative-тест дескрипторов `tzf_alloc`, non-constant synthetic PCM parity (`cos > 0.999`) и E2E 4s RU speech parity.
+  - **DA/LV (`Gemini Helium (High)`, цикл R1 `FAIL` 11 замечаний → исправление → R2 против рабочего дерева):** **`PASS`** (0 блокирующих; 6 минорных `LOW` advisory-замечаний вынесены в [`RISK_REGISTER.md`](RISK_REGISTER.md) `R-005`). **DST:** `N/A` (офлайн детерминированный Metal command-buffer граф, сериализованный `ctx->mu`).
+  - `$TMPDIR/ztb_inferer_target` очищен (Rule 7).
+
+---
+
 ## 2026-12-30 — Full Metal GPU Coverage Across All Models (`Q5_0`, `Q4_0`, `TZF INT4`, `Gemma 4`, `EmbeddingGemma`, `TinyASR`, `Qwen3`)
 
 - **Новые MSL-шейдеры (`metal_bridge.c`, `metal_gpu.blood`):**

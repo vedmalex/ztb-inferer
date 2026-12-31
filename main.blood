@@ -285,6 +285,7 @@ fn run_tinyasr_cli(args: [str], base: u64, dev_mode: i32) needs { std.sys.Stdio,
         if g != 0u64 && ztb_inferer.metal_gpu.MetalGpu.bind_weights(g, map.view_of()) == 1u32 {
             gpu_ctx = g
             weights_bound = true
+            ztb_inferer.tinyasr_zipformer.prepare_gpu(mut eng, g)
         } else if g != 0u64 {
             ztb_inferer.metal_gpu.MetalGpu.destroy(g)
         }
@@ -319,6 +320,7 @@ fn run_tinyasr_cli(args: [str], base: u64, dev_mode: i32) needs { std.sys.Stdio,
     let t1: u64 = std.perf.now_ns()
     let text = ztb_inferer.tinyasr_zipformer.transcribe_pcm_16k_gpu(eng, map.view_of(), pcm16.view_of(), lang, gpu_ctx)
     let asr_ms: u64 = (std.perf.now_ns() - t1) / 1000000u64
+    ztb_inferer.tinyasr_zipformer.free_gpu(mut eng)
     if weights_bound {
         ztb_inferer.metal_gpu.MetalGpu.unbind_weights(gpu_ctx)
         ztb_inferer.metal_gpu.MetalGpu.destroy(gpu_ctx)
