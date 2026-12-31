@@ -59,6 +59,9 @@
 - **Toolchain:** Blood `0.0.28` (`~/.blood/bin/blood`, встроенный агентский гайд: `blood guide` / `~/.blood/toolchains/v0.0.28/share/skill/SKILL.md`).
 - **DST-харнесс под Blood (Rule 8):** Blood имеет встроенные typed effects (`needs { ... }`), structured concurrency и `blood test --seed / --fuzz / --replay`. Специализированный DST-харнесс для `ztb-inferer` проектируется нативно на `needs`-эффектах + seeded PRNG + multi-seed прогонах через `blood test` (создаётся при появлении стейтфул/конкурентных модулей в Wave 1/2).
 - **Parity-first и Optimization-by-Design:** сначала численная точность (parity против `z-infer` / референса), затем оптимизация горячих путей (`std.simd`, отсутствие лишних аллокаций в циклах) и замер через `blood bench` / `blood profile`.
+- **Базовый принцип GPU-ускорения всех моделей (Full-Graph Single-`MTLCommandBuffer`):**
+  - Для **всех** нейросетевых моделей в `ztb-inferer` (`VoxCPM2`, `TinyASR`, `Gemma 4`, `EmbeddingGemma/2`, `Qwen3-ASR/TTS` и новых) базовым стандартом Metal GPU является **исполнение всего графа (энкодера/декодера/стека слоёв) в одном `MTLCommandBuffer`** с приватными GPU-буферами без послойного возврата на CPU (`per-op sync` допускается только как временный шаг до паритета).
+  - Цель: убрать сотни барьеров CPU↔GPU и выходить на теоретический потолок пропускной способности памяти Apple Silicon.
 - **Quality Gates:**
   - `blood check` — 0 ошибок.
   - `blood test` — 0 fail.
