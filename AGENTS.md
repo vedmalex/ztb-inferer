@@ -1,7 +1,7 @@
 # Agent Instructions — ztb-inferer
 
 > **Канонический шаблон рабочего потока:** [WORKFLOW_TEMPLATE.md](WORKFLOW_TEMPLATE.md)  
-> Workflow: https://github.com/vedmalex/workflow | version: 1.3.0  
+> Workflow: https://github.com/vedmalex/workflow | version: 1.3.1  
 > **Единственный активный процесс:** [`workflows/wave-coding.md`](workflows/wave-coding.md) через [`skills/workflow-run/SKILL.md`](skills/workflow-run/SKILL.md).  
 > **Локальные скиллы и процессы имеют приоритет** над глобальными: `skills/` (подключены относительными symlink `.agents/skills`, `.claude/skills`, `.codex/skills` → `../skills`) и `workflows/`.  
 > **Обновление workflow:** по команде «обнови workflow» / «проверь обновления workflow» выполнять **Раздел 6** [WORKFLOW_TEMPLATE.md](WORKFLOW_TEMPLATE.md) (self-update: загрузка релиза в `$TMPDIR`, сверка, fail-closed при коллизиях, синк symlinks, запись в `DEVLOG.md`/`RISK_REGISTER.md`, очистка temp).
@@ -56,7 +56,7 @@
 
 ## 4. Инженерные принципы, Blood Toolchain и Quality Gates
 
-- **Toolchain:** Blood `0.0.28` (`~/.blood/bin/blood`, встроенный агентский гайд: `blood guide` / `~/.blood/toolchains/v0.0.28/share/skill/SKILL.md`).
+- **Toolchain:** Blood `0.0.30` (`~/.blood/bin/blood`, встроенный агентский гайд: `blood guide` / `~/.blood/toolchains/v0.0.30/share/skill/SKILL.md`).
 - **DST-харнесс под Blood (Rule 8):** Blood имеет встроенные typed effects (`needs { ... }`), structured concurrency и `blood test --seed / --fuzz / --replay`. Специализированный DST-харнесс для `ztb-inferer` проектируется нативно на `needs`-эффектах + seeded PRNG + multi-seed прогонах через `blood test` (создаётся при появлении стейтфул/конкурентных модулей в Wave 1/2).
 - **Parity-first и Optimization-by-Design:** сначала численная точность (parity против `z-infer` / референса), затем оптимизация горячих путей (`std.simd`, отсутствие лишних аллокаций в циклах) и замер через `blood bench` / `blood profile`.
 - **Базовый принцип GPU-ускорения всех моделей (Full-Graph Single-`MTLCommandBuffer`):**

@@ -2,6 +2,12 @@
 
 Журнал волн разработки, baseline-замеров, коммитов и вердиктов DA/LV (Rule 4).
 
+## 2027-01-01 — Blood `0.0.30`, зависимости UI и скиллы
+
+- Toolchain: `blood 0.0.30 (#76630ce8, store vintage #0a10e4f8)`. `ui_app/package.lock` обновлён на `c28f09053cb2`. Манифест корня переведён на `Ffi.links`.
+- Скиллы: официальный `skills/blood` из тулчейна 0.0.30, `blood-ui`/`blood-ui-testing`/`zig-to-blood` на 0.0.30, workflow `1.3.0 → 1.3.1`. Локальная пометка `training-optimisation` сохранена.
+- Проверки: `blood check` PASS; `blood test --timeout 90` → **`43/43 PASS`**; `ui_app` `blood test` → `1/1 PASS`; release-сборка `ztb_inferer` и `ztb_inferer_ui` успешна.
+
 ## 2026-12-31 — Wave 9: TinyASR Full-Graph Single-`MTLCommandBuffer` на Apple Metal GPU (>105×–114× realtime, `libztb_inferer.dylib` warm `54.4 ms`)
 
 - **План и архитектура (`docs/WAVE9_TINYASR_GPU_PLAN.md`, [`AGENTS.md`](AGENTS.md)):**

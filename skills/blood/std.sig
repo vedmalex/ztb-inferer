@@ -73,6 +73,9 @@ fn std.test.fail_tagged(tag: u64, label: str) needs { std.test.Asserts }
 fn std.test.assert_msg(ok: bool, label: str) needs { std.test.Asserts }
 fn std.test.assert_eq_str(label: str, got: str, want: str) needs { std.test.Asserts }
 fn std.test.assert_eq<T: std.Eq>(label: str, got: T, want: T) needs { std.test.Asserts }
+fn std.test.assert_ne<T: std.Eq + std.Show>(label: str, got: T, unexpected: T,) needs { std.test.Asserts }
+fn std.test.assert_close(label: str, got: f64, want: f64, tol: f64,) needs { std.test.Asserts }
+fn std.test.assert_contains(label: str, haystack: str, needle: str,) needs { std.test.Asserts }
 fn std.test.expect(got: str, content: str) needs { std.test.Asserts }
 fn std.test.expect_at(got: str, content: str, site: u64) needs { std.test.Asserts }
 struct std.bigint.BigInt { .. }
@@ -430,30 +433,35 @@ fn std.u64.clear_lowest(x: u64) -> u64
 fn std.u64.mask_below(n: u64) -> u64
 fn std.u64.clmul(lhs: u64, rhs: u64) -> u64 = @intrinsic("clmul_u64")
 fn std.u64.prefix_xor(x: u64) -> u64
+fn std.u32.compress_bits(x: u32, mask: u32) -> u32 = @intrinsic("compress_bits")
+fn std.u64.compress_bits(x: u64, mask: u64) -> u64 = @intrinsic("compress_bits")
+fn std.u32.expand_bits(x: u32, mask: u32) -> u32 = @intrinsic("expand_bits")
+fn std.u64.expand_bits(x: u64, mask: u64) -> u64 = @intrinsic("expand_bits")
 enum std.Bound<T> { Unbounded, Included { value: T }, Excluded { value: T } }
 struct std.BTreeMap<K, V> { .. }
-fn std.BTreeMap.new<K, V>() -> BTreeMap<K, V>
-fn std.BTreeMap.len<K, V>(m: BTreeMap<K, V>) -> u64
-fn std.BTreeMap.is_empty<K, V>(m: BTreeMap<K, V>) -> bool
+fn std.BTreeMap.new<K, V: ?Discard>() -> BTreeMap<K, V>
+fn std.BTreeMap.len<K, V: ?Discard>(m: BTreeMap<K, V>) -> u64
+fn std.BTreeMap.is_empty<K, V: ?Discard>(m: BTreeMap<K, V>) -> bool
 fn std.BTreeMap.clear<K, V>(mut m: BTreeMap<K, V>)
-fn std.BTreeMap.get_view<K: std.Ord, V>(m: BTreeMap<K, V>, k: K) -> Option<view V>
+fn std.BTreeMap.get_view<K: std.Ord, V: ?Discard>(m: BTreeMap<K, V>, k: K) -> Option<view V>
 fn std.BTreeMap.get_cloned<K: std.Ord, V: std.Clone>(m: BTreeMap<K, V>, k: K) -> Option<V>
-fn std.BTreeMap.contains<K: std.Ord, V>(m: BTreeMap<K, V>, k: K) -> bool
+fn std.BTreeMap.contains<K: std.Ord, V: ?Discard>(m: BTreeMap<K, V>, k: K) -> bool
 fn std.BTreeMap.insert<K: std.Ord, V>(mut m: BTreeMap<K, V>, move k: K, move v: V)
-fn std.BTreeMap.replace<K: std.Ord, V>(mut m: BTreeMap<K, V>, move k: K, move v: V) -> Option<V>
-fn std.BTreeMap.remove<K: std.Ord, V>(mut m: BTreeMap<K, V>, k: K) -> Option<V>
+fn std.BTreeMap.replace<K: std.Ord, V: ?Discard>(mut m: BTreeMap<K, V>, move k: K, move v: V) -> Option<V>
+fn std.BTreeMap.remove<K: std.Ord, V: ?Discard>(mut m: BTreeMap<K, V>, k: K) -> Option<V>
 fn std.BTreeMap.first_key_value_cloned<K: std.Clone, V: std.Clone>(m: BTreeMap<K, V>) -> Option<(K, V)>
 fn std.BTreeMap.last_key_value_cloned<K: std.Clone, V: std.Clone>(m: BTreeMap<K, V>) -> Option<(K, V)>
-fn std.BTreeMap.pop_first<K, V>(mut m: BTreeMap<K, V>) -> Option<(K, V)>
-fn std.BTreeMap.pop_last<K, V>(mut m: BTreeMap<K, V>) -> Option<(K, V)>
-fn std.BTreeMap.for_each<K, V>(m: BTreeMap<K, V>, f: (K, V) -> () fails E) fails E
-fn std.BTreeMap.for_each_range<K: std.Ord, V>(m: BTreeMap<K, V>, lo: Bound<K>, hi: Bound<K>, f: (K, V) -> () fails E) fails E
+fn std.BTreeMap.pop_first<K, V: ?Discard>(mut m: BTreeMap<K, V>) -> Option<(K, V)>
+fn std.BTreeMap.pop_last<K, V: ?Discard>(mut m: BTreeMap<K, V>) -> Option<(K, V)>
+fn std.BTreeMap.for_each<K, V: ?Discard>(m: BTreeMap<K, V>, f: (K, V) -> () fails E) fails E
+fn std.BTreeMap.for_each_range<K: std.Ord, V: ?Discard>(m: BTreeMap<K, V>, lo: Bound<K>, hi: Bound<K>, f: (K, V) -> () fails E) fails E
 fn std.BTreeMap.range_cloned<K: std.Ord + std.Clone, V: std.Clone>(m: BTreeMap<K, V>, lo: Bound<K>, hi: Bound<K>) -> Vec<(K, V)>
-fn std.BTreeMap.keys_cloned<K: std.Clone, V>(m: BTreeMap<K, V>) -> Vec<K>
+fn std.BTreeMap.keys_cloned<K: std.Clone, V: ?Discard>(m: BTreeMap<K, V>) -> Vec<K>
 fn std.BTreeMap.entries_cloned<K: std.Clone, V: std.Clone>(m: BTreeMap<K, V>) -> Vec<(K, V)>
-impl<K, V> std.Default for std.BTreeMap<K, V>
-impl<K: std.Eq, V: std.Eq> std.Eq for std.BTreeMap<K, V>
-impl<K: std.Show, V: std.Show> std.Show for std.BTreeMap<K, V>
+fn std.BTreeMap.into_values<K, V: ?Discard>(move m: BTreeMap<K, V>) -> Vec<V>
+impl<K, V: ?Discard> std.Default for std.BTreeMap<K, V>
+impl<K: std.Eq, V: std.Eq + ?Discard> std.Eq for std.BTreeMap<K, V>
+impl<K: std.Show, V: std.Show + ?Discard> std.Show for std.BTreeMap<K, V>
 struct std.BTreeSet<T> { .. }
 fn std.BTreeSet.new<T>() -> BTreeSet<T>
 fn std.BTreeSet.len<T>(s: BTreeSet<T>) -> u64
@@ -1207,6 +1215,7 @@ fn std.crypto.ct_select_u64(bit: u64, a: u64, b: u64) -> u64
 fn std.crypto.ct_copy_if(bit: u8, mut dst: [u8], src: [u8]) requires dst.len == src.len
 enum std.crypto.SignatureCheck { Valid, Invalid }
 fn std.crypto.ed_key_equal(a: [u8; 32], b: [u8; 32]) -> bool
+fn std.crypto.ed25519_public_key_valid(key: [u8; 32]) -> bool
 fn std.crypto.ed25519_verify_bytes(key: [u8; 32], message: [u8], signature: [u8]) -> SignatureCheck
 fn std.crypto.ed25519_verify(key: [u8; 32], message: Vec<u8>, signature: Vec<u8>) -> SignatureCheck
 fn std.crypto.ed25519_public_slice(seed: [u8]) -> [u8; 32] requires seed.len == 32
@@ -1590,6 +1599,7 @@ fn std.enc.base32_decode_into(s: [u8], alphabet: std.enc.Base32, mut out: [u8]) 
 fn std.enc.base32_decode(s: [u8], alphabet: std.enc.Base32, mut out: buf<u8>) -> u64 fails { std.Malformed }
 fn std.enc.base32_decode_vec(s: [u8], alphabet: std.enc.Base32) -> Vec<u8> fails { std.Malformed }
 fn std.enc.base64_encoded_len(len: u64, alphabet: std.enc.Base64) -> u64
+fn std.enc.base64_decoded_len(src: [u8], alphabet: std.enc.Base64,) -> u64 fails { std.Malformed }
 fn std.enc.base64_encode_into(bytes: [u8], alphabet: std.enc.Base64, mut out: [u8]) -> u64 requires out.len >= std.enc.base64_encoded_len(bytes.len, alphabet)
 fn std.enc.push_base64(mut s: str, bytes: [u8], len: u64, alphabet: std.enc.Base64) requires len <= bytes.len
 fn std.enc.base64_str(bs: [u8], alphabet: std.enc.Base64) -> str
@@ -1609,6 +1619,7 @@ fn std.enc.is_lower_hex_byte(b: u8) -> bool
 fn std.enc.is_lower_hex(s: str) -> bool
 fn std.enc.push_percent_bytes(mut s: str, bytes: [u8], set: std.enc.PercentSet)
 fn std.enc.push_percent(mut s: str, x: str, set: std.enc.PercentSet)
+fn std.enc.percent_encode(bytes: [u8], set: std.enc.PercentSet) -> str
 fn std.enc.percent_decode_into(s: [u8], mut out: [u8]) -> u64 fails { std.Malformed }
 fn std.enc.percent_decode_form_into(s: [u8], mut out: [u8]) -> u64 fails { std.Malformed }
 fn std.enc.percent_decode_bytes(s: [u8]) -> Vec<u8> fails { std.Malformed }
@@ -1754,6 +1765,7 @@ fn std.hash.Xxh64.finish(h: std.hash.Xxh64) -> u64
 fn std.hash.xxh64(data: [u8], seed: u64) -> u64
 fn std.hash.crc32c(d: [u8]) -> u32
 fn std.hash.crc32c_from(crc: u32, d: [u8]) -> u32
+fn std.hash.crc32c_raw_u64(state: u32, word: u64) -> u32
 fn std.hash.fnv1a(d: [u8]) -> u64
 fn std.hash.fnv1a_from(start: u64, d: [u8]) -> u64
 const std.hash.FNV32_BASIS: u32 = 2166136261u32
@@ -1922,8 +1934,13 @@ impl std.Json for str
 impl std.Json for f64
 impl std.Json for f32
 impl<T: std.Json> std.Json for Vec<T>
+impl<A: std.Json, B: std.Json> std.Json for (A, B)
+impl<A: std.Json, B: std.Json, C: std.Json> std.Json for (A, B, C)
+impl<A: std.Json, B: std.Json, C: std.Json, D: std.Json> std.Json for (A, B, C, D)
 impl<T: std.Json> std.Json for Option<T>
 impl<T: std.Json> std.Json for std.Map<str, T>
+impl<T: std.Json> std.Json for std.BTreeMap<str, T>
+impl<T: std.Json> std.Json for std.OrderedMap<str, T>
 fn std.json.skip_unit_variant(bytes: [u8], mut at: u64, depth: u64, name: str) fails { std.json.Bad }
 fn std.json.encode<T: std.Json>(x: T) -> str
 fn std.json.decode_bytes<T: std.Json>(bytes: [u8]) -> T fails { std.json.Bad }
@@ -1938,6 +1955,7 @@ fn std.json.Field.key_eq(f: std.json.Field, want: str) -> bool
 fn std.json.Field.key_str(f: std.json.Field) -> str fails { std.json.Bad }
 fn std.json.Cursor.new(src: [u8]) -> std.json.Cursor
 fn std.json.Cursor.offset(c: std.json.Cursor) -> u64
+fn std.json.Cursor.depth(c: std.json.Cursor) -> u64
 fn std.json.Cursor.at_end(c: std.json.Cursor) -> bool
 fn std.json.Cursor.kind(c: std.json.Cursor) -> std.json.Kind fails { std.json.Bad }
 fn std.json.Cursor.skip_value(mut c: std.json.Cursor) fails { std.json.Bad }
@@ -2137,7 +2155,12 @@ impl std.JsonSchema for i64
 impl std.JsonSchema for std.json.Number
 impl std.JsonSchema for std.json.Value
 impl<T: std.JsonSchema> std.JsonSchema for Vec<T>
+impl<A: std.JsonSchema, B: std.JsonSchema> std.JsonSchema for (A, B)
+impl<A: std.JsonSchema, B: std.JsonSchema, C: std.JsonSchema> std.JsonSchema for (A, B, C)
+impl<A: std.JsonSchema, B: std.JsonSchema, C: std.JsonSchema, D: std.JsonSchema> std.JsonSchema for (A, B, C, D)
 impl<T: std.JsonSchema> std.JsonSchema for std.Map<str, T>
+impl<T: std.JsonSchema> std.JsonSchema for std.BTreeMap<str, T>
+impl<T: std.JsonSchema> std.JsonSchema for std.OrderedMap<str, T>
 impl<T: std.JsonSchema> std.JsonSchema for Option<T>
 impl<T: std.JsonSchema> std.JsonSchema for std.FieldPatch<T>
 fn std.json.Value.parse(text: str) -> Value fails { Bad }
@@ -2211,6 +2234,15 @@ fn std.log.Level.as_str(level: Level) -> str
 fn std.log.Level.severity(level: Level) -> u8
 enum std.log.Field { Str(view str, view str), Int(view str, i64), Uint(view str, u64), Float(view str, f64), Bool(view str, bool) }
 fn std.log.Field.key(f: Field) -> view str
+enum std.log.Value { Str(str), Int(i64), Uint(u64), Float(f64), Bool(bool) }
+struct std.log.OwnedField { key: str, value: Value }
+fn std.log.OwnedField.str(key: str, value: str) -> OwnedField
+fn std.log.OwnedField.int(key: str, value: i64) -> OwnedField
+fn std.log.OwnedField.uint(key: str, value: u64) -> OwnedField
+fn std.log.OwnedField.float(key: str, value: f64) -> OwnedField
+fn std.log.OwnedField.bool(key: str, value: bool) -> OwnedField
+fn std.log.OwnedField.from_field(f: Field) -> OwnedField
+fn std.log.own_fields(fields: [Field]) -> Vec<OwnedField>
 struct std.log.TraceId { .. }
 fn std.log.TraceId.from_u64s(hi: u64, lo: u64) -> Option<TraceId>
 fn std.log.TraceId.from_bytes(b: [u8; 16]) -> Option<TraceId>
@@ -2236,6 +2268,8 @@ linear struct std.log.SpanOpen { ctx: SpanContext, parent_id: Option<SpanId>, st
 fn std.log.SpanOpen.new(ctx: SpanContext, parent_id: Option<SpanId>, start_ns: u64) -> SpanOpen
 fn std.log.SpanOpen.into_parts(move open: SpanOpen) -> (SpanContext, Option<SpanId>, u64)
 enum std.log.SpanStatus { Unset, Ok, Error }
+enum std.log.Record.Kind { Event, SpanBegin, SpanEnd }
+struct std.log.Record { kind: Record.Kind, level: Level, target: str, ts_ns: i64 = 0, ctx: Option<SpanContext>, parent_id: Option<SpanId>, msg: str, fields: Vec<OwnedField>, duration_ns: u64 = 0, status: SpanStatus }
 linear struct std.log.Span { priv _: std.Pinned, .. }
 fn std.log.Span.context(s: Span) -> Option<SpanContext>
 fn std.log.Span.is_active(s: Span) -> bool
@@ -2259,6 +2293,7 @@ fn std.Log.span_at(level: Level, target: str, parent: Option<SpanContext>, name:
 fn std.Log.span(name: str, fields: [Field] = EMPTY_FIELDS) -> Span needs { std.Log }
 fn std.Log.with_span<R: ?Discard>(name: str, fields: [Field] = EMPTY_FIELDS, body: () -> R from { body } fails E,) -> R needs { std.Log } fails E
 struct std.Map<K, V> { .. }
+const std.Map.MAX_LOAD: u64 = 0xE000_0000u64
 fn std.Map.new<K, V>() -> std.Map<K, V>
 fn std.Map.with_capacity<K, V>(n: u64) -> std.Map<K, V>
 fn std.Map.capacity<K, V>(m: std.Map<K, V>) -> u64
@@ -2450,6 +2485,10 @@ fn std.f32.is_finite(x: f32) -> bool
 fn std.f64.is_nan(x: f64) -> bool
 fn std.f64.is_infinite(x: f64) -> bool
 fn std.f64.is_finite(x: f64) -> bool
+fn std.f32.next_up(x: f32) -> f32
+fn std.f32.next_down(x: f32) -> f32
+fn std.f64.next_up(x: f64) -> f64
+fn std.f64.next_down(x: f64) -> f64
 fn std.f32.min(a: f32, b: f32) -> f32
 fn std.f32.max(a: f32, b: f32) -> f32
 fn std.f64.min(a: f64, b: f64) -> f64
@@ -2531,6 +2570,7 @@ fn std.f32.tan(x: f32) -> f32
 service std.mem.Arena
 fn std.mem.size_of<T: ?Discard>() -> u64 = @intrinsic("size_of")
 fn std.mem.align_of<T: ?Discard>() -> u64 = @intrinsic("align_of")
+fn std.mem.offset_of<T: ?Discard>(field: str) -> u64 = @intrinsic("offset_of")
 fn std.mem.same_type<A: ?Discard, B: ?Discard>() -> bool
 fn std.mem.volatile_zero(mut bytes: [u8]) = @intrinsic("volatile_zero_bytes")
 fn std.mem.volatile_zero_slice<T: std.mem.Zeroable + std.Copy + std.Storable>(mut values: [T]) = @intrinsic("volatile_zero_slice")
@@ -3201,6 +3241,7 @@ fn std.Option.map<T: ?Discard, U: ?Discard>(move o: Option<T>, f: (move T) -> U 
 fn std.Option.map_or<T: ?Discard, U>(move o: Option<T>, move default: U, f: (move T) -> U fails E) -> U fails E
 fn std.Option.and_then<T: ?Discard, U: ?Discard>(move o: Option<T>, f: (move T) -> Option<U> fails E) -> Option<U> fails E
 fn std.Option.ok_or<T: ?Discard, X>(move o: Option<T>, move error: X) -> Result<T, X>
+fn std.Option.view_of<T: ?Discard>(o: Option<T>) -> Option<view T> from { o }
 fn std.Option.cloned<T: std.Clone>(o: Option<view T>) -> Option<T>
 fn std.Result.is_err<T: ?Discard, X: ?Discard>(r: Result<T, X>) -> bool
 fn std.Ordering.then(o: Ordering, other: Ordering) -> Ordering
@@ -3271,7 +3312,8 @@ fn std.os.Libc.getsockname(fd: i32, mut addr: std.os.SockAddrIn, mut len: std.os
 fn std.os.Libc.getpeername(fd: i32, mut addr: std.os.SockAddrIn, mut len: std.os.SockLen) -> i32 fails { std.os.Errno } = "getpeername"
 fn std.os.close(move fd: std.os.Fd) needs { std.os.Libc } fails { std.os.Errno }
 fn std.os.into_raw(move fd: std.os.Fd) -> i32
-fn std.os.from_raw(raw: i32) -> std.os.Fd
+fn std.os.from_raw(raw: i32) -> std.os.Fd needs { std.os.Libc }
+fn std.os.Fd.virtual(id: u32) -> std.Option<std.os.Fd>
 fn std.os.print(s: str) needs { std.os.Libc } fails { std.os.Errno }
 fn std.os.eprint(s: str) needs { std.os.Libc } fails { std.os.Errno }
 fn std.os.filter(body: ([u8], mut std.bytes.Bytes) -> ()) needs { std.os.Libc } fails { std.os.Errno }
@@ -3292,6 +3334,7 @@ fn std.os.ExitCleanup.finish() -> i32 needs { std.os.ExitCleanup }
 fn std.os.ExitCleanup.clear() -> i32 needs { std.os.ExitCleanup }
 fn std.os.cpu_count() -> u64 needs { std.os.Libc }
 fn std.os.shell_quote(x: str) -> str
+fn std.os.BorrowedFd.has_extended_acl(fd: std.os.BorrowedFd) -> bool needs { std.os.Libc } fails { std.os.Errno }
 fn std.os.Errno.name(e: std.os.Errno) -> str
 fn std.os.Errno.message(e: std.os.Errno) -> str
 const std.os.EPERM: i32 = os_errno(0)
@@ -3345,6 +3388,9 @@ const std.os.EROFS: i32 = os_errno(47)
 const std.os.ERANGE: i32 = os_errno(48)
 const std.os.ENOTTY: i32 = os_errno(49)
 const std.os.ECANCELED: i32 = os_errno(50)
+const std.os.ENXIO: i32 = os_errno(51)
+const std.os.EMLINK: i32 = os_errno(52)
+const std.os.EOPNOTSUPP: i32 = os_errno(53)
 struct std.os.FileTimes { access: std.os.Timespec, modified: std.os.Timespec }
 shareable extern service std.os.FdAtSys
 fn std.os.FdAtSys.open(path: str, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "open"
@@ -3377,6 +3423,7 @@ struct std.os.BorrowedFd { .. }
 fn std.os.Fd.borrow(f: view std.os.Fd) -> std.os.BorrowedFd from { f }
 fn std.os.borrow_fd_opt(opt: std.Option<std.os.Fd>) -> std.Option<std.os.BorrowedFd> from { opt }
 fn std.os.BorrowedFd.raw_fd(fd: std.os.BorrowedFd) -> i32
+fn std.os.BorrowedFd.virtual_id(fd: std.os.BorrowedFd) -> std.Option<u32>
 fn std.os.BorrowedFd.read(fd: std.os.BorrowedFd, mut buf: [u8]) -> u64 needs { std.os.Libc } fails { std.os.Errno }
 fn std.os.BorrowedFd.pread(fd: std.os.BorrowedFd, mut buf: [u8], offset: u64) -> u64 needs { std.os.Libc } fails { std.os.Errno }
 fn std.os.BorrowedFd.pwrite(fd: std.os.BorrowedFd, buf: [u8], offset: u64) -> u64 needs { std.os.Libc } fails { std.os.Errno }
@@ -3516,8 +3563,10 @@ fn std.os.zero_statx() -> std.os.StatxBuf
 fn std.os.linux_makedev(major: u32, minor: u32) -> u64
 fn std.os.StatxBuf.dev(stx: std.os.StatxBuf) -> u64
 const std.os.STATX_TYPE: u32 = 1u32
+const std.os.STATX_MODE: u32 = 2u32
 const std.os.STATX_NLINK: u32 = 4u32
 const std.os.STATX_MTIME: u32 = 64u32
+const std.os.STATX_CTIME: u32 = 128u32
 const std.os.STATX_INO: u32 = 256u32
 const std.os.STATX_SIZE: u32 = 512u32
 const std.os.STATX_BLOCKS: u32 = 1024u32
@@ -3785,6 +3834,7 @@ fn std.os.with_win32_handle<R>(fd: std.os.BorrowedFd, body: u64 -> R fails E) ->
 fn std.os.with_win32_socket<R>(fd: std.os.BorrowedFd, body: u64 -> R fails E) -> Option<R> fails E
 fn std.num.digit_value(b: u8) -> u8
 fn std.num.parse_u64_radix(s: str, radix: u8) -> u64 fails { std.Malformed, std.Overflow } requires radix >= 2 && radix <= 36
+fn std.num.parse_u64_bytes(bytes: [u8]) -> u64 fails { std.Malformed, std.Overflow }
 fn std.num.parse_u64(s: str) -> u64 fails { std.Malformed, std.Overflow }
 fn std.num.parse_i64_bytes(bytes: [u8]) -> i64 fails { std.Malformed, std.Overflow }
 fn std.num.parse_i64(s: str) -> i64 fails { std.Malformed, std.Overflow }
@@ -4306,6 +4356,15 @@ fn std.sim.mem_tree_under(key: str, dir: str) -> bool
 fn std.sim.mem_tree_remove_tree(mut fs: std.sim.MemTree, path: str) fails { std.sys.IoError }
 fn std.sim.mem_tree_read_link(fs: std.sim.MemTree, path: str) -> str fails { std.sys.IoError }
 fn std.sim.mem_tree_resolve(fs: std.sim.MemTree, path: str) -> str fails { std.sys.IoError }
+shareable service std.sim.Log
+fn std.sim.Log.records() -> Vec<std.log.Record>
+fn std.sim.Log.events() -> Vec<std.log.Record>
+fn std.sim.Log.spans() -> Vec<std.log.Record>
+fn std.sim.Log.drain() -> Vec<std.log.Record>
+fn std.sim.Log.clear()
+fn std.sim.Log.len() -> u64
+fn std.sim.Log.set_min_level(min: Option<std.log.Level>)
+layer std.Log.Sim: std.Log, std.sim.Log
 const std.sim.SIMNET_EPHEMERAL_BASE: u16 = 49152
 const std.sim.SIMNET_LOOPBACK: u32 = 0x7f000001
 const std.sim.SIMNET_LOOPBACK_V6: std.sys.Ipv6Addr = std.sys.Ipv6Addr { hi: 0u64, lo: 1u64 }
@@ -4380,6 +4439,8 @@ layer std.sim.NetEnv = { SimClock, SimNet, SimPoll }
 fn std.simd.i8x16.splat(x: i8) -> simd<i8, 16> = @intrinsic("simd_splat")
 fn std.simd.i8x16.from_array(a: [i8; 16]) -> simd<i8, 16> = @intrinsic("simd_from_array")
 fn std.simd.i8x16.to_array(v: simd<i8, 16>) -> [i8; 16] = @intrinsic("simd_to_array")
+fn std.simd.i8x16.to_u8_bits(v: simd<i8, 16>) -> simd<u8, 16> = @intrinsic("simd_bitcast")
+fn std.simd.i8x16.from_u8_bits(v: simd<u8, 16>) -> simd<i8, 16> = @intrinsic("simd_bitcast")
 fn std.simd.i8x16.lane(v: simd<i8, 16>, i: u64) -> i8 = @intrinsic("simd_lane")
 fn std.simd.i8x16.load(bytes: [u8], at: u64) -> simd<i8, 16> = @intrinsic("simd_load")
 fn std.simd.i8x16.store(v: simd<i8, 16>, mut dst: [u8], at: u64) = @intrinsic("simd_store")
@@ -4398,6 +4459,8 @@ fn std.simd.i8x16.wrapping_sub(a: simd<i8, 16>, b: simd<i8, 16>) -> simd<i8, 16>
 fn std.simd.i8x32.splat(x: i8) -> simd<i8, 32> = @intrinsic("simd_splat")
 fn std.simd.i8x32.from_array(a: [i8; 32]) -> simd<i8, 32> = @intrinsic("simd_from_array")
 fn std.simd.i8x32.to_array(v: simd<i8, 32>) -> [i8; 32] = @intrinsic("simd_to_array")
+fn std.simd.i8x32.to_u8_bits(v: simd<i8, 32>) -> simd<u8, 32> = @intrinsic("simd_bitcast")
+fn std.simd.i8x32.from_u8_bits(v: simd<u8, 32>) -> simd<i8, 32> = @intrinsic("simd_bitcast")
 fn std.simd.i8x32.lane(v: simd<i8, 32>, i: u64) -> i8 = @intrinsic("simd_lane")
 fn std.simd.i8x32.load(bytes: [u8], at: u64) -> simd<i8, 32> = @intrinsic("simd_load")
 fn std.simd.i8x32.store(v: simd<i8, 32>, mut dst: [u8], at: u64) = @intrinsic("simd_store")
@@ -4419,6 +4482,8 @@ fn std.simd.i8x32.wrapping_sub(a: simd<i8, 32>, b: simd<i8, 32>) -> simd<i8, 32>
 fn std.simd.i8x64.splat(x: i8) -> simd<i8, 64> = @intrinsic("simd_splat")
 fn std.simd.i8x64.from_array(a: [i8; 64]) -> simd<i8, 64> = @intrinsic("simd_from_array")
 fn std.simd.i8x64.to_array(v: simd<i8, 64>) -> [i8; 64] = @intrinsic("simd_to_array")
+fn std.simd.i8x64.to_u8_bits(v: simd<i8, 64>) -> simd<u8, 64> = @intrinsic("simd_bitcast")
+fn std.simd.i8x64.from_u8_bits(v: simd<u8, 64>) -> simd<i8, 64> = @intrinsic("simd_bitcast")
 fn std.simd.i8x64.lane(v: simd<i8, 64>, i: u64) -> i8 = @intrinsic("simd_lane")
 fn std.simd.i8x64.load(bytes: [u8], at: u64) -> simd<i8, 64> = @intrinsic("simd_load")
 fn std.simd.i8x64.store(v: simd<i8, 64>, mut dst: [u8], at: u64) = @intrinsic("simd_store")
@@ -4510,6 +4575,7 @@ fn std.simd.u8x64.wrapping_sub(a: simd<u8, 64>, b: simd<u8, 64>) -> simd<u8, 64>
 fn std.simd.u8x64.in_range(v: simd<u8, 64>, lo: u8, hi: u8) -> simd<bool, 64> requires lo <= hi
 fn std.simd.u8x64.to_ascii_lower(v: simd<u8, 64>) -> simd<u8, 64>
 fn std.simd.boolx2.bitmask(m: simd<bool, 2>) -> u32 = @intrinsic("simd_movemask")
+fn std.simd.boolx2.from_bitmask(mask: u32) -> simd<bool, 2> = @intrinsic("simd_from_bitmask")
 fn std.simd.boolx2.splat(x: bool) -> simd<bool, 2> = @intrinsic("simd_splat")
 fn std.simd.boolx2.from_array(a: [bool; 2]) -> simd<bool, 2> = @intrinsic("simd_from_array")
 fn std.simd.boolx2.to_array(m: simd<bool, 2>) -> [bool; 2] = @intrinsic("simd_to_array")
@@ -4517,6 +4583,7 @@ fn std.simd.boolx2.lane(m: simd<bool, 2>, i: u64) -> bool = @intrinsic("simd_lan
 fn std.simd.boolx2.any(m: simd<bool, 2>) -> bool
 fn std.simd.boolx2.all(m: simd<bool, 2>) -> bool
 fn std.simd.boolx4.bitmask(m: simd<bool, 4>) -> u32 = @intrinsic("simd_movemask")
+fn std.simd.boolx4.from_bitmask(mask: u32) -> simd<bool, 4> = @intrinsic("simd_from_bitmask")
 fn std.simd.boolx4.splat(x: bool) -> simd<bool, 4> = @intrinsic("simd_splat")
 fn std.simd.boolx4.from_array(a: [bool; 4]) -> simd<bool, 4> = @intrinsic("simd_from_array")
 fn std.simd.boolx4.to_array(m: simd<bool, 4>) -> [bool; 4] = @intrinsic("simd_to_array")
@@ -4524,6 +4591,7 @@ fn std.simd.boolx4.lane(m: simd<bool, 4>, i: u64) -> bool = @intrinsic("simd_lan
 fn std.simd.boolx4.any(m: simd<bool, 4>) -> bool
 fn std.simd.boolx4.all(m: simd<bool, 4>) -> bool
 fn std.simd.boolx8.bitmask(m: simd<bool, 8>) -> u32 = @intrinsic("simd_movemask")
+fn std.simd.boolx8.from_bitmask(mask: u32) -> simd<bool, 8> = @intrinsic("simd_from_bitmask")
 fn std.simd.boolx8.splat(x: bool) -> simd<bool, 8> = @intrinsic("simd_splat")
 fn std.simd.boolx8.from_array(a: [bool; 8]) -> simd<bool, 8> = @intrinsic("simd_from_array")
 fn std.simd.boolx8.to_array(m: simd<bool, 8>) -> [bool; 8] = @intrinsic("simd_to_array")
@@ -4531,6 +4599,7 @@ fn std.simd.boolx8.lane(m: simd<bool, 8>, i: u64) -> bool = @intrinsic("simd_lan
 fn std.simd.boolx8.any(m: simd<bool, 8>) -> bool
 fn std.simd.boolx8.all(m: simd<bool, 8>) -> bool
 fn std.simd.boolx16.bitmask(m: simd<bool, 16>) -> u32 = @intrinsic("simd_movemask")
+fn std.simd.boolx16.from_bitmask(mask: u32) -> simd<bool, 16> = @intrinsic("simd_from_bitmask")
 fn std.simd.boolx16.splat(x: bool) -> simd<bool, 16> = @intrinsic("simd_splat")
 fn std.simd.boolx16.from_array(a: [bool; 16]) -> simd<bool, 16> = @intrinsic("simd_from_array")
 fn std.simd.boolx16.to_array(m: simd<bool, 16>) -> [bool; 16] = @intrinsic("simd_to_array")
@@ -4539,6 +4608,7 @@ fn std.simd.boolx16.any(m: simd<bool, 16>) -> bool
 fn std.simd.boolx16.all(m: simd<bool, 16>) -> bool
 fn std.simd.boolx16.select_u8(m: simd<bool, 16>, t: u8, f: u8) -> simd<u8, 16>
 fn std.simd.boolx32.bitmask(m: simd<bool, 32>) -> u32 = @intrinsic("simd_movemask")
+fn std.simd.boolx32.from_bitmask(mask: u32) -> simd<bool, 32> = @intrinsic("simd_from_bitmask")
 fn std.simd.boolx32.splat(x: bool) -> simd<bool, 32> = @intrinsic("simd_splat")
 fn std.simd.boolx32.from_array(a: [bool; 32]) -> simd<bool, 32> = @intrinsic("simd_from_array")
 fn std.simd.boolx32.to_array(m: simd<bool, 32>) -> [bool; 32] = @intrinsic("simd_to_array")
@@ -4547,6 +4617,7 @@ fn std.simd.boolx32.any(m: simd<bool, 32>) -> bool
 fn std.simd.boolx32.all(m: simd<bool, 32>) -> bool
 fn std.simd.boolx32.select_u8(m: simd<bool, 32>, t: u8, f: u8) -> simd<u8, 32>
 fn std.simd.boolx64.bitmask(m: simd<bool, 64>) -> u64 = @intrinsic("simd_movemask")
+fn std.simd.boolx64.from_bitmask(mask: u64) -> simd<bool, 64> = @intrinsic("simd_from_bitmask")
 fn std.simd.boolx64.splat(x: bool) -> simd<bool, 64> = @intrinsic("simd_splat")
 fn std.simd.boolx64.from_array(a: [bool; 64]) -> simd<bool, 64> = @intrinsic("simd_from_array")
 fn std.simd.boolx64.to_array(m: simd<bool, 64>) -> [bool; 64] = @intrinsic("simd_to_array")
@@ -4557,6 +4628,8 @@ fn std.simd.boolx64.select_u8(m: simd<bool, 64>, t: u8, f: u8) -> simd<u8, 64>
 fn std.simd.i16x8.splat(x: i16) -> simd<i16, 8> = @intrinsic("simd_splat")
 fn std.simd.i16x8.from_array(a: [i16; 8]) -> simd<i16, 8> = @intrinsic("simd_from_array")
 fn std.simd.i16x8.to_array(v: simd<i16, 8>) -> [i16; 8] = @intrinsic("simd_to_array")
+fn std.simd.i16x8.to_u8_bits(v: simd<i16, 8>) -> simd<u8, 16> = @intrinsic("simd_bitcast")
+fn std.simd.i16x8.from_u8_bits(v: simd<u8, 16>) -> simd<i16, 8> = @intrinsic("simd_bitcast")
 fn std.simd.i16x8.lane(v: simd<i16, 8>, i: u64) -> i16 = @intrinsic("simd_lane")
 fn std.simd.i16x8.load(bytes: [u8], at: u64) -> simd<i16, 8> = @intrinsic("simd_load")
 fn std.simd.i16x8.store(v: simd<i16, 8>, mut dst: [u8], at: u64) = @intrinsic("simd_store")
@@ -4574,6 +4647,8 @@ fn std.simd.i16x8.madd(a: simd<i16, 8>, b: simd<i16, 8>) -> simd<i32, 4> = @intr
 fn std.simd.i16x16.splat(x: i16) -> simd<i16, 16> = @intrinsic("simd_splat")
 fn std.simd.i16x16.from_array(a: [i16; 16]) -> simd<i16, 16> = @intrinsic("simd_from_array")
 fn std.simd.i16x16.to_array(v: simd<i16, 16>) -> [i16; 16] = @intrinsic("simd_to_array")
+fn std.simd.i16x16.to_u8_bits(v: simd<i16, 16>) -> simd<u8, 32> = @intrinsic("simd_bitcast")
+fn std.simd.i16x16.from_u8_bits(v: simd<u8, 32>) -> simd<i16, 16> = @intrinsic("simd_bitcast")
 fn std.simd.i16x16.lane(v: simd<i16, 16>, i: u64) -> i16 = @intrinsic("simd_lane")
 fn std.simd.i16x16.load(bytes: [u8], at: u64) -> simd<i16, 16> = @intrinsic("simd_load")
 fn std.simd.i16x16.store(v: simd<i16, 16>, mut dst: [u8], at: u64) = @intrinsic("simd_store")
@@ -4593,6 +4668,8 @@ fn std.simd.i16x16.widen_i8(v: simd<i8, 16>) -> simd<i16, 16> = @intrinsic("simd
 fn std.simd.u16x16.splat(x: u16) -> simd<u16, 16> = @intrinsic("simd_splat")
 fn std.simd.u16x16.from_array(a: [u16; 16]) -> simd<u16, 16> = @intrinsic("simd_from_array")
 fn std.simd.u16x16.to_array(v: simd<u16, 16>) -> [u16; 16] = @intrinsic("simd_to_array")
+fn std.simd.u16x16.to_u8_bits(v: simd<u16, 16>) -> simd<u8, 32> = @intrinsic("simd_bitcast")
+fn std.simd.u16x16.from_u8_bits(v: simd<u8, 32>) -> simd<u16, 16> = @intrinsic("simd_bitcast")
 fn std.simd.u16x16.lane(v: simd<u16, 16>, i: u64) -> u16 = @intrinsic("simd_lane")
 fn std.simd.u16x16.load(bytes: [u8], at: u64) -> simd<u16, 16> = @intrinsic("simd_load")
 fn std.simd.u16x16.load_slice(xs: [u16], at: u64) -> simd<u16, 16> = @intrinsic("simd_load_slice")
@@ -4606,6 +4683,8 @@ fn std.simd.u16x16.select(m: simd<bool, 16>, t: simd<u16, 16>, f: simd<u16, 16>)
 fn std.simd.u32x4.splat(x: u32) -> simd<u32, 4> = @intrinsic("simd_splat")
 fn std.simd.u32x4.from_array(a: [u32; 4]) -> simd<u32, 4> = @intrinsic("simd_from_array")
 fn std.simd.u32x4.to_array(v: simd<u32, 4>) -> [u32; 4] = @intrinsic("simd_to_array")
+fn std.simd.u32x4.to_u8_bits(v: simd<u32, 4>) -> simd<u8, 16> = @intrinsic("simd_bitcast")
+fn std.simd.u32x4.from_u8_bits(v: simd<u8, 16>) -> simd<u32, 4> = @intrinsic("simd_bitcast")
 fn std.simd.u32x4.lane(v: simd<u32, 4>, i: u64) -> u32 = @intrinsic("simd_lane")
 fn std.simd.u32x4.load(bytes: [u8], at: u64) -> simd<u32, 4> = @intrinsic("simd_load")
 fn std.simd.u32x4.load_slice(xs: [u32], at: u64) -> simd<u32, 4> = @intrinsic("simd_load_slice")
@@ -4618,6 +4697,7 @@ fn std.simd.u32x4.rotate_right(v: simd<u32, 4>, n: u32) -> simd<u32, 4> = @intri
 fn std.simd.u32x4.rotate_left(v: simd<u32, 4>, n: u32) -> simd<u32, 4> = @intrinsic("rotate_left")
 fn std.simd.u32x4.sat_add(a: simd<u32, 4>, b: simd<u32, 4>) -> simd<u32, 4> = @intrinsic("simd_sat_add")
 fn std.simd.u32x4.sat_sub(a: simd<u32, 4>, b: simd<u32, 4>) -> simd<u32, 4> = @intrinsic("simd_sat_sub")
+fn std.simd.u32x4.compress(v: simd<u32, 4>, mask: simd<bool, 4>) -> simd<u32, 4> = @intrinsic("simd_compress")
 fn std.simd.u32x4.min(a: simd<u32, 4>, b: simd<u32, 4>) -> simd<u32, 4>
 fn std.simd.u32x4.max(a: simd<u32, 4>, b: simd<u32, 4>) -> simd<u32, 4>
 fn std.simd.u32x4.reduce_min(v: simd<u32, 4>) -> u32
@@ -4631,6 +4711,8 @@ fn std.simd.i32x4.store_slice(v: simd<i32, 4>, mut dst: [i32], at: u64) = @intri
 fn std.simd.i32x4.splat(x: i32) -> simd<i32, 4> = @intrinsic("simd_splat")
 fn std.simd.i32x4.from_array(a: [i32; 4]) -> simd<i32, 4> = @intrinsic("simd_from_array")
 fn std.simd.i32x4.to_array(v: simd<i32, 4>) -> [i32; 4] = @intrinsic("simd_to_array")
+fn std.simd.i32x4.to_u8_bits(v: simd<i32, 4>) -> simd<u8, 16> = @intrinsic("simd_bitcast")
+fn std.simd.i32x4.from_u8_bits(v: simd<u8, 16>) -> simd<i32, 4> = @intrinsic("simd_bitcast")
 fn std.simd.i32x4.lane(v: simd<i32, 4>, i: u64) -> i32 = @intrinsic("simd_lane")
 fn std.simd.i32x4.load(bytes: [u8], at: u64) -> simd<i32, 4> = @intrinsic("simd_load")
 fn std.simd.i32x4.store(v: simd<i32, 4>, mut dst: [u8], at: u64) = @intrinsic("simd_store")
@@ -4645,6 +4727,8 @@ fn std.simd.i32x4.to_f32(v: simd<i32, 4>) -> simd<f32, 4>
 fn std.simd.i32x8.splat(x: i32) -> simd<i32, 8> = @intrinsic("simd_splat")
 fn std.simd.i32x8.from_array(a: [i32; 8]) -> simd<i32, 8> = @intrinsic("simd_from_array")
 fn std.simd.i32x8.to_array(v: simd<i32, 8>) -> [i32; 8] = @intrinsic("simd_to_array")
+fn std.simd.i32x8.to_u8_bits(v: simd<i32, 8>) -> simd<u8, 32> = @intrinsic("simd_bitcast")
+fn std.simd.i32x8.from_u8_bits(v: simd<u8, 32>) -> simd<i32, 8> = @intrinsic("simd_bitcast")
 fn std.simd.i32x8.lane(v: simd<i32, 8>, i: u64) -> i32 = @intrinsic("simd_lane")
 fn std.simd.i32x8.load(bytes: [u8], at: u64) -> simd<i32, 8> = @intrinsic("simd_load")
 fn std.simd.i32x8.store(v: simd<i32, 8>, mut dst: [u8], at: u64) = @intrinsic("simd_store")
@@ -4662,6 +4746,8 @@ fn std.simd.i32x8.to_f32(v: simd<i32, 8>) -> simd<f32, 8>
 fn std.simd.i32x16.splat(x: i32) -> simd<i32, 16> = @intrinsic("simd_splat")
 fn std.simd.i32x16.from_array(a: [i32; 16]) -> simd<i32, 16> = @intrinsic("simd_from_array")
 fn std.simd.i32x16.to_array(v: simd<i32, 16>) -> [i32; 16] = @intrinsic("simd_to_array")
+fn std.simd.i32x16.to_u8_bits(v: simd<i32, 16>) -> simd<u8, 64> = @intrinsic("simd_bitcast")
+fn std.simd.i32x16.from_u8_bits(v: simd<u8, 64>) -> simd<i32, 16> = @intrinsic("simd_bitcast")
 fn std.simd.i32x16.lane(v: simd<i32, 16>, i: u64) -> i32 = @intrinsic("simd_lane")
 fn std.simd.i32x16.load(bytes: [u8], at: u64) -> simd<i32, 16> = @intrinsic("simd_load")
 fn std.simd.i32x16.store(v: simd<i32, 16>, mut dst: [u8], at: u64) = @intrinsic("simd_store")
@@ -4677,6 +4763,8 @@ fn std.simd.i32x16.wrapping_sub(a: simd<i32, 16>, b: simd<i32, 16>) -> simd<i32,
 fn std.simd.u32x8.splat(x: u32) -> simd<u32, 8> = @intrinsic("simd_splat")
 fn std.simd.u32x8.from_array(a: [u32; 8]) -> simd<u32, 8> = @intrinsic("simd_from_array")
 fn std.simd.u32x8.to_array(v: simd<u32, 8>) -> [u32; 8] = @intrinsic("simd_to_array")
+fn std.simd.u32x8.to_u8_bits(v: simd<u32, 8>) -> simd<u8, 32> = @intrinsic("simd_bitcast")
+fn std.simd.u32x8.from_u8_bits(v: simd<u8, 32>) -> simd<u32, 8> = @intrinsic("simd_bitcast")
 fn std.simd.u32x8.lane(v: simd<u32, 8>, i: u64) -> u32 = @intrinsic("simd_lane")
 fn std.simd.u32x8.load(bytes: [u8], at: u64) -> simd<u32, 8> = @intrinsic("simd_load")
 fn std.simd.u32x8.store(v: simd<u32, 8>, mut dst: [u8], at: u64) = @intrinsic("simd_store")
@@ -4689,6 +4777,7 @@ fn std.simd.u32x8.rotate_left(v: simd<u32, 8>, n: u32) -> simd<u32, 8> = @intrin
 fn std.simd.u32x8.select(m: simd<bool, 8>, t: simd<u32, 8>, f: simd<u32, 8>) -> simd<u32, 8> = @intrinsic("simd_select")
 fn std.simd.u32x8.sat_add(a: simd<u32, 8>, b: simd<u32, 8>) -> simd<u32, 8> = @intrinsic("simd_sat_add")
 fn std.simd.u32x8.sat_sub(a: simd<u32, 8>, b: simd<u32, 8>) -> simd<u32, 8> = @intrinsic("simd_sat_sub")
+fn std.simd.u32x8.compress(v: simd<u32, 8>, mask: simd<bool, 8>) -> simd<u32, 8> = @intrinsic("simd_compress")
 fn std.simd.u32x8.min(a: simd<u32, 8>, b: simd<u32, 8>) -> simd<u32, 8>
 fn std.simd.u32x8.max(a: simd<u32, 8>, b: simd<u32, 8>) -> simd<u32, 8>
 fn std.simd.u32x8.reduce_min(v: simd<u32, 8>) -> u32
@@ -4700,6 +4789,8 @@ fn std.simd.u32x8.to_f32(v: simd<u32, 8>) -> simd<f32, 8>
 fn std.simd.u32x16.splat(x: u32) -> simd<u32, 16> = @intrinsic("simd_splat")
 fn std.simd.u32x16.from_array(a: [u32; 16]) -> simd<u32, 16> = @intrinsic("simd_from_array")
 fn std.simd.u32x16.to_array(v: simd<u32, 16>) -> [u32; 16] = @intrinsic("simd_to_array")
+fn std.simd.u32x16.to_u8_bits(v: simd<u32, 16>) -> simd<u8, 64> = @intrinsic("simd_bitcast")
+fn std.simd.u32x16.from_u8_bits(v: simd<u8, 64>) -> simd<u32, 16> = @intrinsic("simd_bitcast")
 fn std.simd.u32x16.lane(v: simd<u32, 16>, i: u64) -> u32 = @intrinsic("simd_lane")
 fn std.simd.u32x16.load(bytes: [u8], at: u64) -> simd<u32, 16> = @intrinsic("simd_load")
 fn std.simd.u32x16.store(v: simd<u32, 16>, mut dst: [u8], at: u64) = @intrinsic("simd_store")
@@ -4712,6 +4803,7 @@ fn std.simd.u32x16.rotate_left(v: simd<u32, 16>, n: u32) -> simd<u32, 16> = @int
 fn std.simd.u32x16.select(m: simd<bool, 16>, t: simd<u32, 16>, f: simd<u32, 16>) -> simd<u32, 16> = @intrinsic("simd_select")
 fn std.simd.u32x16.sat_add(a: simd<u32, 16>, b: simd<u32, 16>) -> simd<u32, 16> = @intrinsic("simd_sat_add")
 fn std.simd.u32x16.sat_sub(a: simd<u32, 16>, b: simd<u32, 16>) -> simd<u32, 16> = @intrinsic("simd_sat_sub")
+fn std.simd.u32x16.compress(v: simd<u32, 16>, mask: simd<bool, 16>) -> simd<u32, 16> = @intrinsic("simd_compress")
 fn std.simd.u32x16.min(a: simd<u32, 16>, b: simd<u32, 16>) -> simd<u32, 16>
 fn std.simd.u32x16.max(a: simd<u32, 16>, b: simd<u32, 16>) -> simd<u32, 16>
 fn std.simd.u32x16.reduce_min(v: simd<u32, 16>) -> u32
@@ -4721,6 +4813,8 @@ fn std.simd.u32x16.wrapping_sub(a: simd<u32, 16>, b: simd<u32, 16>) -> simd<u32,
 fn std.simd.u64x2.splat(x: u64) -> simd<u64, 2> = @intrinsic("simd_splat")
 fn std.simd.u64x2.from_array(a: [u64; 2]) -> simd<u64, 2> = @intrinsic("simd_from_array")
 fn std.simd.u64x2.to_array(v: simd<u64, 2>) -> [u64; 2] = @intrinsic("simd_to_array")
+fn std.simd.u64x2.to_u8_bits(v: simd<u64, 2>) -> simd<u8, 16> = @intrinsic("simd_bitcast")
+fn std.simd.u64x2.from_u8_bits(v: simd<u8, 16>) -> simd<u64, 2> = @intrinsic("simd_bitcast")
 fn std.simd.u64x2.lane(v: simd<u64, 2>, i: u64) -> u64 = @intrinsic("simd_lane")
 fn std.simd.u64x2.load(bytes: [u8], at: u64) -> simd<u64, 2> = @intrinsic("simd_load")
 fn std.simd.u64x2.store(v: simd<u64, 2>, mut dst: [u8], at: u64) = @intrinsic("simd_store")
@@ -4733,6 +4827,7 @@ fn std.simd.u64x2.rotate_left(v: simd<u64, 2>, n: u64) -> simd<u64, 2> = @intrin
 fn std.simd.u64x2.select(m: simd<bool, 2>, t: simd<u64, 2>, f: simd<u64, 2>) -> simd<u64, 2> = @intrinsic("simd_select")
 fn std.simd.u64x2.sat_add(a: simd<u64, 2>, b: simd<u64, 2>) -> simd<u64, 2> = @intrinsic("simd_sat_add")
 fn std.simd.u64x2.sat_sub(a: simd<u64, 2>, b: simd<u64, 2>) -> simd<u64, 2> = @intrinsic("simd_sat_sub")
+fn std.simd.u64x2.compress(v: simd<u64, 2>, mask: simd<bool, 2>) -> simd<u64, 2> = @intrinsic("simd_compress")
 fn std.simd.u64x2.min(a: simd<u64, 2>, b: simd<u64, 2>) -> simd<u64, 2>
 fn std.simd.u64x2.max(a: simd<u64, 2>, b: simd<u64, 2>) -> simd<u64, 2>
 fn std.simd.u64x2.reduce_min(v: simd<u64, 2>) -> u64
@@ -4742,6 +4837,8 @@ fn std.simd.u64x2.wrapping_sub(a: simd<u64, 2>, b: simd<u64, 2>) -> simd<u64, 2>
 fn std.simd.u64x4.splat(x: u64) -> simd<u64, 4> = @intrinsic("simd_splat")
 fn std.simd.u64x4.from_array(a: [u64; 4]) -> simd<u64, 4> = @intrinsic("simd_from_array")
 fn std.simd.u64x4.to_array(v: simd<u64, 4>) -> [u64; 4] = @intrinsic("simd_to_array")
+fn std.simd.u64x4.to_u8_bits(v: simd<u64, 4>) -> simd<u8, 32> = @intrinsic("simd_bitcast")
+fn std.simd.u64x4.from_u8_bits(v: simd<u8, 32>) -> simd<u64, 4> = @intrinsic("simd_bitcast")
 fn std.simd.u64x4.lane(v: simd<u64, 4>, i: u64) -> u64 = @intrinsic("simd_lane")
 fn std.simd.u64x4.load(bytes: [u8], at: u64) -> simd<u64, 4> = @intrinsic("simd_load")
 fn std.simd.u64x4.store(v: simd<u64, 4>, mut dst: [u8], at: u64) = @intrinsic("simd_store")
@@ -4754,6 +4851,7 @@ fn std.simd.u64x4.rotate_left(v: simd<u64, 4>, n: u64) -> simd<u64, 4> = @intrin
 fn std.simd.u64x4.select(m: simd<bool, 4>, t: simd<u64, 4>, f: simd<u64, 4>) -> simd<u64, 4> = @intrinsic("simd_select")
 fn std.simd.u64x4.sat_add(a: simd<u64, 4>, b: simd<u64, 4>) -> simd<u64, 4> = @intrinsic("simd_sat_add")
 fn std.simd.u64x4.sat_sub(a: simd<u64, 4>, b: simd<u64, 4>) -> simd<u64, 4> = @intrinsic("simd_sat_sub")
+fn std.simd.u64x4.compress(v: simd<u64, 4>, mask: simd<bool, 4>) -> simd<u64, 4> = @intrinsic("simd_compress")
 fn std.simd.u64x4.min(a: simd<u64, 4>, b: simd<u64, 4>) -> simd<u64, 4>
 fn std.simd.u64x4.max(a: simd<u64, 4>, b: simd<u64, 4>) -> simd<u64, 4>
 fn std.simd.u64x4.reduce_min(v: simd<u64, 4>) -> u64
@@ -4763,6 +4861,8 @@ fn std.simd.u64x4.wrapping_sub(a: simd<u64, 4>, b: simd<u64, 4>) -> simd<u64, 4>
 fn std.simd.u64x8.splat(x: u64) -> simd<u64, 8> = @intrinsic("simd_splat")
 fn std.simd.u64x8.from_array(a: [u64; 8]) -> simd<u64, 8> = @intrinsic("simd_from_array")
 fn std.simd.u64x8.to_array(v: simd<u64, 8>) -> [u64; 8] = @intrinsic("simd_to_array")
+fn std.simd.u64x8.to_u8_bits(v: simd<u64, 8>) -> simd<u8, 64> = @intrinsic("simd_bitcast")
+fn std.simd.u64x8.from_u8_bits(v: simd<u8, 64>) -> simd<u64, 8> = @intrinsic("simd_bitcast")
 fn std.simd.u64x8.lane(v: simd<u64, 8>, i: u64) -> u64 = @intrinsic("simd_lane")
 fn std.simd.u64x8.load(bytes: [u8], at: u64) -> simd<u64, 8> = @intrinsic("simd_load")
 fn std.simd.u64x8.store(v: simd<u64, 8>, mut dst: [u8], at: u64) = @intrinsic("simd_store")
@@ -4775,6 +4875,7 @@ fn std.simd.u64x8.rotate_left(v: simd<u64, 8>, n: u64) -> simd<u64, 8> = @intrin
 fn std.simd.u64x8.select(m: simd<bool, 8>, t: simd<u64, 8>, f: simd<u64, 8>) -> simd<u64, 8> = @intrinsic("simd_select")
 fn std.simd.u64x8.sat_add(a: simd<u64, 8>, b: simd<u64, 8>) -> simd<u64, 8> = @intrinsic("simd_sat_add")
 fn std.simd.u64x8.sat_sub(a: simd<u64, 8>, b: simd<u64, 8>) -> simd<u64, 8> = @intrinsic("simd_sat_sub")
+fn std.simd.u64x8.compress(v: simd<u64, 8>, mask: simd<bool, 8>) -> simd<u64, 8> = @intrinsic("simd_compress")
 fn std.simd.u64x8.min(a: simd<u64, 8>, b: simd<u64, 8>) -> simd<u64, 8>
 fn std.simd.u64x8.max(a: simd<u64, 8>, b: simd<u64, 8>) -> simd<u64, 8>
 fn std.simd.u64x8.reduce_min(v: simd<u64, 8>) -> u64
@@ -4783,6 +4884,10 @@ fn std.simd.u64x8.wrapping_add(a: simd<u64, 8>, b: simd<u64, 8>) -> simd<u64, 8>
 fn std.simd.u64x8.wrapping_sub(a: simd<u64, 8>, b: simd<u64, 8>) -> simd<u64, 8>
 fn std.simd.f32x4.from_array(a: [f32; 4]) -> simd<f32, 4> = @intrinsic("simd_from_array")
 fn std.simd.f32x4.to_array(v: simd<f32, 4>) -> [f32; 4] = @intrinsic("simd_to_array")
+fn std.simd.f32x4.to_u8_bits(v: simd<f32, 4>) -> simd<u8, 16> = @intrinsic("simd_bitcast")
+fn std.simd.f32x4.from_u8_bits(v: simd<u8, 16>) -> simd<f32, 4> = @intrinsic("simd_bitcast")
+fn std.simd.f32x4.to_bits(v: simd<f32, 4>) -> simd<u32, 4> = @intrinsic("simd_bitcast")
+fn std.simd.f32x4.from_bits(v: simd<u32, 4>) -> simd<f32, 4> = @intrinsic("simd_bitcast")
 fn std.simd.f32x4.splat(x: f32) -> simd<f32, 4> = @intrinsic("simd_splat")
 fn std.simd.f32x4.lane(v: simd<f32, 4>, i: u64) -> f32 = @intrinsic("simd_lane")
 fn std.simd.f32x4.load(bytes: [u8], at: u64) -> simd<f32, 4> = @intrinsic("simd_load")
@@ -4809,6 +4914,10 @@ fn std.simd.f32x4.to_i32(v: simd<f32, 4>) -> simd<i32, 4>
 fn std.simd.f32x4.to_u32(v: simd<f32, 4>) -> simd<u32, 4>
 fn std.simd.f32x8.from_array(a: [f32; 8]) -> simd<f32, 8> = @intrinsic("simd_from_array")
 fn std.simd.f32x8.to_array(v: simd<f32, 8>) -> [f32; 8] = @intrinsic("simd_to_array")
+fn std.simd.f32x8.to_u8_bits(v: simd<f32, 8>) -> simd<u8, 32> = @intrinsic("simd_bitcast")
+fn std.simd.f32x8.from_u8_bits(v: simd<u8, 32>) -> simd<f32, 8> = @intrinsic("simd_bitcast")
+fn std.simd.f32x8.to_bits(v: simd<f32, 8>) -> simd<u32, 8> = @intrinsic("simd_bitcast")
+fn std.simd.f32x8.from_bits(v: simd<u32, 8>) -> simd<f32, 8> = @intrinsic("simd_bitcast")
 fn std.simd.f32x8.splat(x: f32) -> simd<f32, 8> = @intrinsic("simd_splat")
 fn std.simd.f32x8.lane(v: simd<f32, 8>, i: u64) -> f32 = @intrinsic("simd_lane")
 fn std.simd.f32x8.load(bytes: [u8], at: u64) -> simd<f32, 8> = @intrinsic("simd_load")
@@ -4859,6 +4968,10 @@ fn std.simd.f32x2.clamp(v: simd<f32, 2>, lo: f32, hi: f32) -> simd<f32, 2> requi
 fn std.simd.f32x2.to_f16(v: simd<f32, 2>) -> simd<f16, 2>
 fn std.simd.f64x4.from_array(a: [f64; 4]) -> simd<f64, 4> = @intrinsic("simd_from_array")
 fn std.simd.f64x4.to_array(v: simd<f64, 4>) -> [f64; 4] = @intrinsic("simd_to_array")
+fn std.simd.f64x4.to_u8_bits(v: simd<f64, 4>) -> simd<u8, 32> = @intrinsic("simd_bitcast")
+fn std.simd.f64x4.from_u8_bits(v: simd<u8, 32>) -> simd<f64, 4> = @intrinsic("simd_bitcast")
+fn std.simd.f64x4.to_bits(v: simd<f64, 4>) -> simd<u64, 4> = @intrinsic("simd_bitcast")
+fn std.simd.f64x4.from_bits(v: simd<u64, 4>) -> simd<f64, 4> = @intrinsic("simd_bitcast")
 fn std.simd.f64x4.splat(x: f64) -> simd<f64, 4> = @intrinsic("simd_splat")
 fn std.simd.f64x4.lane(v: simd<f64, 4>, i: u64) -> f64 = @intrinsic("simd_lane")
 fn std.simd.f64x4.load(bytes: [u8], at: u64) -> simd<f64, 4> = @intrinsic("simd_load")
@@ -4882,6 +4995,10 @@ fn std.simd.f64x4.reduce_max(v: simd<f64, 4>) -> f64
 fn std.simd.f64x4.clamp(v: simd<f64, 4>, lo: f64, hi: f64) -> simd<f64, 4> requires lo <= hi
 fn std.simd.f64x2.from_array(a: [f64; 2]) -> simd<f64, 2> = @intrinsic("simd_from_array")
 fn std.simd.f64x2.to_array(v: simd<f64, 2>) -> [f64; 2] = @intrinsic("simd_to_array")
+fn std.simd.f64x2.to_u8_bits(v: simd<f64, 2>) -> simd<u8, 16> = @intrinsic("simd_bitcast")
+fn std.simd.f64x2.from_u8_bits(v: simd<u8, 16>) -> simd<f64, 2> = @intrinsic("simd_bitcast")
+fn std.simd.f64x2.to_bits(v: simd<f64, 2>) -> simd<u64, 2> = @intrinsic("simd_bitcast")
+fn std.simd.f64x2.from_bits(v: simd<u64, 2>) -> simd<f64, 2> = @intrinsic("simd_bitcast")
 fn std.simd.f64x2.splat(x: f64) -> simd<f64, 2> = @intrinsic("simd_splat")
 fn std.simd.f64x2.lane(v: simd<f64, 2>, i: u64) -> f64 = @intrinsic("simd_lane")
 fn std.simd.f64x2.load(bytes: [u8], at: u64) -> simd<f64, 2> = @intrinsic("simd_load")
@@ -4929,6 +5046,8 @@ fn std.simd.f16x4.clamp(v: simd<f16, 4>, lo: f16, hi: f16) -> simd<f16, 4> requi
 fn std.simd.f16x4.to_f32(v: simd<f16, 4>) -> simd<f32, 4>
 fn std.simd.f16x8.from_array(a: [f16; 8]) -> simd<f16, 8> = @intrinsic("simd_from_array")
 fn std.simd.f16x8.to_array(v: simd<f16, 8>) -> [f16; 8] = @intrinsic("simd_to_array")
+fn std.simd.f16x8.to_u8_bits(v: simd<f16, 8>) -> simd<u8, 16> = @intrinsic("simd_bitcast")
+fn std.simd.f16x8.from_u8_bits(v: simd<u8, 16>) -> simd<f16, 8> = @intrinsic("simd_bitcast")
 fn std.simd.f16x8.splat(x: f16) -> simd<f16, 8> = @intrinsic("simd_splat")
 fn std.simd.f16x8.lane(v: simd<f16, 8>, i: u64) -> f16 = @intrinsic("simd_lane")
 fn std.simd.f16x8.load(bytes: [u8], at: u64) -> simd<f16, 8> = @intrinsic("simd_load")
@@ -5000,6 +5119,15 @@ fn std.slice.for_each<T: ?Discard>(s: [T], f: T -> ())
 fn std.slice.find_index<T: ?Discard>(s: [T], pred: T -> bool) -> Option<u64>
 fn std.slice.any<T: ?Discard>(s: [T], pred: T -> bool) -> bool
 fn std.slice.all<T: ?Discard>(s: [T], pred: T -> bool) -> bool
+fn std.slice.get<T: ?Discard>(s: [T], i: u64) -> Option<view T> from { s }
+fn std.slice.first<T: ?Discard>(s: [T]) -> Option<view T> from { s }
+fn std.slice.last<T: ?Discard>(s: [T]) -> Option<view T> from { s }
+fn std.slice.find<T: ?Discard>(s: [T], pred: (T) -> bool fails E,) -> Option<view T> from { s } fails E
+fn std.slice.count<T: ?Discard>(s: [T], pred: (T) -> bool fails E) -> u64 fails E
+fn std.slice.fold<T: ?Discard, U>(s: [T], move init: U, f: (U, T) -> U from { f } fails E,) -> U fails E
+fn std.slice.map<T: ?Discard, U>(s: [T], f: (T) -> U from { f } fails E,) -> Vec<U> fails E
+fn std.slice.min_by_key<T: ?Discard, K: std.Ord>(s: [T], key: (T) -> K from { key } fails E,) -> Option<view T> from { s } fails E
+fn std.slice.max_by_key<T: ?Discard, K: std.Ord>(s: [T], key: (T) -> K from { key } fails E,) -> Option<view T> from { s } fails E
 fn std.slice.binary_search_by<T: ?Discard>(xs: [T], cmp: T -> Ordering fails E) -> u64 fails { NotFound, E }
 fn std.slice.partition_point<T: ?Discard>(xs: [T], pred: T -> bool fails E) -> u64 fails E
 fn std.slice.chunks_mut_each<T>(mut items: [T], chunk_len: u64, f: (u64, mut [T]) -> () from {})
@@ -5055,6 +5183,7 @@ impl<K: std.Ord> std.Ord for std.KeyIdx64<K>
 fn std.sort.sort_by_key<T, K: std.Ord>(mut xs: [T], key: T -> K from { key } fails E) fails E
 fn std.slice.sort_by_key<T, K: std.Ord>(mut xs: [T], key: T -> K from { key } fails E) fails E
 fn std.Vec.sort_by_key<T, K: std.Ord>(mut v: Vec<T>, key: T -> K from { key } fails E) fails E
+fn std.Vec.sorted_by_key<T, K: std.Ord>(move v: Vec<T>, key: (T) -> K from { key } fails E,) -> Vec<T> fails E
 enum std.sync.Ordering { Relaxed, Acquire, Release, AcqRel, SeqCst }
 struct std.sync.Atomic<T> { .. }
 fn std.sync.Atomic.new<T: std.Copy>(move v: T) -> Atomic<T>
@@ -5659,6 +5788,7 @@ fn std.sys.IoError.is_interrupted(e: std.sys.IoError) -> bool
 fn std.sys.Stdio.read_all_bytes(cap: u64) -> std.bytes.Bytes needs { std.sys.Stdio } fails { std.sys.IoError }
 fn std.sys.Stdio.write_out_or_broken_pipe(bytes: [u8]) -> bool needs { std.sys.Stdio } fails { std.sys.IoError }
 fn std.sys.stdin_stat() -> std.Option<std.sys.Stat> needs { std.sys.Fs }
+fn std.sys.stdout_stat() -> std.Option<std.sys.Stat> needs { std.sys.Fs }
 fn std.sys.Stdio.stdin_stat() -> Option<std.sys.Stat> needs { std.sys.Fs }
 fn std.sys.stdin_size() -> u64 needs { std.sys.Fs }
 struct std.sys.Winsize { rows: u16, cols: u16, x_pixels: u16, y_pixels: u16 }
@@ -5745,6 +5875,8 @@ fn std.sys.Net.set_v6_only(_fd: std.os.Fd, _on: bool) fails { std.sys.IoError }
 fn std.sys.Net.connect_fd(_fd: std.os.Fd, _addr: std.sys.SocketAddr) fails { std.sys.IoError }
 fn std.sys.Net.close(move fd: std.os.Fd) fails { std.sys.IoError }
 fn std.sys.Net.recv(fd: std.os.Fd, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Net } fails { std.sys.IoError }
+fn std.sys.Net.accept_nonblocking_borrowed(listener: std.os.BorrowedFd,) -> std.os.Fd from {} needs { std.sys.Net } fails { std.sys.IoError }
+fn std.sys.Net.native_fd_borrowed(fd: std.os.BorrowedFd,) -> std.Option<std.sys.NativeSocketFd> from { fd } needs { std.sys.Net }
 fn std.sys.Net.sendfile(fd: std.os.Fd, file: std.os.Fd, offset: u64, len: u64,) -> u64 needs { std.sys.Net, std.sys.Fs } fails { std.sys.IoError }
 layer std.sys.Net.Live: std.sys.Net
 struct std.sys.ListenOptions { reuse_addr: bool = true, reuse_port: bool = false, backlog: i32 = 128, v6_only: Option<bool> = .None }
@@ -5809,25 +5941,25 @@ fn std.sys.pal_watch_darwin_ctx_free(move ctx: std.sys.DarwinWatchCtx) needs { s
 fn std.sys.pal_watch_darwin_next(c: std.sys.DarwinWatchCtx, mut path: std.bytes.Bytes) -> Option<std.sys.DarwinWatchRecord> needs { std.sys.Fs }
 fn std.sys.pal_watch_darwin_take_overrun(ctx: std.sys.DarwinWatchCtx) -> u64 needs { std.sys.Fs }
 fn std.sys.pal_watch_darwin_wait(h: std.sys.DarwinWatchHandles, timeout_ms: i32) -> bool needs { std.sys.Fs } fails { std.sys.IoError }
-fn std.sys.pal_watch_linux_open() -> std.sys.LinuxWatchHandles needs { std.sys.Fs } fails { std.sys.IoError }
-fn std.sys.pal_watch_linux_add_watch(ifd: i32, path: [u8], mask: u32) -> i32 needs { std.sys.Fs }
+fn std.sys.pal_watch_linux_open() -> std.sys.LinuxWatchHandles needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError }
+fn std.sys.pal_watch_linux_add_watch(ifd: i32, path: [u8], mask: u32) -> i32 needs { std.os.Libc, std.sys.Fs }
 fn std.sys.pal_watch_linux_list_subdirs(dir: [u8], follow_dir: bool, mut out_names: Vec<std.bytes.Bytes>,) -> bool needs { std.sys.Fs }
-fn std.sys.pal_watch_linux_rm_watch(ifd: i32, wd: i32) needs { std.sys.Fs }
-fn std.sys.pal_watch_linux_wait(ep: i32, timeout_ms: i32) -> bool needs { std.sys.Fs } fails { std.sys.IoError }
-fn std.sys.pal_watch_linux_read(ifd: i32, mut buf: [u8]) -> i64 needs { std.sys.Fs }
-fn std.sys.pal_watch_linux_close(ifd: i32, ep: i32) needs { std.sys.Fs }
-fn std.sys.pal_watch_linux_guard_open(ifd: i32, ep: i32) -> std.sys.LinuxWatchGuard needs { std.sys.Fs } fails { std.sys.IoError }
-fn std.sys.pal_watch_linux_guard_owns(guard_ep: i32, fd: i32, tag: u64) -> bool needs { std.sys.Fs }
-fn std.sys.pal_watch_linux_handoff_watch(old_ifd: i32, new_ifd: i32, path: [u8], mask: u32, expected_wd: i32,) -> std.sys.LinuxWatchHandoff needs { std.sys.Fs }
-fn std.sys.pal_watch_linux_add_watch_fd(ifd: i32, dir_fd: i32, mask: u32,) -> std.sys.LinuxWatchAdd needs { std.sys.Fs }
-fn std.sys.pal_watch_linux_pin_if_id(path: [u8], expected: std.sys.FileId, follow: bool,) -> std.sys.LinuxPinResult needs { std.sys.Fs }
-fn std.sys.pal_watch_linux_pin_is_live(pin_fd: i32, expected: std.sys.FileId) -> bool needs { std.sys.Fs }
-fn std.sys.pal_watch_linux_pin_close(pin_fd: i32) needs { std.sys.Fs }
-fn std.sys.pal_watch_linux_ifd_has_watch(ifd: i32, wd: i32, pin_fd: i32, allow_proc: bool,) -> std.sys.LinuxWatchLive needs { std.sys.Fs }
-fn std.sys.pal_watch_linux_add_watch_if_id(ifd: i32, path: [u8], mask: u32, expected: std.sys.FileId, allow_proc: bool,) -> std.sys.LinuxWatchAdd needs { std.sys.Fs }
-fn std.sys.pal_watch_linux_add_watch_checked(ifd: i32, path: [u8], mask: u32) -> std.sys.LinuxWatchAdd needs { std.sys.Fs }
-fn std.sys.pal_watch_linux_add_watch_checked_unproc(ifd: i32, path: [u8], mask: u32) -> std.sys.LinuxWatchAdd needs { std.sys.Fs }
-fn std.sys.pal_watch_linux_add_watch_batch_checked(ifd: i32, paths: Vec<std.bytes.Bytes>, mask: u32, mut out: Vec<std.sys.LinuxWatchAdd>,) needs { std.sys.Fs }
+fn std.sys.pal_watch_linux_rm_watch(ifd: i32, wd: i32) needs { std.os.Libc, std.sys.Fs }
+fn std.sys.pal_watch_linux_wait(ep: i32, timeout_ms: i32) -> bool needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError }
+fn std.sys.pal_watch_linux_read(ifd: i32, mut buf: [u8]) -> i64 needs { std.os.Libc, std.sys.Fs }
+fn std.sys.pal_watch_linux_close(ifd: i32, ep: i32) needs { std.os.Libc, std.sys.Fs }
+fn std.sys.pal_watch_linux_guard_open(ifd: i32, ep: i32) -> std.sys.LinuxWatchGuard needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError }
+fn std.sys.pal_watch_linux_guard_owns(guard_ep: i32, fd: i32, tag: u64) -> bool needs { std.os.Libc, std.sys.Fs }
+fn std.sys.pal_watch_linux_handoff_watch(old_ifd: i32, new_ifd: i32, path: [u8], mask: u32, expected_wd: i32,) -> std.sys.LinuxWatchHandoff needs { std.os.Libc, std.sys.Fs }
+fn std.sys.pal_watch_linux_add_watch_fd(ifd: i32, dir_fd: i32, mask: u32,) -> std.sys.LinuxWatchAdd needs { std.os.Libc, std.sys.Fs }
+fn std.sys.pal_watch_linux_pin_if_id(path: [u8], expected: std.sys.FileId, follow: bool,) -> std.sys.LinuxPinResult needs { std.os.Libc, std.sys.Fs }
+fn std.sys.pal_watch_linux_pin_is_live(pin_fd: i32, expected: std.sys.FileId) -> bool needs { std.os.Libc, std.sys.Fs }
+fn std.sys.pal_watch_linux_pin_close(pin_fd: i32) needs { std.os.Libc, std.sys.Fs }
+fn std.sys.pal_watch_linux_ifd_has_watch(ifd: i32, wd: i32, pin_fd: i32, allow_proc: bool,) -> std.sys.LinuxWatchLive needs { std.os.Libc, std.sys.Fs }
+fn std.sys.pal_watch_linux_add_watch_if_id(ifd: i32, path: [u8], mask: u32, expected: std.sys.FileId, allow_proc: bool,) -> std.sys.LinuxWatchAdd needs { std.os.Libc, std.sys.Fs }
+fn std.sys.pal_watch_linux_add_watch_checked(ifd: i32, path: [u8], mask: u32,) -> std.sys.LinuxWatchAdd needs { std.os.Libc, std.sys.Fs }
+fn std.sys.pal_watch_linux_add_watch_checked_unproc(ifd: i32, path: [u8], mask: u32,) -> std.sys.LinuxWatchAdd needs { std.os.Libc, std.sys.Fs }
+fn std.sys.pal_watch_linux_add_watch_batch_checked(ifd: i32, paths: Vec<std.bytes.Bytes>, mask: u32, mut out: Vec<std.sys.LinuxWatchAdd>,) needs { std.os.Libc, std.sys.Fs }
 fn std.sys.pal_watch_win_iocp_create() -> std.sys.WinWatchPort needs { std.sys.Fs } fails { std.sys.IoError }
 fn std.sys.pal_watch_win_open_dir(path: str) -> Option<std.sys.WinWatchDir> needs { std.sys.Fs }
 fn std.sys.pal_watch_win_iocp_associate(h_dir: std.sys.WinWatchDir, port: std.sys.WinWatchPort, key: u64) -> bool needs { std.sys.Fs }
@@ -6405,6 +6537,7 @@ fn std.sys.Uring.take_send_buf(mut u: std.sys.Uring) -> std.bytes.Bytes
 fn std.sys.Uring.submit_and_wait(mut u: std.sys.Uring, min_complete: u32) -> i32
 fn std.sys.Uring.pop_cqe(mut u: std.sys.Uring) -> std.sys.UringCqe
 fn std.sys.Uring.commit_cq(u: std.sys.Uring)
+fn std.sys.Uring.take_accepted_fd(mut u: std.sys.Uring) -> std.Option<std.os.Fd>
 fn std.sys.Uring.copy_buf_into(u: std.sys.Uring, bid: u16, len: u32, mut dst: std.bytes.Bytes)
 fn std.sys.Uring.recycle_buf(mut u: std.sys.Uring, bid: u16)
 fn std.sys.win_error_to_io(code: u32, path: str) -> std.sys.IoError
@@ -6603,6 +6736,7 @@ fn std.sys.Clock.Test.advance(d: std.time.Duration) needs { std.sys.Clock.TestCo
 fn std.sys.Clock.Test.set_step(d: std.time.Duration) needs { std.sys.Clock.TestControl }
 fn std.sys.Clock.Test.reset() needs { std.sys.Clock.TestControl }
 fn std.sys.Clock.Test.reading() -> u64 needs { std.sys.Clock.TestControl }
+fn std.test.wait_until(timeout: std.time.Duration, poll: std.time.Duration = std.time.millis(1), cond: () -> bool fails E,) -> bool needs { std.sys.Clock } fails E
 layer std.sys.TlsRoots.Empty: std.sys.TlsRoots
 shareable service std.sys.TlsRoots.TestControl
 fn std.sys.TlsRoots.TestControl.set_pem(bytes: [u8])
@@ -6834,6 +6968,7 @@ fn std.text.is_char_boundary(s: str, at: u64) -> bool
 fn std.text.get_view(s: str, from: u64, to: u64) -> Option<view str>
 fn std.text.floor_char_boundary(s: str, at: u64) -> u64
 fn std.text.char_count(s: str) -> u64
+fn std.text.utf16_count(s: str, max: Option<u64> = .None) -> u64
 struct std.text.Decoded { c: std.text.Char, len: u64 }
 fn std.text.scalar_char(want: u64, len: u64, c: u32, whole: bool) -> std.text.Char
 fn std.text.decode_char(s: str, at: u64) -> std.text.Decoded requires at < s.len && s.is_char_boundary(at)
@@ -6870,6 +7005,7 @@ struct std.time.Instant { ns: u64 }
 fn std.time.seconds(n: i64) -> std.time.Duration
 fn std.time.millis(n: i64) -> std.time.Duration
 fn std.time.nanos(ns: u64) -> std.time.Duration
+fn std.time.Duration.to_seconds_f64(d: std.time.Duration) -> f64
 fn std.time.since(earlier: std.time.Instant, later: std.time.Instant) -> std.time.Duration
 struct std.time.Timer { start_ns: u64 }
 fn std.time.Timer.start() -> std.time.Timer needs { std.sys.Clock }
@@ -6990,6 +7126,20 @@ fn std.url.parse_bytes(raw: [u8]) -> std.url.Url fails { std.Malformed }
 fn std.url.parse_view(s: str) -> std.url.View from { s } fails { std.Malformed }
 fn std.url.resolve(base: str, reference: str) -> std.url.Url fails { std.Malformed }
 fn std.url.Url.resolve(base: std.url.Url, reference: str,) -> std.url.Url fails { std.Malformed }
+struct std.url.QueryParams { .. }
+fn std.url.QueryParams.new() -> std.url.QueryParams
+fn std.url.QueryParams.parse(query: str) -> std.url.QueryParams fails { std.Malformed }
+fn std.url.QueryParams.len(p: std.url.QueryParams) -> u64
+fn std.url.QueryParams.is_empty(p: std.url.QueryParams) -> bool
+fn std.url.QueryParams.contains(p: std.url.QueryParams, key: str) -> bool
+fn std.url.QueryParams.get(p: std.url.QueryParams, key: str) -> Option<view str> from { p }
+fn std.url.QueryParams.get_all(p: std.url.QueryParams, key: str) -> Vec<str>
+fn std.url.QueryParams.append(mut p: std.url.QueryParams, key: str, value: str)
+fn std.url.QueryParams.set(mut p: std.url.QueryParams, key: str, value: str)
+fn std.url.QueryParams.remove(mut p: std.url.QueryParams, key: str)
+fn std.url.QueryParams.clear(mut p: std.url.QueryParams)
+fn std.url.QueryParams.entries(p: std.url.QueryParams) -> [std.url.Param] from { p }
+fn std.url.QueryParams.to_str(p: std.url.QueryParams, encoding: std.url.QueryEncoding = .Form,) -> str
 fn std.url.Url.href(u: std.url.Url) -> str
 fn std.url.Url.username(u: std.url.Url) -> view str from { u }
 fn std.url.Url.password(u: std.url.Url) -> view str from { u }

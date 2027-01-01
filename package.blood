@@ -4,18 +4,15 @@ Package {
     entry: "ztb_inferer.main"
     ffi: Ffi {
         symbols: ["ztb_metal_*", "ztb_abi_*", "ztb_stt_*"]
-        macos: Link {
-            c_sources: ["metal_bridge.c"]
-            frameworks: ["Metal", "Foundation"]
-            c_flags: ["-O3"]
-        }
-        linux: Link {
-            c_sources: ["metal_bridge_stub.c"]
-            c_flags: ["-O3"]
-        }
-        windows: Link {
-            c_sources: ["metal_bridge_stub.c"]
-            c_flags: ["-O3"]
-        }
+        links: [
+            Link {
+                target: "macos"
+                c_sources: ["metal_bridge.c"]
+                c_flags: ["-O3"]
+                frameworks: ["Metal", "Foundation"]
+            }
+            Link { target: "linux", c_sources: ["metal_bridge_stub.c"], c_flags: ["-O3"] }
+            Link { target: "windows", c_sources: ["metal_bridge_stub.c"], c_flags: ["-O3"] }
+        ]
     }
 }

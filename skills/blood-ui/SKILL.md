@@ -1,11 +1,11 @@
 ---
 name: blood-ui
-description: "Разработка интерфейсов на Blood 0.0.28 с anomalyco/blood pkg/ui: MVU, desktop, web/Wasm и iOS."
+description: "Разработка интерфейсов на Blood 0.0.30 с anomalyco/blood pkg/ui: MVU, desktop, web/Wasm и iOS."
 ---
 
 # UI на Blood (`pkg/ui`)
 
-Ориентируйся на `blood guide ui` версии 0.0.28 и API установленного toolchain. Не выводи публичный API из внутренних деталей реализации.
+Ориентируйся на `blood guide ui` версии 0.0.30 и API установленного toolchain. Не выводи публичный API из внутренних деталей реализации.
 
 ## Структура приложения
 - Используй MVU: состояние `S`, сообщения `Msg`, чистый повторяемый `draw(S, mut ui.View<Msg>)` и для ui.app.run обработчик `on(mut S, move Msg, mut ui.Cmds<Msg>)`.
@@ -38,5 +38,5 @@ description: "Разработка интерфейсов на Blood 0.0.28 с a
 - Для автоматизированных сценариев и headless UI проверок следуй [blood-ui-testing](../blood-ui-testing/SKILL.md); для синтаксиса и владения — [blood](../blood/SKILL.md).
 
 ## Источники и зависимости
-- [Руководство UI](https://github.com/anomalyco/blood/blob/v0.0.28/docs/guide/ui.md) и [примеры pkg/ui](https://github.com/anomalyco/blood/blob/v0.0.28/pkg/ui/README.md). Для Android отдельно проверь требования [ui.android](https://github.com/anomalyco/blood/tree/v0.0.28/pkg/ui/android) и работу ввода на устройстве.
-- Для `ui` в Blood 0.0.28 проверь запись `Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }`. Для desktop runner добавляется `Dep { name: "ui.app", source: .Blood, allow_ffi: true }`. После согласованного изменения зависимостей обнови lock через `blood pkg lock`.
+- [Руководство UI](https://github.com/anomalyco/blood/blob/v0.0.30/docs/guide/ui.md) и [примеры pkg/ui](https://github.com/anomalyco/blood/blob/v0.0.30/pkg/ui/README.md). Для Android отдельно проверь требования [ui.android](https://github.com/anomalyco/blood/tree/v0.0.30/pkg/ui/android) и работу ввода на устройстве.
+- Для `ui` в Blood 0.0.30 проверь запись `Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }`. Для desktop runner добавляется `Dep { name: "ui.app", source: .Blood, allow_ffi: true }`. После согласованного изменения зависимостей обнови lock через `blood pkg lock`.

@@ -11,6 +11,7 @@
 # priv definitions, test files (*_tests.blood, tests.blood, *_spec.blood) and package.blood are
 # not shown.
 # Regenerate after editing pkg/: blood-dev gen-std-sig pkg > skills/blood/pkg.sig
+# package abi
 trait abi.C
 fn abi.C.c_decl(probe: Option<Self>) -> str
 trait abi.Metal
@@ -36,12 +37,14 @@ fn abi.metal_header(decls: Vec<str>) -> str
 fn abi.wgsl_header(decls: Vec<str>) -> str
 fn abi.hlsl_header(decls: Vec<str>) -> str
 const abi.C_POINTER_BYTES: u64 = 8u64
+# package ansi
 fn ansi.is_control(b: [u8], at: u64) -> bool
 fn ansi.find_control(b: [u8], from: u64, to: u64) -> u64
 enum ansi.Pending { None Osc UntilSt }
 fn ansi.sequence_end(b: [u8], at: u64) -> u64
 enum ansi.Strip { All KeepPairs }
 fn ansi.strip_into(b: [u8], mut pending: Pending, mode: Strip, mut dst: std.bytes.Bytes)
+# package arrow
 struct arrow.NullArray { .. }
 enum arrow.BinaryKind { Binary LargeBinary Utf8 LargeUtf8 }
 struct arrow.BooleanArray { .. }
@@ -221,8 +224,7 @@ fn arrow.Array.new_empty(dt: DataType) -> Array fails { Error }
 struct arrow.RecordBatch { .. }
 struct arrow.ColumnSpan { null_start: u64, null_len: u64, null_count: u64, buf1_start: u64, buf1_len: u64, buf2_start: u64, buf2_len: u64 }
 struct arrow.BatchLayout { .. }
-fn arrow.RecordBatch.new(move schema: Schema, move columns: Vec<Array>) -> RecordBatch fails { Error }
-fn arrow.RecordBatch.with_row_count(move schema: Schema, move columns: Vec<Array>, num_rows: u64) -> RecordBatch fails { Error }
+fn arrow.RecordBatch.new(move schema: Schema, move columns: Vec<Array>, num_rows: Option<u64> = .None,) -> RecordBatch fails { Error }
 fn arrow.RecordBatch.new_empty(move schema: Schema) -> RecordBatch fails { Error }
 fn arrow.RecordBatch.num_rows(b: RecordBatch) -> u64
 fn arrow.RecordBatch.num_columns(b: RecordBatch) -> u64
@@ -248,8 +250,7 @@ fn arrow.copy_bit_slice(src: [u8], src_bit_off: u64, bit_len: u64) -> std.bytes.
 struct arrow.NullBuffer { .. }
 struct arrow.NullView { .. }
 fn arrow.NullBuffer.none(len: u64) -> NullBuffer
-fn arrow.NullBuffer.from_buffer(move buf: Buffer, bit_offset: u64, bit_len: u64) -> NullBuffer fails { Error }
-fn arrow.NullBuffer.from_parts(move buf: Buffer, bit_offset: u64, bit_len: u64, null_count: u64) -> NullBuffer fails { Error }
+fn arrow.NullBuffer.from_parts(move buf: Buffer, bit_offset: u64, bit_len: u64, null_count: Option<u64> = .None,) -> NullBuffer fails { Error }
 fn arrow.NullBuffer.new_valid(len: u64) -> NullBuffer
 fn arrow.NullBuffer.new_null(len: u64) -> NullBuffer
 fn arrow.NullBuffer.has_bitmap(nb: NullBuffer) -> bool
@@ -266,8 +267,7 @@ fn arrow.NullBuffer.slice(nb: NullBuffer, offset: u64, len: u64) -> NullBuffer f
 fn arrow.NullBuffer.to_ipc_bytes(nb: NullBuffer) -> std.bytes.Bytes
 fn arrow.NullBuffer.and(a: NullBuffer, b: NullBuffer) -> NullBuffer fails { Error }
 fn arrow.NullView.none(anchor: [u8], len: u64) -> NullView from { anchor }
-fn arrow.NullView.from_slice(bytes: [u8], bit_offset: u64, bit_len: u64) -> NullView from { bytes } fails { Error }
-fn arrow.NullView.from_parts(bytes: [u8], bit_offset: u64, bit_len: u64, null_count: u64) -> NullView from { bytes } fails { Error }
+fn arrow.NullView.from_parts(bytes: [u8], bit_offset: u64, bit_len: u64, null_count: Option<u64> = .None,) -> NullView from { bytes } fails { Error }
 fn arrow.NullView.has_bitmap(v: NullView) -> bool
 fn arrow.NullView.len(v: NullView) -> u64
 fn arrow.NullView.bit_offset(v: NullView) -> u64
@@ -367,14 +367,10 @@ fn arrow.BinaryBuilder.with_capacity(item_cap: u64, data_cap: u64) -> BinaryBuil
 fn arrow.BinaryBuilder.append(mut b: BinaryBuilder, xs: [u8]) fails { Error }
 fn arrow.BinaryBuilder.append_null(mut b: BinaryBuilder)
 fn arrow.BinaryBuilder.finish(move b: BinaryBuilder) -> Array
-fn arrow.Array.from_i32s(xs: [i32]) -> Array
-fn arrow.Array.from_i64s(xs: [i64]) -> Array
-fn arrow.Array.from_f64s(xs: [f64]) -> Array
-fn arrow.Array.from_u8s(xs: [u8]) -> Array
+fn arrow.Array.from_slice<T: Primitive + std.Storable>(xs: [T]) -> Array
+fn arrow.Array.from_options<T: Primitive + std.Storable>(xs: [Option<T>]) -> Array
 fn arrow.Array.from_bools(xs: [bool]) -> Array
 fn arrow.Array.from_strs(xs: [str]) -> Array fails { Error }
-fn arrow.Array.from_i64_options(xs: [Option<i64>]) -> Array
-fn arrow.Array.from_f64_options(xs: [Option<f64>]) -> Array
 fn arrow.Array.from_str_options(xs: [Option<str>]) -> Array fails { Error }
 struct arrow.FixedSizeBinaryBuilder { .. }
 fn arrow.FixedSizeBinaryBuilder.with_capacity(byte_width: i32, item_cap: u64) -> FixedSizeBinaryBuilder fails { Error }
@@ -416,8 +412,7 @@ fn arrow.FbTable.get_i32(t: FbTable, voff: u64, default_val: i32) -> i32 fails {
 fn arrow.FbTable.get_i64(t: FbTable, voff: u64, default_val: i64) -> i64 fails { Error }
 fn arrow.FbTable.get_table(t: FbTable, voff: u64) -> Option<FbTable> from { t } fails { Error }
 fn arrow.FbTable.get_str_bytes(t: FbTable, voff: u64) -> Option<[u8]> from { t } fails { Error }
-fn arrow.FbTable.get_str_bounded(t: FbTable, voff: u64, max_len: u64) -> Option<str> fails { Error }
-fn arrow.FbTable.get_str(t: FbTable, voff: u64) -> Option<str> fails { Error }
+fn arrow.FbTable.get_str(t: FbTable, voff: u64, max_len: Option<u64> = .None) -> Option<str> fails { Error }
 fn arrow.FbTable.get_vec_header(t: FbTable, voff: u64, elem_size: u64) -> Option<(u64, u64)> fails { Error }
 fn arrow.FbTable.vec_table_at(t: FbTable, data_start: u64, count: u64, idx: u64) -> FbTable from { t } fails { Error }
 fn arrow.FbTable.get_struct_vec(t: FbTable, voff: u64, elem_size: u64) -> Option<([u8], u64)> from { t } fails { Error }
@@ -447,25 +442,20 @@ fn arrow.FbBuilder.end_table(mut b: FbBuilder) -> u32
 fn arrow.FbBuilder.finish(mut b: FbBuilder, root_off: u32) -> [u8] from { b }
 struct arrow.FileBlock { offset: u64, meta_len: u64, body_len: u64 }
 struct arrow.FileWriter { .. }
-fn arrow.FileWriter.new(move schema: Schema) -> FileWriter fails { Error }
-fn arrow.FileWriter.with_options(move schema: Schema, options: IpcWriteOptions) -> FileWriter fails { Error }
+fn arrow.FileWriter.new(move schema: Schema, options: IpcWriteOptions = IpcWriteOptions {}) -> FileWriter fails { Error }
 fn arrow.FileWriter.write_batch(mut w: FileWriter, batch: RecordBatch) fails { Error }
 fn arrow.FileWriter.finish(move w: FileWriter) -> std.bytes.Bytes fails { Error }
-fn arrow.write_file(schema: Schema, batches: [RecordBatch]) -> std.bytes.Bytes fails { Error }
-fn arrow.write_file_with(schema: Schema, batches: [RecordBatch], options: IpcWriteOptions) -> std.bytes.Bytes fails { Error }
+fn arrow.write_file(schema: Schema, batches: [RecordBatch], options: IpcWriteOptions = IpcWriteOptions {}) -> std.bytes.Bytes fails { Error }
 struct arrow.FileReader { .. }
-fn arrow.FileReader.new(src: [u8]) -> FileReader fails { Error }
-fn arrow.FileReader.with_options(src: [u8], options: IpcReadOptions) -> FileReader fails { Error }
+fn arrow.FileReader.new(src: [u8], options: IpcReadOptions = IpcReadOptions {}) -> FileReader fails { Error }
 fn arrow.FileReader.schema(r: FileReader) -> view Schema from { r }
 fn arrow.FileReader.num_batches(r: FileReader) -> u64
 fn arrow.FileReader.read_batch(mut r: FileReader, src: [u8], idx: u64) -> RecordBatch fails { Error }
 fn arrow.FileReader.read_batch_layout(r: FileReader, src: [u8], idx: u64) -> BatchLayout fails { Error }
-fn arrow.read_file(src: [u8]) -> (Schema, Vec<RecordBatch>) fails { Error }
-fn arrow.read_file_with(src: [u8], options: IpcReadOptions) -> (Schema, Vec<RecordBatch>) fails { Error }
-const arrow.DEFAULT_MAX_MESSAGE_BYTES: u64 = 67_108_864u64
-const arrow.DEFAULT_MAX_DECOMPRESSED_BYTES: u64 = 268_435_456u64
+fn arrow.read_file(src: [u8], options: IpcReadOptions = IpcReadOptions {}) -> (Schema, Vec<RecordBatch>) fails { Error }
 enum arrow.IpcCompression { None Lz4Frame Zstd }
-struct arrow.IpcWriteOptions { alignment: u64 = 8u64, compression: IpcCompression = IpcCompression.None }
+enum arrow.IpcAlignment { Align8 Align64 }
+struct arrow.IpcWriteOptions { alignment: IpcAlignment = .Align8, compression: IpcCompression = IpcCompression.None }
 struct arrow.IpcReadOptions { max_message_bytes: u64 = DEFAULT_MAX_MESSAGE_BYTES, max_decompressed_bytes: u64 = DEFAULT_MAX_DECOMPRESSED_BYTES }
 struct arrow.IpcCompressScratch { .. }
 fn arrow.IpcCompressScratch.new() -> IpcCompressScratch
@@ -473,36 +463,30 @@ struct arrow.IpcDecompressScratch { .. }
 fn arrow.IpcDecompressScratch.new() -> IpcDecompressScratch
 struct arrow.DictEntry { id: i64, values: Array }
 struct arrow.EncapsulatedMessage { header_type: u8, fb_start: u64, fb_len: u64, body_start: u64, body_len: u64, next_pos: u64 }
-fn arrow.parse_encapsulated_message(src: [u8], pos: u64, options: IpcReadOptions ) -> Option<EncapsulatedMessage> fails { Error }
-fn arrow.write_encapsulated_message(mut out: std.bytes.Bytes, fb_bytes: [u8], body: [u8], alignment: u64 ) -> (u64, u64) fails { Error }
-fn arrow.write_schema_message(mut out: std.bytes.Bytes, schema: Schema, options: IpcWriteOptions ) -> (u64, u64) fails { Error }
-fn arrow.write_dictionary_message(mut out: std.bytes.Bytes, dict_id: i64, values: Array, is_delta: bool, options: IpcWriteOptions, mut scratch: IpcCompressScratch ) -> (u64, u64) fails { Error }
+fn arrow.parse_encapsulated_message(src: [u8], pos: u64, options: IpcReadOptions = IpcReadOptions {} ) -> Option<EncapsulatedMessage> fails { Error }
+fn arrow.write_encapsulated_message(mut out: std.bytes.Bytes, fb_bytes: [u8], body: [u8], alignment: IpcAlignment = .Align8 ) -> (u64, u64) fails { Error }
+fn arrow.write_schema_message(mut out: std.bytes.Bytes, schema: Schema, options: IpcWriteOptions = IpcWriteOptions {} ) -> (u64, u64) fails { Error }
+fn arrow.write_dictionary_message(mut out: std.bytes.Bytes, dict_id: i64, values: Array, is_delta: bool, mut scratch: IpcCompressScratch, options: IpcWriteOptions = IpcWriteOptions {} ) -> (u64, u64) fails { Error }
 enum arrow.DictionaryPolicy { AllowReplacement ForbidReplacement }
 struct arrow.EmittedDict { id: i64, len: u64, value_type: DataType, raw_bytes: std.bytes.Bytes, .. }
-fn arrow.write_batch_dictionaries_with(mut out: std.bytes.Bytes, batch: RecordBatch, options: IpcWriteOptions, policy: DictionaryPolicy, mut scratch: IpcCompressScratch, mut dict_blocks: std.bytes.Bytes, mut emitted: Vec<EmittedDict> ) fails { Error }
-fn arrow.write_batch_dictionaries(mut out: std.bytes.Bytes, batch: RecordBatch, options: IpcWriteOptions, mut scratch: IpcCompressScratch, mut dict_blocks: std.bytes.Bytes, mut emitted: Vec<EmittedDict> ) fails { Error }
-fn arrow.write_record_batch_message(mut out: std.bytes.Bytes, batch: RecordBatch, options: IpcWriteOptions, mut scratch: IpcCompressScratch ) -> (u64, u64) fails { Error }
-fn arrow.decode_record_batch_ipc(schema: Schema, rb_tbl: FbTable, body: [u8], options: IpcReadOptions, mut scratch: IpcDecompressScratch, dicts: [DictEntry] ) -> RecordBatch fails { Error }
-fn arrow.apply_dictionary_batch_ipc(schema: Schema, db_tbl: FbTable, body: [u8], options: IpcReadOptions, mut scratch: IpcDecompressScratch, mut dicts: Vec<DictEntry> ) fails { Error }
+fn arrow.write_batch_dictionaries(mut out: std.bytes.Bytes, batch: RecordBatch, policy: DictionaryPolicy, mut scratch: IpcCompressScratch, mut dict_blocks: std.bytes.Bytes, mut emitted: Vec<EmittedDict>, options: IpcWriteOptions = IpcWriteOptions {} ) fails { Error }
+fn arrow.write_record_batch_message(mut out: std.bytes.Bytes, batch: RecordBatch, mut scratch: IpcCompressScratch, options: IpcWriteOptions = IpcWriteOptions {} ) -> (u64, u64) fails { Error }
+fn arrow.decode_record_batch_ipc(schema: Schema, rb_tbl: FbTable, body: [u8], dicts: [DictEntry], mut scratch: IpcDecompressScratch, options: IpcReadOptions = IpcReadOptions {} ) -> RecordBatch fails { Error }
+fn arrow.apply_dictionary_batch_ipc(schema: Schema, db_tbl: FbTable, body: [u8], mut scratch: IpcDecompressScratch, mut dicts: Vec<DictEntry>, options: IpcReadOptions = IpcReadOptions {} ) fails { Error }
 fn arrow.decode_batch_layout_ipc(schema: Schema, rb_tbl: FbTable, ipc_bytes: [u8], body_start: u64, body_len: u64 ) -> BatchLayout fails { Error }
-fn arrow.decode_schema_fb(st: FbTable) -> Schema fails { Error }
-fn arrow.decode_schema_fb_with_limit(st: FbTable, max_str_bytes: u64) -> Schema fails { Error }
+fn arrow.decode_schema_fb(st: FbTable, max_str_bytes: u64 = DEFAULT_MAX_MESSAGE_BYTES) -> Schema fails { Error }
 fn arrow.encode_schema_fb(mut b: FbBuilder, schema: Schema, has_compression: bool) -> u32 fails { Error }
 struct arrow.StreamWriter { .. }
-fn arrow.StreamWriter.new(move schema: Schema) -> StreamWriter fails { Error }
-fn arrow.StreamWriter.with_options(move schema: Schema, options: IpcWriteOptions) -> StreamWriter fails { Error }
+fn arrow.StreamWriter.new(move schema: Schema, options: IpcWriteOptions = IpcWriteOptions {}) -> StreamWriter fails { Error }
 fn arrow.StreamWriter.write_batch(mut w: StreamWriter, batch: RecordBatch) fails { Error }
 fn arrow.StreamWriter.finish(move w: StreamWriter) -> std.bytes.Bytes
-fn arrow.write_stream(schema: Schema, batches: [RecordBatch]) -> std.bytes.Bytes fails { Error }
-fn arrow.write_stream_with(schema: Schema, batches: [RecordBatch], options: IpcWriteOptions) -> std.bytes.Bytes fails { Error }
+fn arrow.write_stream(schema: Schema, batches: [RecordBatch], options: IpcWriteOptions = IpcWriteOptions {}) -> std.bytes.Bytes fails { Error }
 struct arrow.StreamReader { .. }
-fn arrow.StreamReader.new(src: [u8]) -> StreamReader fails { Error }
-fn arrow.StreamReader.with_options(src: [u8], options: IpcReadOptions) -> StreamReader fails { Error }
+fn arrow.StreamReader.new(src: [u8], options: IpcReadOptions = IpcReadOptions {}) -> StreamReader fails { Error }
 fn arrow.StreamReader.schema(r: StreamReader) -> view Schema from { r }
 fn arrow.StreamReader.next_batch(mut r: StreamReader, src: [u8]) -> Option<RecordBatch> fails { Error }
 fn arrow.StreamReader.next_layout(mut r: StreamReader, src: [u8]) -> Option<BatchLayout> fails { Error }
-fn arrow.read_stream(src: [u8]) -> (Schema, Vec<RecordBatch>) fails { Error }
-fn arrow.read_stream_with(src: [u8], options: IpcReadOptions) -> (Schema, Vec<RecordBatch>) fails { Error }
+fn arrow.read_stream(src: [u8], options: IpcReadOptions = IpcReadOptions {}) -> (Schema, Vec<RecordBatch>) fails { Error }
 const arrow.MAX_NESTING_DEPTH: u64 = 64
 enum arrow.TimeUnit { Second Millisecond Microsecond Nanosecond }
 enum arrow.DictKeyType { Int8 Int16 Int32 Int64 UInt8 UInt16 UInt32 UInt64 }
@@ -510,10 +494,8 @@ struct arrow.MetadataEntry { key: str, value: str }
 enum arrow.DataType { Null Boolean Int8 Int16 Int32 Int64 UInt8 UInt16 UInt32 UInt64 Float32 Float64 Utf8 LargeUtf8 Binary LargeBinary FixedSizeBinary { byte_width: i32 } Date32 Date64 Time32 { unit: TimeUnit } Time64 { unit: TimeUnit } Timestamp { unit: TimeUnit, timezone: Option<str> } Duration { unit: TimeUnit } Decimal128 { precision: u8, scale: i8 } List { item: Box<Field> } LargeList { item: Box<Field> } FixedSizeList { item: Box<Field>, list_size: i32 } Struct { fields: Vec<Field> } Dictionary { key_type: DictKeyType, value_type: Box<DataType>, ordered: bool } }
 struct arrow.Field { name: str, data_type: DataType, nullable: bool = true, dict_id: Option<i64> = .None, metadata: Vec<MetadataEntry> = [] }
 struct arrow.Schema { fields: Vec<Field>, metadata: Vec<MetadataEntry> = [] }
-fn arrow.Field.new(name: str, move data_type: DataType, nullable: bool) -> Field
-fn arrow.Field.new_dict(name: str, move data_type: DataType, nullable: bool, dict_id: i64) -> Field
-fn arrow.Schema.new(move fields: Vec<Field>) -> Schema
-fn arrow.Schema.with_metadata(move fields: Vec<Field>, move metadata: Vec<MetadataEntry>) -> Schema
+fn arrow.Field.new(name: str, move data_type: DataType, nullable: bool, dict_id: Option<i64> = .None) -> Field
+fn arrow.Schema.new(move fields: Vec<Field>, move metadata: Vec<MetadataEntry> = []) -> Schema
 fn arrow.Schema.num_fields(s: Schema) -> u64
 fn arrow.Schema.index_of(s: Schema, name: str) -> Option<u64>
 fn arrow.Schema.project(s: Schema, indices: [u64]) -> Schema fails { Error }
@@ -522,6 +504,7 @@ fn arrow.DictKeyType.to_data_type(k: DictKeyType) -> DataType
 fn arrow.DictKeyType.byte_width(k: DictKeyType) -> u64
 fn arrow.DataType.validate(dt: DataType) fails { Error }
 fn arrow.Schema.validate(s: Schema) fails { Error }
+# package audio
 const audio.SR: u32 = 48000u32
 const audio.SR_F32: f32 = 48000.0
 const audio.SR_F64: f64 = 48000.0
@@ -539,6 +522,7 @@ fn audio.db_to_lin(db: f32) -> f32
 fn audio.lin_to_db(amp: f64) -> f32
 fn audio.equal_power_pan(pan: f32) -> (f32, f32)
 fn audio.Buffer.onset_frame(clip: Buffer) -> u64
+fn audio.stereo_onset_frame(s: [f32]) -> u64
 fn audio.Buffer.onset_ns(clip: Buffer) -> u64
 fn audio.decode_wav(data: [u8]) -> Buffer fails { Error }
 fn audio.decode_wav_mono(data: [u8]) -> WavClip fails { Error }
@@ -716,39 +700,31 @@ fn audio.ScheduledEvent.frame(ev: ScheduledEvent) -> u64
 const audio.MONO_CROSSOVER_DEFAULT_HZ: f32 = 120.0
 enum audio.SvfMode { LowPass BandPass HighPass Notch }
 struct audio.CytomicSvf { ic1eq: f32 = 0.0, ic2eq: f32 = 0.0, g: f32 = 0.1, k: f32 = 1.4142, a1: f32 = 0.0, a2: f32 = 0.0, a3: f32 = 0.0 }
-fn audio.CytomicSvf.new(cutoff_hz: f32, q: f32) -> CytomicSvf
-fn audio.CytomicSvf.new_at_sr(cutoff_hz: f32, q: f32, sr_hz: f32) -> CytomicSvf
-fn audio.CytomicSvf.set_params(mut f: CytomicSvf, cutoff_hz: f32, q: f32)
-fn audio.CytomicSvf.set_params_at_sr(mut f: CytomicSvf, cutoff_hz: f32, q: f32, sr_hz: f32)
+fn audio.CytomicSvf.new(cutoff_hz: f32, q: f32, sr_hz: f32 = SR_F32) -> CytomicSvf
+fn audio.CytomicSvf.set_params(mut f: CytomicSvf, cutoff_hz: f32, q: f32, sr_hz: f32 = SR_F32)
 fn audio.CytomicSvf.flush_denorm(mut f: CytomicSvf)
 fn audio.CytomicSvf.step_lp_hp(mut f: CytomicSvf, v0: f32) -> (f32, f32)
 fn audio.CytomicSvf.step(mut f: CytomicSvf, mode: SvfMode, v0: f32) -> f32
 struct audio.LadderFilter { s0: f32 = 0.0, s1: f32 = 0.0, s2: f32 = 0.0, s3: f32 = 0.0, g: f32 = 0.1, res_k: f32 = 0.0, drive: f32 = 1.0, g_step: f32 = 0.0, res_step: f32 = 0.0, g_target: f32 = 0.1, res_target: f32 = 0.0, ramp_left: u32 = 0u32 }
-fn audio.LadderFilter.new(cutoff_hz: f32, resonance: f32, drive: f32) -> LadderFilter
-fn audio.LadderFilter.new_at_sr(cutoff_hz: f32, resonance: f32, drive: f32, sr_hz: f32) -> LadderFilter
-fn audio.LadderFilter.set_params(mut lf: LadderFilter, cutoff_hz: f32, resonance: f32, drive: f32)
-fn audio.LadderFilter.set_params_at_sr(mut lf: LadderFilter, cutoff_hz: f32, resonance: f32, drive: f32, sr_hz: f32)
-fn audio.LadderFilter.set_params_smooth(mut lf: LadderFilter, cutoff_hz: f32, resonance: f32, drive: f32, frames: u32)
-fn audio.LadderFilter.set_params_smooth_at_sr(mut lf: LadderFilter, cutoff_hz: f32, resonance: f32, drive: f32, frames: u32, sr_hz: f32)
+fn audio.LadderFilter.new(cutoff_hz: f32, resonance: f32, drive: f32, sr_hz: f32 = SR_F32,) -> LadderFilter
+fn audio.LadderFilter.set_params(mut lf: LadderFilter, cutoff_hz: f32, resonance: f32, drive: f32, sr_hz: f32 = SR_F32,)
+fn audio.LadderFilter.set_params_smooth(mut lf: LadderFilter, cutoff_hz: f32, resonance: f32, drive: f32, frames: u32, sr_hz: f32 = SR_F32,)
 fn audio.LadderFilter.flush_denorm(mut lf: LadderFilter)
 fn audio.LadderFilter.step(mut lf: LadderFilter, x: f32) -> f32
-fn audio.LadderFilter.phase_at_sr(lf: LadderFilter, hz: f32, sr_hz: f32) -> f64
-fn audio.LadderFilter.phase_at(lf: LadderFilter, hz: f32) -> f64
+fn audio.LadderFilter.phase_at(lf: LadderFilter, hz: f32, sr_hz: f32 = SR_F32) -> f64
 struct audio.Lr8Split { a1: CytomicSvf, lp_b1: CytomicSvf, lp_a2: CytomicSvf, lp_b2: CytomicSvf, hp_b1: CytomicSvf, hp_a2: CytomicSvf, hp_b2: CytomicSvf }
 fn audio.Lr8Split.new(fc: f32) -> Lr8Split
 fn audio.Lr8Split.step(mut s: Lr8Split, x: f32) -> (f32, f32)
 fn audio.Lr8Split.reset_state(mut s: Lr8Split)
 fn audio.Lr8Split.flush_denorm(mut s: Lr8Split)
 struct audio.Hp4 { a: CytomicSvf = CytomicSvf {}, b: CytomicSvf = CytomicSvf {} }
-fn audio.Hp4.new(cutoff_hz: f32) -> Hp4
-fn audio.Hp4.new_at_sr(cutoff_hz: f32, sr_hz: f32) -> Hp4
-fn audio.Hp4.set_cutoff_at_sr(mut h: Hp4, cutoff_hz: f32, sr_hz: f32)
+fn audio.Hp4.new(cutoff_hz: f32, sr_hz: f32 = SR_F32) -> Hp4
+fn audio.Hp4.set_cutoff(mut h: Hp4, cutoff_hz: f32, sr_hz: f32 = SR_F32)
 fn audio.Hp4.step(mut h: Hp4, x: f32) -> f32
 fn audio.Hp4.flush_denorm(mut h: Hp4)
 struct audio.MidSideLowCut { mid: Hp4 = Hp4 {}, side: Hp4 = Hp4 {} }
-fn audio.MidSideLowCut.new(mid_hz: f32, side_hz: f32) -> MidSideLowCut
-fn audio.MidSideLowCut.new_at_sr(mid_hz: f32, side_hz: f32, sr_hz: f32) -> MidSideLowCut
-fn audio.MidSideLowCut.set_cutoffs_at_sr(mut c: MidSideLowCut, mid_hz: f32, side_hz: f32, sr_hz: f32)
+fn audio.MidSideLowCut.new(mid_hz: f32, side_hz: f32, sr_hz: f32 = SR_F32) -> MidSideLowCut
+fn audio.MidSideLowCut.set_cutoffs(mut c: MidSideLowCut, mid_hz: f32, side_hz: f32, sr_hz: f32 = SR_F32,)
 fn audio.MidSideLowCut.step(mut c: MidSideLowCut, l: f32, r: f32) -> (f32, f32)
 fn audio.MidSideLowCut.flush_denorm(mut c: MidSideLowCut)
 struct audio.MonoBassCrossover { mid: Lr8Split, side: Lr8Split, p_mid: f32 = 0.0, p_side: f32 = 0.0 }
@@ -757,12 +733,9 @@ fn audio.MonoBassCrossover.reset_state(mut xover: MonoBassCrossover)
 fn audio.MonoBassCrossover.flush_denorm(mut xover: MonoBassCrossover)
 fn audio.MonoBassCrossover.step(mut xover: MonoBassCrossover, l: f32, r: f32) -> (f32, f32)
 struct audio.Ladder2x { core: LadderFilter = LadderFilter {}, up: HalfbandPoly = HalfbandPoly {}, dn: HalfbandPoly = HalfbandPoly {} }
-fn audio.Ladder2x.new(cutoff_hz: f32, resonance: f32, drive: f32) -> Ladder2x
-fn audio.Ladder2x.new_at_sr(cutoff_hz: f32, resonance: f32, drive: f32, sr_hz: f32) -> Ladder2x
-fn audio.Ladder2x.set_params(mut f: Ladder2x, cutoff_hz: f32, resonance: f32, drive: f32)
-fn audio.Ladder2x.set_params_at_sr(mut f: Ladder2x, cutoff_hz: f32, resonance: f32, drive: f32, sr_hz: f32)
-fn audio.Ladder2x.set_params_smooth(mut f: Ladder2x, cutoff_hz: f32, resonance: f32, drive: f32, frames: u32)
-fn audio.Ladder2x.set_params_smooth_at_sr(mut f: Ladder2x, cutoff_hz: f32, resonance: f32, drive: f32, frames: u32, sr_hz: f32)
+fn audio.Ladder2x.new(cutoff_hz: f32, resonance: f32, drive: f32, sr_hz: f32 = SR_F32,) -> Ladder2x
+fn audio.Ladder2x.set_params(mut f: Ladder2x, cutoff_hz: f32, resonance: f32, drive: f32, sr_hz: f32 = SR_F32,)
+fn audio.Ladder2x.set_params_smooth(mut f: Ladder2x, cutoff_hz: f32, resonance: f32, drive: f32, frames: u32, sr_hz: f32 = SR_F32,)
 fn audio.Ladder2x.flush_denorm(mut f: Ladder2x)
 fn audio.Ladder2x.step(mut f: Ladder2x, x: f32) -> f32
 const audio.CONVOLVER_DEFAULT_BLOCK: u64 = 1024
@@ -1192,8 +1165,8 @@ fn audio.Score.sidechain_pump_db(mut sc: Score, db: f32)
 fn audio.Score.master_target(mut sc: Score, target_lufs: f32, ceiling_dbtp: f32)
 fn audio.Score.room_air(mut sc: Score, clip_slot: u64, gain_db: f32)
 fn audio.pattern_bar_end(sc: Score, bar_end: u32) -> u32
-fn audio.Score.drums(mut sc: Score, rack: Rack, role: PadRole, bar_start: u32, bar_end: u32, steps: str, vels: str,)
-fn audio.Score.drums_panned(mut sc: Score, rack: Rack, role: PadRole, bar_start: u32, bar_end: u32, steps: str, vels: str, pan: Option<f32>, pitch_st: f32,)
+struct audio.DrumOptions { pan: Option<f32> = .None, pitch_st: f32 = 0.0 }
+fn audio.Score.drums(mut sc: Score, rack: Rack, role: PadRole, bar_start: u32, bar_end: u32, steps: str, vels: str, options: DrumOptions = DrumOptions {},)
 fn audio.Score.drum_hit(mut sc: Score, spec: DrumSpec)
 fn audio.Score.modal_hit(mut sc: Score, spec: ModalSpec)
 struct audio.LaneHit { g_step: u32, degree: u8, vel: f32, hold: u64 }
@@ -1211,25 +1184,18 @@ fn audio.step_default_vel(ch: u8) -> f32
 struct audio.StepCell { hit: bool, hold: bool, degree: u8, vel: f32 }
 fn audio.parse_cell(step_ch: u8, vel_ch: u8, default_vel: f32) -> Option<StepCell>
 struct audio.BoomSpec { at_ns: u64 = 0, midi: f32 = 31.0, vel: f32 = 1.0, decay_ms: f32 = 720.0, punch: f32 = 0.88, grit: f32 = 0.60, room: f32 = 0.60 }
-fn audio.BoomSpec.at(spec: BoomSpec, at_ns: u64) -> BoomSpec
 struct audio.BraamSpec { at_ns: u64 = 0, dur_ns: u64 = 1_000_000_000u64, midi: f32 = 31.0, vel: f32 = 0.95, swell_ms: f32 = 520.0, grit: f32 = 0.70, dissonant_st: f32 = 1.0, room: f32 = 0.64 }
 struct audio.ReeseSpec { rack: Rack = Rack.warm_analog_sub(), at_ns: u64 = 0, dur_ns: u64 = 480_000_000u64, midi: f32 = 26.0, vel: f32 = 0.90, glide_ms: f32 = 0.0, tone: ReeseTone = ReeseTone {}, dive_oct: f32 = 0.0 }
 struct audio.GlassSpec { rack: Rack = Rack.glass_fm_pluck(), at_ns: u64 = 0, midi: f32 = 62.0, vel: f32 = 0.50, pan: f32 = 0.0, attack_ms: f32 = 0.0, decay_mul: f32 = 1.0, detune_cents: f32 = 0.0, glide_st: f32 = 0.0, glide_ms: f32 = 0.0 }
-fn audio.GlassSpec.at(spec: GlassSpec, at_ns: u64) -> GlassSpec
 struct audio.SwellCue { end_ns: u64 = 0, len_ns: u64 = 480_000_000u64, midi: f32 = 50.0, gain_db: f32 = -8.0, bright: f32 = 0.40, breath: f32 = 0.50, t60_s: f32 = 3.0 }
-fn audio.SwellCue.ending(cue: SwellCue, end_ns: u64) -> SwellCue
 struct audio.DrumSpec { rack: Rack = Rack.braun_kit(), at_ns: u64 = 0, role: PadRole = PadRole.Kick, vel: f32 = 0.90, pitch_st: f32 = 0.0, pan: Option<f32> = .None }
 struct audio.ModalSpec { at_ns: u64 = 0, midi: f32 = 62.0, vel: f32 = 0.80, pan: f32 = 0.0, material: ModalMaterial = ModalMaterial.Wood, tight: f32 = 0.80, bright: f32 = 0.60, room: f32 = 0.25, seed: Option<u64> = .None }
-fn audio.ModalSpec.at(spec: ModalSpec, at_ns: u64) -> ModalSpec
 struct audio.VocalSpec { at_ns: u64 = 0, dur_ns: u64 = 750_000_000u64, midi: f32 = 62.0, vel: f32 = 0.80, pan: f32 = 0.0, vowel: Vowel = Vowel.A, vowel_end: Vowel = Vowel.A, morph: f32 = 1.0, attack_ms: f32 = 45.0, release_ms: f32 = 220.0, breath: f32 = 0.14, bright: f32 = 0.55, vibrato_cents: f32 = 12.0, vibrato_hz: f32 = 5.2, detune_cents: f32 = 6.0, glide_st: f32 = 0.0, glide_ms: f32 = 0.0, room: f32 = 0.45, seed: Option<u64> = .None }
-fn audio.VocalSpec.at(spec: VocalSpec, at_ns: u64) -> VocalSpec
 struct audio.PluckSpec { at_ns: u64 = 0, midi: f32 = 62.0, vel: f32 = 0.82, pan: f32 = 0.0, damping: f32 = 0.28, bright: f32 = 0.58, pick_pos: f32 = 0.26, room: f32 = 0.28, seed: Option<u64> = .None }
-fn audio.PluckSpec.at(spec: PluckSpec, at_ns: u64) -> PluckSpec
 fn audio.PluckSpec.harpsichord(at_ns: u64, midi: f32, vel: f32) -> PluckSpec
 fn audio.PluckSpec.nylon_guitar(at_ns: u64, midi: f32, vel: f32) -> PluckSpec
 fn audio.PluckSpec.upright_bass(at_ns: u64, midi: f32, vel: f32) -> PluckSpec
 struct audio.ChipSpec { at_ns: u64 = 0, dur_ns: u64 = 240_000_000u64, midi: f32 = 69.0, vel: f32 = 0.80, pan: f32 = 0.0, wave: ChipWave = ChipWave.Pulse, duty: ChipDuty = ChipDuty.Duty25, arp_hz: f32 = 0.0, st1: f32 = 0.0, st2: f32 = 0.0, attack_ms: f32 = 2.0, decay_ms: f32 = 0.0, sustain: f32 = 1.0, release_ms: f32 = 18.0, glide_st: f32 = 0.0, glide_ms: f32 = 0.0, room: f32 = 0.12, seed: Option<u64> = .None }
-fn audio.ChipSpec.at(spec: ChipSpec, at_ns: u64) -> ChipSpec
 struct audio.GritSpec { bits: f32 = 12.0, downsample: f32 = 2.0, drive: f32 = 0.35, chorus_mix: f32 = 0.30, chorus_rate_hz: f32 = 0.65, chorus_depth_ms: f32 = 2.4 }
 fn audio.Score.vocal_note(mut sc: Score, spec: VocalSpec)
 fn audio.Score.vocal_chord_ns(mut sc: Score, at_ns: u64, dur_ns: u64, chord: Chord, vowel: Vowel, vowel_end: Vowel, vel: f32, stagger_ms: f32,)
@@ -1238,6 +1204,7 @@ fn audio.Score.string_plucks(mut sc: Score, bar_start: u32, bar_end: u32, degree
 fn audio.Score.chip_note(mut sc: Score, spec: ChipSpec)
 fn audio.Score.chip(mut sc: Score, wave: ChipWave, duty: ChipDuty, bar_start: u32, bar_end: u32, degree_steps: str, vels: str, octave: i32,)
 fn audio.Score.grit_fx(mut sc: Score, spec: GritSpec)
+# package audio.sfx
 const audio.sfx.HARMONIC_D5: f64 = 587.33
 const audio.sfx.HARMONIC_A5: f64 = 880.0
 const audio.sfx.HARMONIC_D6: f64 = 1174.66
@@ -1262,8 +1229,9 @@ enum audio.sfx.ModalMaterial { Wood Glass Metal Bell Felt }
 fn audio.sfx.Track.strike(mut tr: Track, at_ns: u64, mat: ModalMaterial, pitch_hz: f64, dur_ms: f64, brightness: f64, pan: f32, gain: f64,)
 fn audio.sfx.Track.clack(mut tr: Track, at_ns: u64, count: u32, span_ms: f64, pan: f32, gain: f64,)
 fn audio.sfx.Track.friction(mut tr: Track, at_ns: u64, dur_ms: f64, f_lo: f64, f_hi: f64, pan0: f32, pan1: f32, gain: f64,)
+struct audio.sfx.Track.SampleOptions { src_in_ns: u64 = 0, src_out_ns: Option<u64> = .None, fade_in_ms: f64 = 3.0, fade_out_ms: f64 = 3.0 }
 fn audio.sfx.Track.sample(mut tr: Track, clip: audio.Buffer, at_ns: u64, gain_db: f64, pan: f32, pitch: f64,)
-fn audio.sfx.Track.sample_hit(mut tr: Track, clip: audio.Buffer, hit_ns: u64, gain_db: f64, pan: f32, pitch: f64,)
+fn audio.sfx.Track.sample_hit(mut tr: Track, clip: audio.Buffer, hit_ns: u64, gain_db: f64, pan: f32, pitch: f64, options: Track.SampleOptions = Track.SampleOptions {},)
 fn audio.sfx.Track.tap(mut tr: Track, at_ns: u64, freq_hz: f64, drop_ratio: f64, dur_ms: f64, click_mix: f64, pan: f32, gain: f64,)
 fn audio.sfx.Track.chime(mut tr: Track, at_ns: u64, freq_hz: f64, dur_ms: f64, harm2: f64, pan: f32, gain: f64,)
 fn audio.sfx.Track.sweep(mut tr: Track, at_ns: u64, dur_ms: f64, f_start: f64, f_end: f64, q: f64, pan_start: f32, pan_end: f32, gain: f64,)
@@ -1302,6 +1270,7 @@ struct audio.sfx.VelvetRamp { .. }
 fn audio.sfx.VelvetRamp.next(mut r: VelvetRamp, u: f64, refresh: bool) -> f64
 fn audio.sfx.Track.add_bronze_gong(mut tr: Track, at_ns: u64, gain: f64)
 fn audio.sfx.Track.add_velvet_swell(mut tr: Track, at_ns: u64, cue: VelvetCue)
+# package audio
 fn audio.test_tone(frames: u64, hz: f64, amp: f64, amp2: f64) -> Vec<f32>
 fn audio.test_noise(frames: u64, amp: f32, seed: u64) -> Vec<f32>
 fn audio.test_stereo(x: [f32]) -> Buffer
@@ -1322,6 +1291,14 @@ fn audio.analyze_qa(buf: Buffer, target_lufs: f32, lufs_tol: f32, max_dbtp: f32)
 fn audio.Buffer.stitched_wrap_clicks(buf: Buffer) -> u64
 fn audio.QaReport.to_json(rep: QaReport) -> str
 fn audio.QaReport.to_table(rep: QaReport) -> str
+# package bibtex
+struct bibtex.Field { name: str, value: str }
+struct bibtex.Entry { key: str, kind: str, fields: Vec<Field> }
+enum bibtex.Error.Kind { MissingEntryType MissingEntryBody UnclosedGroup EmptyKey MissingFieldName MissingEquals MissingValue UnterminatedValue EmptyValue UnexpectedEnd }
+struct bibtex.Error { kind: Error.Kind, at: u64 }
+fn bibtex.Entry.get(entry: Entry, name: str) -> Option<view str> from { entry }
+fn bibtex.parse(src: str) -> Vec<Entry> fails { Error }
+# package binfmt
 const binfmt.CS_SUPERBLOB_MAGIC: u32 = 0xFADE_0CC0
 const binfmt.CS_CODEDIRECTORY_MAGIC: u32 = 0xFADE_0C02
 const binfmt.CS_ADHOC: u32 = 0x0002
@@ -1430,6 +1407,11 @@ const binfmt.DT_NEEDED: i64 = 1
 const binfmt.DT_STRTAB: i64 = 5
 const binfmt.DT_STRSZ: i64 = 10
 const binfmt.DT_SONAME: i64 = 14
+const binfmt.AR_MAGIC_BYTES: u64 = 8
+const binfmt.AR_HEADER_BYTES: u64 = 60
+const binfmt.AR_MAX_NAME_BYTES: u64 = 4_096
+const binfmt.AR_MAX_TOTAL_NAME_BYTES: u64 = 4_194_304
+const binfmt.AR_MAX_MEMBERS: u64 = 100_000
 const binfmt.DT_RELRSZ: i64 = 35
 const binfmt.DT_RELR: i64 = 36
 const binfmt.SHT_NOTE: u32 = 7
@@ -1448,6 +1430,8 @@ struct binfmt.Elf64File { ehdr: Ehdr, phdrs: Vec<Phdr>, shdrs: Vec<Shdr> }
 struct binfmt.DynamicInfo { needed: Vec<str>, soname: Option<str>, has_relr: bool, relr_size: u64 }
 struct binfmt.GlibcNeeds { versions: Vec<str>, max: str }
 struct binfmt.X86IsaNote { present: bool, needed: u32 }
+enum binfmt.ArName { SymbolTable SymbolTable64 StringTable GnuLong { offset: u64 } BsdInline { len: u64 } Short { start: u8, end: u8 } }
+struct binfmt.ArHeader { name: ArName, size: u64 }
 struct binfmt.ArMember { name: str, header_offset: u64, data_offset: u64, size: u64, is_symbol_table: bool, is_string_table: bool }
 struct binfmt.ArArchive { thin: bool, members: Vec<ArMember> }
 fn binfmt.parse_elf64(bytes: [u8]) -> Option<Elf64File>
@@ -1473,6 +1457,8 @@ fn binfmt.declares_x86_64_v3(note: X86IsaNote) -> bool
 fn binfmt.declares_above_baseline(note: X86IsaNote) -> bool
 fn binfmt.align4(v: u64) -> u64
 fn binfmt.align8(v: u64) -> u64
+fn binfmt.parse_ar_header(header: [u8]) -> Option<ArHeader>
+fn binfmt.ar_gnu_name_len(raw: [u8]) -> Option<u64>
 fn binfmt.parse_ar(bytes: [u8]) -> Option<ArArchive>
 fn binfmt.trim_ascii(raw: [u8]) -> str
 fn binfmt.cut_at_newline(name: str) -> str
@@ -1689,6 +1675,17 @@ fn binfmt.pe_checksum(bytes: [u8], checksum_offset: u64) -> u32
 fn binfmt.checksum_finalize(folded: u32, length: u32) -> u32
 fn binfmt.checksum_offset(bytes: [u8]) -> Option<u64>
 fn binfmt.checksum_matches(bytes: [u8], file: PeFile) -> bool
+enum binfmt.Symbols.Bound { Exact Inferred }
+struct binfmt.Symbols.Options { max_file_bytes: u64 = 536_870_912, max_symbols: u64 = 2_000_000, max_name_bytes: u64 = 67_108_864, max_debug_line_bytes: u64 = 16_777_216, include_lines: bool = true }
+struct binfmt.Symbols.Hit { name: str, start: u64, size: u64, bound: Symbols.Bound }
+enum binfmt.Symbols.Error { UnknownFormat Malformed { at: u64 } Stripped { build_id: Vec<u8> } TooLarge { message: str } }
+impl std.Show for Symbols.Error
+struct binfmt.Symbols { .. }
+fn binfmt.Symbols.parse(image: [u8], options: Symbols.Options = Symbols.Options {}) -> Symbols fails { Symbols.Error }
+fn binfmt.Symbols.build_id(s: Symbols) -> [u8] from { s }
+fn binfmt.Symbols.offset_to_vaddr(s: Symbols, file_offset: u64) -> Option<u64>
+fn binfmt.Symbols.find(s: Symbols, vaddr: u64) -> Option<view Symbols.Hit> from { s }
+fn binfmt.Symbols.find_line(s: Symbols, vaddr: u64) -> Option<LineHit>
 enum binfmt.IsaKind { Vex Evex Bmi1 Bmi2 Fma Tzcnt Lzcnt Popcnt Movbe Crc32 Sse3 Ssse3 Sse41 Sse42 Aes Pclmul Sha Adx LegacyExt }
 struct binfmt.IsaHit { at: u64, kind: IsaKind, opcode: u32 }
 struct binfmt.IsaScan { hits: Vec<IsaHit>, instructions: u64, undecodable: u64 }
@@ -1708,6 +1705,7 @@ fn binfmt.find_ascii_strings(bytes: [u8], min_len: u64) -> Vec<FoundString>
 fn binfmt.find_utf16_strings(bytes: [u8], min_len: u64) -> Vec<FoundString>
 fn binfmt.find_strings(bytes: [u8], min_len: u64) -> Vec<FoundString>
 fn binfmt.scan_leaks(bytes: [u8], needles: [str]) -> Vec<LeakFind>
+# package bitmap
 impl std.Default for bitmap.Container
 const bitmap.ARRAY_MAX_LEN: u64 = 4096u64
 const bitmap.BITSET_WORDS: u64 = 1024u64
@@ -1806,6 +1804,7 @@ impl std.Eq for bitmap.Roaring64
 impl std.Hash for bitmap.Roaring64
 impl std.Default for bitmap.Roaring64
 impl std.Show for bitmap.Roaring64
+# package blas
 enum blas.Transpose { NoTrans, Trans }
 enum blas.Error { InvalidStride { inc: u64 }, InvalidLeadingDim { expected: u64, actual: u64 }, BufferTooSmall { expected: u64, actual: u64 }, DimensionOverflow }
 service blas.Blas
@@ -1834,9 +1833,12 @@ fn blas.scale_or_zero_vec_f32(n: u64, beta: f32, mut y: [f32], incy: u64) fails 
 fn blas.scale_or_zero_vec_f64(n: u64, beta: f64, mut y: [f64], incy: u64) fails { Error }
 fn blas.scale_or_zero_matrix_f32(rows: u64, cols: u64, beta: f32, mut c: [f32], ldc: u64,) fails { Error }
 fn blas.scale_or_zero_matrix_f64(rows: u64, cols: u64, beta: f64, mut c: [f64], ldc: u64,) fails { Error }
+# package blas.cblas
 layer blas.cblas.Live: blas.Blas needs { Sys }
 shareable extern service blas.cblas.Sys
+# package blas
 layer blas.Ref: Blas
+# package bls
 const bls.SECRET_KEY_LEN: u64 = 32
 const bls.PUBLIC_KEY_LEN: u64 = 48
 const bls.PUBLIC_KEY_UNCOMPRESSED_LEN: u64 = 96
@@ -1899,6 +1901,7 @@ fn bls.fast_aggregate_verify_with_dst(pks: [PublicKey], msg: [u8], dst: [u8], si
 fn bls.aggregate_verify(scheme: Scheme, pks: [PublicKey], msgs: [[u8]], sig: Signature,) -> () needs { BlstSys } fails { Error }
 fn bls.core_aggregate_verify_with_dst(pks: [PublicKey], msgs: [[u8]], dst: [u8], sig: Signature,) -> () needs { BlstSys } fails { Error }
 shareable extern service bls.BlstSys
+# package brotli
 const brotli.DEFAULT_MAX_OUT: u64 = 67_108_864
 struct brotli.EncodeOptions { quality: u8 = 4, window_log: u8 = 22 }
 fn brotli.EncodeOptions.default() -> EncodeOptions
@@ -1917,6 +1920,7 @@ struct brotli.BlockState { ntypes: u64, current: u64, previous: u64, count: u64,
 struct brotli.Decoder { bits: Bits, window: u64, max_out: u64, base: u64, dist: [u64; 4], p1: u8, p2: u8 }
 fn brotli.Decoder.new(max_out: u64, base: u64) -> Decoder
 struct brotli.TrSpec { kind: u8, prefix: u16, prefix_len: u8, suffix: u16, suffix_len: u8 }
+# package bsqlite.cabi
 const bsqlite.cabi.ABI_READER: u32 = 1
 const bsqlite.cabi.ABI_WRITER: u32 = 6
 const bsqlite.cabi.ABI_INTEGER: u32 = 1
@@ -1999,6 +2003,7 @@ fn bsqlite.cabi.c_bs_errinfo(handle: u64, mut primary: i32, mut extended: i32, m
 fn bsqlite.cabi.c_bs_bind_parameter_name(stmt: u64, index: u32, mut out: [u8], mut needed: u64) -> i32
 fn bsqlite.cabi.c_bs_bind_parameter_index(stmt: u64, name: [u8], mut index: u32) -> i32
 fn bsqlite.cabi.c_bs_export_db(db: u64, mut out: [u8], mut needed: u64) -> i32
+# package bsqlite
 linear struct bsqlite.Database { .. }
 fn bsqlite.Database.open_with_key(path: str, key: std.crypto.SipKey) -> Database needs { std.sys.Fs } fails { Error }
 fn bsqlite.Database.open(path: str) -> Database needs { std.sys.Fs } fails { Error }
@@ -2036,8 +2041,8 @@ fn bsqlite.RowSet.cell(r: RowSet, row: u64, column: u64) -> Option<view OwnedVal
 fn bsqlite.Parser.parameter(mut p: Parser, t: Token) -> u64 fails { Error }
 fn bsqlite.Database.query_params(mut db: Database, sql: str, params: [OwnedVal]) -> RowSet needs { std.sys.Fs } fails { Error }
 fn bsqlite.Database.query(mut db: Database, sql: str) -> RowSet needs { std.sys.Fs } fails { Error }
-fn bsqlite.Database.write_tsv_params(mut db: Database, sql: str, params: [OwnedVal], header: bool, fd: i32) -> Outcome needs { std.sys.Fs } fails { Error }
-fn bsqlite.Database.write_tsv(mut db: Database, sql: str, header: bool, fd: i32) -> Outcome needs { std.sys.Fs } fails { Error }
+fn bsqlite.Database.write_tsv_params(mut db: Database, sql: str, params: [OwnedVal], header: bool, fd: std.os.Fd,) -> Outcome needs { std.sys.Fs } fails { Error }
+fn bsqlite.Database.write_tsv(mut db: Database, sql: str, header: bool, fd: std.os.Fd,) -> Outcome needs { std.sys.Fs } fails { Error }
 enum bsqlite.Error { Io, Truncated, Corrupt, InvalidHeader, Unsupported, Sql { at: u64 }, NotFound, Usage, Ambiguous, IntegerOverflow, ResourceLimit, Full, BrokenPipe, Busy, Constraint, Mismatch, Transaction, UnseededRandom }
 enum bsqlite.ConstraintKind { Check, ForeignKey, NotNull, PrimaryKey, Trigger, Unique, RowId, DataType }
 fn bsqlite.error_text(e: Error) -> str
@@ -2139,7 +2144,7 @@ fn bsqlite.Database.open_memory_rw_with_key(key: std.crypto.SipKey) -> Database 
 fn bsqlite.Database.open_memory_rw() -> Database needs { std.sys.Fs } fails { Error }
 fn bsqlite.Database.export_bytes(mut db: Database) -> Vec<u8> needs { std.sys.Fs } fails { Error }
 struct bsqlite.Output { destination: Destination = .Tsv, cells: Vec<OwnedVal> = [], returning: Spool = spool_new(), buf: std.bytes.Bytes, scratch: str = "", spill: Option<Spill> = .None, spilled: u64 = 0, sent: u64 = 0, sealed: u64 = 0, last_size: u64 = 0, repeats: Vec<RepeatSpan> = [] }
-struct bsqlite.Spill { reader: i32, writer: i32 }
+struct bsqlite.Spill { .. }
 fn bsqlite.Output.memory() -> Output
 fn bsqlite.Output.staged(scratch: str) -> Output
 fn bsqlite.Spill.open(dir: str) -> Spill needs { std.sys.Fs } fails { Error }
@@ -2148,7 +2153,7 @@ fn bsqlite.Output.block_size(out: Output) -> u64
 fn bsqlite.Output.flush_ready(mut out: Output) needs { std.sys.Fs } fails { Error }
 fn bsqlite.Output.ensure_room(mut out: Output, len: u64) needs { std.sys.Fs } fails { Error }
 fn bsqlite.Output.settle_number(mut out: Output, start: u64) needs { std.sys.Fs } fails { Error }
-fn bsqlite.Output.publish(mut out: Output, fd: i32) needs { std.sys.Fs } fails { Error }
+fn bsqlite.Output.publish(mut out: Output, fd: std.os.Fd) needs { std.sys.Fs } fails { Error }
 fn bsqlite.Output.publish_stdio(mut out: Output) needs { std.sys.Fs, std.sys.Stdio } fails { Error }
 enum bsqlite.Destination { Tsv, Typed, Discard }
 struct bsqlite.Arm { op: SetOp, sql: str, base: Option<u64> = .None, after_with: bool = false }
@@ -2219,8 +2224,8 @@ fn bsqlite.internal.next_sql(b: [u8], start: u64) -> (u64, u64) fails { Error }
 enum bsqlite.PragmaOp { JournalMode, SetJournalMode(MainMode), Synchronous, SetSynchronous(SyncPolicy), WalAutocheckpoint, SetWalAutocheckpoint(u64), WalCheckpoint(Checkpoint), PageSize, SetPageSize(u64), PageCount, FreelistCount, SchemaVersion, UserVersion, SetUserVersion(u32), ApplicationId, SetApplicationId(u32), Encoding, ForeignKeys, SetForeignKeys(bool), DeferForeignKeys, SetDeferForeignKeys(bool), RecursiveTriggers, SetRecursiveTriggers(bool), ForeignKeyCheck, ForeignKeyCheckTable(str), ForeignKeyList(Option<str>), CacheSize, SetCacheSize(i64), TableInfo(Option<str>), TableXInfo(Option<str>), IndexList(Option<str>), IndexInfo(Option<str>), IndexXInfo(Option<str>), DatabaseList, BusyTimeout, SetBusyTimeout(i64), IntegrityCheck, LockingMode, SetLockingMode(bool), Fullfsync, SetFullfsync(bool), TempStore, SetTempStore(u8), MmapSize, Threads, TrustedSchema, SetTrustedSchema(bool), BsqliteFastPaths, SetBsqliteFastPaths(bool) }
 fn bsqlite.PragmaOp.writes(op: PragmaOp) -> bool
 fn bsqlite.internal.parse_pragma(sql: [u8]) fails { Error }
-fn bsqlite.execute_script(path: str, sql: str, header: bool, fd: i32) -> Outcome needs { std.sys.Fs } fails { Error }
-fn bsqlite.execute_script_in(path: str, sql: str, header: bool, fd: i32, scratch: str) -> Outcome needs { std.sys.Fs } fails { Error }
+fn bsqlite.execute_script(path: str, sql: str, header: bool, fd: std.os.Fd,) -> Outcome needs { std.sys.Fs } fails { Error }
+fn bsqlite.execute_script_in(path: str, sql: str, header: bool, fd: std.os.Fd, scratch: str,) -> Outcome needs { std.sys.Fs } fails { Error }
 fn bsqlite.execute_script_stdio(path: str, sql: str, header: bool, scratch: str) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Error }
 enum bsqlite.StepResult { Row, Done }
 linear struct bsqlite.Statement { .. }
@@ -2388,6 +2393,7 @@ fn bsqlite.OwnedVal.as_f64(v: OwnedVal) -> Option<f64>
 fn bsqlite.OwnedVal.as_str(v: OwnedVal) -> Option<str>
 fn bsqlite.OwnedVal.as_blob(v: OwnedVal) -> Option<[u8]>
 fn bsqlite.OwnedVal.as_bool(v: OwnedVal) -> Option<bool>
+# package cache
 struct cache.Cache<K, V> { .. }
 fn cache.Cache.new<K: Eq + Hash, V>(config: Config) -> Cache<K, V> fails { Error }
 fn cache.Cache.len<K, V>(c: Cache<K, V>) -> u64
@@ -2497,6 +2503,7 @@ struct cache.Config { max_entries: u64 = 0, max_weight: u64 = 0, ttl_ns: u64 = 0
 enum cache.Error { InvalidConfig }
 fn cache.Config.validate(config: Config) fails { Error }
 struct cache.Stats { entries: u64, weight: u64, hits: u64, misses: u64, inserts: u64, updates: u64, evicted_capacity: u64, evicted_expired: u64, rejected_oversized: u64, rejected_admission: u64, removed: u64 }
+# package cbor
 struct cbor.Decoder { .. }
 fn cbor.Decoder.new(data: [u8], options: Options) -> Decoder fails { Error }
 fn cbor.Decoder.standard(data: [u8]) -> Decoder fails { Error }
@@ -2673,6 +2680,7 @@ fn cbor.Encoder.value(mut enc: Encoder, v: Value) fails { Error }
 fn cbor.Encoder.value_deterministic(mut enc: Encoder, v: Value) fails { Error }
 fn cbor.encode(v: Value) -> Vec<u8> fails { Error }
 fn cbor.encode_deterministic(v: Value) -> Vec<u8> fails { Error }
+# package color
 struct color.Rgb { r: f32, g: f32, b: f32 }
 struct color.Rgba { r: f32, g: f32, b: f32, a: f32 }
 fn color.Rgb.new(r: f32, g: f32, b: f32) -> Rgb
@@ -2735,6 +2743,7 @@ fn color.Primaries.to_xyz(p: Primaries) -> ColorMatrix
 fn color.Primaries.conversion(src: Primaries, dst: Primaries) -> ColorMatrix
 fn color.ColorMatrix.to_linear_srgb(to_xyz: ColorMatrix, white: [f64; 3]) -> Option<ColorMatrix>
 fn color.white_balance(kelvin: f32, tint: f32) -> ColorMatrix
+# package config
 struct config.ConfigAttrs { key: str = "", env: str = "" }
 trait config.Value
 fn config.Value.from_config(raw: str, key: str, origin: Origin) -> Self from {} fails { Error }
@@ -2810,6 +2819,7 @@ fn config.Snapshot.len(s: Snapshot) -> u64
 fn config.Snapshot.is_empty(s: Snapshot) -> bool
 fn config.parse_toml_config(text: str, source_name: str) -> Snapshot fails { Error }
 fn config.load_toml_file(path: str, optional: bool = false) -> Snapshot needs { std.sys.Fs } fails { Error }
+# package blood_core
 struct blood_core.WorkspacePath { .. }
 fn blood_core.WorkspacePath.parse(text: str) -> Option<WorkspacePath>
 fn blood_core.WorkspacePath.text(path: WorkspacePath) -> view str from { path }
@@ -2846,7 +2856,7 @@ fn blood_core.ContentDigest.zero() -> ContentDigest
 fn blood_core.ContentDigest.is_zero(h: ContentDigest) -> bool
 fn blood_core.ContentDigest.append_le(h: ContentDigest, mut out: std.bytes.Bytes)
 fn blood_core.ContentDigest.load_le(raw: [u8], at: u64) -> Option<ContentDigest>
-const blood_core.CACHE_FORMAT: u32 = 47
+const blood_core.CACHE_FORMAT: u32 = 52
 struct blood_core.CacheSpace { toolchain: ContentDigest, format: u32 }
 struct blood_core.DomainDigest { space: CacheSpace, policy: ContentDigest }
 fn blood_core.domain(space: CacheSpace, rules: ContentDigest, target_options: ContentDigest, runtime: ContentDigest) -> DomainDigest
@@ -2918,6 +2928,7 @@ trait blood_core.Catalog
 fn blood_core.Catalog.definitions(store: Self, at: Snapshot) -> Vec<DefEntry> from {} fails { SourceFault }
 fn blood_core.Catalog.assets(store: Self, at: Snapshot) -> Vec<AssetEntry> from {} fails { SourceFault }
 fn blood_core.Catalog.blob(store: Self, id: ContentDigest) -> [u8] from { store } fails { SourceFault }
+# package crypto
 linear struct crypto.aes_gcm.Key { .. }
 impl std.Show for crypto.aes_gcm.Key
 fn crypto.aes_gcm.Key.from_bytes(bytes: [u8]) -> Key fails { crypto.Error }
@@ -2934,8 +2945,10 @@ enum crypto.argon2.Variant { Argon2d, Argon2i, Argon2id }
 struct crypto.argon2.Params { mem_kib: u32 = 65_536, iterations: u32 = 3, parallelism: u32 = 4, variant: Variant = Variant.Argon2id }
 fn crypto.argon2.hash_into(password: [u8], salt: [u8], params: Params, mut out: [u8],) needs { crypto.Crypto } fails { crypto.Error }
 fn crypto.argon2.hash(password: [u8], salt: [u8], params: Params = Params {}, out_len: u64 = 32,) -> Vec<u8> needs { crypto.Crypto } fails { crypto.Error }
+# package crypto.awslc
 layer crypto.awslc.Live: crypto.Crypto needs { Sys }
 shareable extern service crypto.awslc.Sys
+# package crypto
 linear struct crypto.ed25519.SecretKey { .. }
 impl std.Show for crypto.ed25519.SecretKey
 fn crypto.ed25519.SecretKey.new(seed: [u8; 32]) -> SecretKey
@@ -2955,9 +2968,52 @@ fn crypto.ed25519.Signature.to_bytes(signature: Signature) -> [u8; 64]
 fn crypto.hmac.sha256(key: [u8], data: [u8]) -> [u8; 32] needs { crypto.Crypto } fails { crypto.Error }
 fn crypto.hmac.sha384(key: [u8], data: [u8]) -> [u8; 48] needs { crypto.Crypto } fails { crypto.Error }
 fn crypto.hmac.sha512(key: [u8], data: [u8]) -> [u8; 64] needs { crypto.Crypto } fails { crypto.Error }
+linear struct crypto.p256.SecretKey { .. }
+impl std.Show for crypto.p256.SecretKey
+fn crypto.p256.SecretKey.from_bytes(bytes: [u8]) -> SecretKey fails { crypto.Error }
+fn crypto.p256.SecretKey.public_key(sk: SecretKey) -> PublicKey needs { crypto.Crypto } fails { crypto.Error }
+fn crypto.p256.SecretKey.sign(sk: SecretKey, message: [u8]) -> Signature needs { crypto.Crypto } fails { crypto.Error }
+fn crypto.p256.SecretKey.wipe(move sk: SecretKey)
+struct crypto.p256.PublicKey { .. }
+fn crypto.p256.PublicKey.from_xy(x: [u8], y: [u8]) -> PublicKey fails { crypto.Error }
+fn crypto.p256.PublicKey.from_uncompressed(bytes: [u8]) -> PublicKey fails { crypto.Error }
+fn crypto.p256.PublicKey.to_xy(pk: PublicKey) -> [u8; 64]
+fn crypto.p256.PublicKey.to_uncompressed(pk: PublicKey) -> [u8; 65]
+fn crypto.p256.PublicKey.verify(pk: PublicKey, message: [u8], signature: Signature,) -> bool needs { crypto.Crypto } fails { crypto.Error }
+struct crypto.p256.Signature { .. }
+fn crypto.p256.Signature.from_bytes(bytes: [u8]) -> Signature fails { crypto.Error }
+fn crypto.p256.Signature.to_bytes(sig: Signature) -> [u8; 64]
+linear struct crypto.p384.SecretKey { .. }
+impl std.Show for crypto.p384.SecretKey
+fn crypto.p384.SecretKey.from_bytes(bytes: [u8]) -> SecretKey fails { crypto.Error }
+fn crypto.p384.SecretKey.public_key(sk: SecretKey) -> PublicKey needs { crypto.Crypto } fails { crypto.Error }
+fn crypto.p384.SecretKey.sign(sk: SecretKey, message: [u8]) -> Signature needs { crypto.Crypto } fails { crypto.Error }
+fn crypto.p384.SecretKey.wipe(move sk: SecretKey)
+struct crypto.p384.PublicKey { .. }
+fn crypto.p384.PublicKey.from_xy(x: [u8], y: [u8]) -> PublicKey fails { crypto.Error }
+fn crypto.p384.PublicKey.from_uncompressed(bytes: [u8]) -> PublicKey fails { crypto.Error }
+fn crypto.p384.PublicKey.to_xy(pk: PublicKey) -> [u8; 96]
+fn crypto.p384.PublicKey.to_uncompressed(pk: PublicKey) -> [u8; 97]
+fn crypto.p384.PublicKey.verify(pk: PublicKey, message: [u8], signature: Signature,) -> bool needs { crypto.Crypto } fails { crypto.Error }
+struct crypto.p384.Signature { .. }
+fn crypto.p384.Signature.from_bytes(bytes: [u8]) -> Signature fails { crypto.Error }
+fn crypto.p384.Signature.to_bytes(sig: Signature) -> [u8; 96]
 fn crypto.pbkdf2.sha256_into(password: [u8], salt: [u8], iterations: u32, mut out: [u8],) needs { crypto.Crypto } fails { crypto.Error }
 fn crypto.pbkdf2.sha256(password: [u8], salt: [u8], iterations: u32, out_len: u64,) -> Vec<u8> needs { crypto.Crypto } fails { crypto.Error }
-enum crypto.Error { AuthFailed, InputTooLong, InvalidKeyLength, InvalidNonceLength, InvalidSignatureLength, InvalidOutputLength, InvalidParams, Unsupported, Backend }
+enum crypto.rsa.Digest { Sha256, Sha384, Sha512 }
+enum crypto.rsa.Padding { Pkcs1v15, Pss }
+struct crypto.rsa.PublicKey { .. }
+fn crypto.rsa.PublicKey.from_components(modulus: [u8], exponent: [u8]) -> PublicKey fails { crypto.Error }
+fn crypto.rsa.PublicKey.modulus(pk: PublicKey) -> [u8] from { pk }
+fn crypto.rsa.PublicKey.exponent(pk: PublicKey) -> [u8] from { pk }
+fn crypto.rsa.PublicKey.verify(pk: PublicKey, padding: Padding, digest: Digest, message: [u8], signature: [u8],) -> bool needs { crypto.Crypto } fails { crypto.Error }
+linear struct crypto.rsa.SecretKey { .. }
+impl std.Show for crypto.rsa.SecretKey
+fn crypto.rsa.SecretKey.from_pkcs8_der(der: [u8]) -> SecretKey fails { crypto.Error }
+fn crypto.rsa.SecretKey.public_key(sk: SecretKey) -> PublicKey needs { crypto.Crypto } fails { crypto.Error }
+fn crypto.rsa.SecretKey.sign(sk: SecretKey, padding: Padding, digest: Digest, message: [u8],) -> Vec<u8> needs { crypto.Crypto } fails { crypto.Error }
+fn crypto.rsa.SecretKey.wipe(move sk: SecretKey)
+enum crypto.Error { AuthFailed, InputTooLong, InvalidKey, InvalidKeyLength, InvalidNonceLength, InvalidSignatureLength, InvalidOutputLength, InvalidParams, Unsupported, Backend }
 shareable service crypto.Crypto
 fn crypto.Crypto.hmac_sha256(key: [u8], data: [u8]) -> [u8; 32] fails { Error }
 fn crypto.Crypto.hmac_sha384(key: [u8], data: [u8]) -> [u8; 48] fails { Error }
@@ -2969,7 +3025,18 @@ fn crypto.Crypto.ed25519_sign(seed: [u8], message: [u8]) -> [u8; 64] fails { Err
 fn crypto.Crypto.ed25519_verify(public_key: [u8; 32], message: [u8], signature: [u8; 64]) -> bool
 fn crypto.Crypto.aes_gcm_seal_into(key: [u8], nonce: [u8; 12], aad: [u8], plain: [u8], mut out: Vec<u8>,) fails { Error }
 fn crypto.Crypto.aes_gcm_open_into(key: [u8], nonce: [u8; 12], aad: [u8], sealed: [u8], mut out: Vec<u8>,) fails { Error }
+fn crypto.Crypto.rsa_verify(modulus: [u8], exponent: [u8], padding: crypto.rsa.Padding, digest: crypto.rsa.Digest, message: [u8], signature: [u8],) -> bool fails { Error }
+fn crypto.Crypto.rsa_sign(pkcs8_der: [u8], padding: crypto.rsa.Padding, digest: crypto.rsa.Digest, message: [u8],) -> Vec<u8> fails { Error }
+fn crypto.Crypto.rsa_public_key(pkcs8_der: [u8]) -> (Vec<u8>, Vec<u8>) fails { Error }
+fn crypto.Crypto.p256_public_key(scalar: [u8]) -> [u8; 64] fails { Error }
+fn crypto.Crypto.p256_sign(scalar: [u8], message: [u8]) -> [u8; 64] fails { Error }
+fn crypto.Crypto.p256_verify(public_xy: [u8; 64], message: [u8], signature: [u8; 64]) -> bool fails { Error }
+fn crypto.Crypto.p384_public_key(scalar: [u8]) -> [u8; 96] fails { Error }
+fn crypto.Crypto.p384_sign(scalar: [u8], message: [u8]) -> [u8; 96] fails { Error }
+fn crypto.Crypto.p384_verify(public_xy: [u8; 96], message: [u8], signature: [u8; 96]) -> bool fails { Error }
+layer crypto.Disabled: Crypto
 layer crypto.Unaudited: Crypto
+# package csv
 impl csv.Checkpoints for csv.NoopSink
 impl csv.Checkpoints for Vec<u64>
 fn csv.index_rows_prefix(data: [u8], start_at: u64, start_line: u64, o: Options, eof: bool, stride: u64, row_base: u64, abs_base: u64, mut offsets: Vec<u64>,) -> CountResult fails { Error }
@@ -3069,23 +3136,19 @@ fn csv.QuotedSink.on_quoted_row(mut s: Self, raw: [u8], has_quote: bool, row: Ro
 fn csv.QuotedSink.rollback_row(mut s: Self)
 fn csv.StreamReader.feed_projected<S: QuotedSink + PlainSink + FieldSink>(mut r: StreamReader, chunk: [u8], mut sink: S) -> ScanStats fails { Error }
 fn csv.chunk_cut(data: [u8]) -> u64
-fn decimal.Decimal.add_with(a: Decimal, b: Decimal, rounding: Rounding) -> Decimal fails { std.Overflow }
-fn decimal.Decimal.sub_with(a: Decimal, b: Decimal, rounding: Rounding) -> Decimal fails { std.Overflow }
-fn decimal.Decimal.checked_add(a: Decimal, b: Decimal) -> Decimal fails { std.Overflow }
-fn decimal.Decimal.checked_sub(a: Decimal, b: Decimal) -> Decimal fails { std.Overflow }
+# package decimal
+fn decimal.Decimal.checked_add(a: Decimal, b: Decimal, rounding: Rounding = .HalfEven,) -> Decimal fails { std.Overflow }
+fn decimal.Decimal.checked_sub(a: Decimal, b: Decimal, rounding: Rounding = .HalfEven,) -> Decimal fails { std.Overflow }
 fn decimal.Decimal.saturating_add(a: Decimal, b: Decimal) -> Decimal
 fn decimal.Decimal.saturating_sub(a: Decimal, b: Decimal) -> Decimal
-fn decimal.Decimal.mul_with(a: Decimal, b: Decimal, rounding: Rounding) -> Decimal fails { std.Overflow }
-fn decimal.Decimal.checked_mul(a: Decimal, b: Decimal) -> Decimal fails { std.Overflow }
+fn decimal.Decimal.checked_mul(a: Decimal, b: Decimal, rounding: Rounding = .HalfEven,) -> Decimal fails { std.Overflow }
 fn decimal.Decimal.saturating_mul(a: Decimal, b: Decimal) -> Decimal
 fn decimal.Decimal.mul_rounded(a: Decimal, b: Decimal, target_scale: u8, rounding: Rounding) -> Decimal fails { InvalidScale, std.Overflow }
-fn decimal.Decimal.div_with(a: Decimal, b: Decimal, rounding: Rounding) -> Decimal fails { std.DivByZero, std.Overflow }
-fn decimal.Decimal.checked_div(a: Decimal, b: Decimal) -> Decimal fails { std.DivByZero, std.Overflow }
+fn decimal.Decimal.checked_div(a: Decimal, b: Decimal, rounding: Rounding = .HalfEven,) -> Decimal fails { std.DivByZero, std.Overflow }
 fn decimal.Decimal.div_exact(a: Decimal, b: Decimal) -> Decimal fails { std.DivByZero, std.Overflow, Inexact }
 fn decimal.Decimal.div_rounded(a: Decimal, b: Decimal, target_scale: u8, rounding: Rounding,) -> Decimal fails { InvalidScale, std.DivByZero, std.Overflow }
 fn decimal.Decimal.checked_rem(a: Decimal, b: Decimal) -> Decimal fails { std.DivByZero }
-fn decimal.Decimal.round_dp_with(x: Decimal, dp: u8, rounding: Rounding) -> Decimal fails { std.Overflow }
-fn decimal.Decimal.round_dp(x: Decimal, dp: u8) -> Decimal fails { std.Overflow }
+fn decimal.Decimal.round_dp(x: Decimal, dp: u8, rounding: Rounding = .HalfEven,) -> Decimal fails { std.Overflow }
 fn decimal.Decimal.round(x: Decimal) -> Decimal fails { std.Overflow }
 fn decimal.Decimal.floor(x: Decimal) -> Decimal fails { std.Overflow }
 fn decimal.Decimal.ceil(x: Decimal) -> Decimal fails { std.Overflow }
@@ -3098,12 +3161,8 @@ fn decimal.Decimal.format_into(x: Decimal, mut out: [u8]) -> u64 fails { std.Ove
 fn decimal.Decimal.format_fixed_into(x: Decimal, dp: u8, rounding: Rounding, mut out: [u8]) -> u64 fails { InvalidScale, std.Overflow }
 fn decimal.Decimal.format_scientific_into(x: Decimal, mut out: [u8]) -> u64 fails { std.Overflow }
 fn decimal.Decimal.to_str(x: Decimal) -> str
-fn decimal.Decimal.parse_bytes_with(src: [u8], rounding: Rounding) -> Decimal fails { std.Malformed, std.Overflow }
-fn decimal.Decimal.parse_bytes(src: [u8]) -> Decimal fails { std.Malformed, std.Overflow }
-fn decimal.Decimal.parse(s: str) -> Decimal fails { std.Malformed, std.Overflow }
-fn decimal.Decimal.parse_with(s: str, rounding: Rounding) -> Decimal fails { std.Malformed, std.Overflow }
-fn decimal.Decimal.parse_bytes_exact(src: [u8]) -> Decimal fails { std.Malformed, std.Overflow, Inexact }
-fn decimal.Decimal.parse_exact(s: str) -> Decimal fails { std.Malformed, std.Overflow, Inexact }
+fn decimal.Decimal.parse(input: [u8], rounding: Rounding = .HalfEven,) -> Decimal fails { std.Malformed, std.Overflow }
+fn decimal.Decimal.parse_exact(input: [u8]) -> Decimal fails { std.Malformed, std.Overflow, Inexact }
 fn decimal.Decimal.to_le_bytes(x: Decimal) -> [u8; 16]
 fn decimal.Decimal.from_le_bytes(bytes: [u8; 16]) -> Decimal fails { std.Malformed }
 fn decimal.Decimal.to_be_bytes(x: Decimal) -> [u8; 16]
@@ -3113,7 +3172,6 @@ fn decimal.Decimal.from_be_slice_exact(bytes: [u8]) -> Decimal fails { std.Malfo
 fn decimal.Decimal.write_le_into(x: Decimal, mut out: [u8]) -> u64 fails { std.Overflow }
 fn decimal.Decimal.write_be_into(x: Decimal, mut out: [u8]) -> u64 fails { std.Overflow }
 fn decimal.Decimal.to_json_number(x: Decimal, mut out: [u8], mut at: u64)
-fn decimal.Decimal.encode_json_number(x: Decimal) -> str
 impl std.Json for decimal.Decimal
 const decimal.Decimal.MAX_SCALE: u8 = 28u8
 const decimal.Decimal.MAX_STR_LEN: u64 = 31u64
@@ -3173,6 +3231,7 @@ fn decimal.Decimal.ge(a: Decimal, b: Decimal) -> bool
 fn decimal.Decimal.min(a: Decimal, b: Decimal) -> Decimal
 fn decimal.Decimal.max(a: Decimal, b: Decimal) -> Decimal
 fn decimal.Decimal.clamp(x: Decimal, lo: Decimal, hi: Decimal) -> Decimal requires lo.le(hi)
+# package diff
 enum diff.Space { Exact, Trailing, Change, All }
 enum diff.Algorithm { Standard, Minimal }
 struct diff.Options { space: Space = .Exact, ignore_case: bool = false, ignore_blank: bool = false, algorithm: Algorithm = .Standard }
@@ -3326,6 +3385,24 @@ fn diff.Rows.push(mut w: Rows, mut out: std.bytes.Bytes, d: [u8], starts: [u64],
 struct diff.Unified { .. }
 fn diff.Unified.new() -> Unified
 fn diff.Unified.push(mut w: Unified, mut out: std.bytes.Bytes, a: [u8], b: [u8], c: Comparison, h: Section, base: u64, p: Presentation, limit: u64) -> bool
+# package epub
+const epub.MIMETYPE: str = "application/epub+zip"
+const epub.CONTAINER_PATH: str = "META-INF/container.xml"
+struct epub.Options { max_entries: u64 = zip.DEFAULT_MAX_ENTRIES, max_archive_bytes: u64 = zip.DEFAULT_MAX_ARCHIVE_BYTES, max_entry_bytes: u64 = zip.DEFAULT_MAX_ENTRY_BYTES, max_inflated_bytes: u64 = zip.DEFAULT_MAX_INFLATED_BYTES, max_inflate_bytes: u64 = zip.DEFAULT_MAX_INFLATE_BYTES, max_manifest_items: u64 = 16_384, max_spine_items: u64 = 16_384, max_spine_bytes: u64 = 134_217_728, max_metadata_bytes: u64 = 1_048_576, max_manifest_path_bytes: u64 = 4_194_304 }
+enum epub.Error { Zip(zip.Error) Xml(xml.Error) InvalidMimetype MissingRootfile InvalidPath DuplicateManifestId TooManyManifestItems TooManySpineItems EmptySpine MissingManifestItem DuplicateSpinePath SpineTooLarge MetadataTooLarge ManifestPathTooLarge }
+struct epub.Metadata { identifier: str = "urn:uuid:00000000-0000-0000-0000-000000000000", title: str = "Document", language: str = "en", creators: Vec<str> = [], publisher: str = "", date: str = "", description: str = "" }
+struct epub.ManifestItem { id: str, href: str, media_type: str, path: str, properties: str }
+struct epub.Chapter { id: str, href: str, media_type: str, path: str, bytes: Vec<u8> }
+struct epub.Book { .. }
+fn epub.Book.open(data: [u8], options: Options = Options {}) -> Book fails { Error }
+fn epub.Book.metadata(book: Book) -> view Metadata from { book }
+fn epub.Book.manifest(book: Book) -> [ManifestItem] from { book }
+fn epub.Book.chapters(book: Book) -> [Chapter] from { book }
+fn epub.Book.package_path(book: Book) -> view str from { book }
+fn epub.Book.read_resource(book: Book, path: str) -> Vec<u8> fails { Error }
+struct epub.Chapter.Input { title: view str, xhtml: [u8] }
+fn epub.encode(metadata: Metadata, chapters: [Chapter.Input]) -> Vec<u8> fails { Error }
+# package ffv1
 fn ffv1.configuration() -> Vec<u8>
 enum ffv1.Error { Truncated, Malformed, ChecksumMismatch, Unsupported, InvalidSize, InvalidBuffer }
 enum ffv1.PixelFormat { Gray8, Ya8p, Yuv420p, Yuv422p, Yuv444p, Yuva420p, Yuva422p, Yuva444p, Rgb8, Rgba8, Gray10le, Ya10ple, Yuv420p10le, Yuv422p10le, Yuv444p10le, Yuva420p10le, Yuva422p10le, Yuva444p10le, Gray12le, Ya12ple, Yuv420p12le, Yuv422p12le, Yuv444p12le, Yuva420p12le, Yuva422p12le, Yuva444p12le, Gray16le, Ya16ple, Yuv420p16le, Yuv422p16le, Yuv444p16le, Yuva420p16le, Yuva422p16le, Yuva444p16le, Rgb10le, Rgba10le, Rgb12le, Rgba12le, Rgb16le, Rgba16le }
@@ -3350,6 +3427,7 @@ fn ffv1.Encoder.reset(mut e: Encoder)
 fn ffv1.Encoder.encode_into(mut e: Encoder, pixels: [u8], mut packet: Vec<u8>) fails { Error }
 fn ffv1.Encoder.encode(mut e: Encoder, pixels: [u8]) -> Vec<u8> fails { Error }
 fn ffv1.encode(size: Size, yuv420p: [u8]) -> Vec<u8> fails { Error }
+# package flac
 fn flac.Decoder.decode_frame_into(mut d: Decoder, packet: [u8], mut pcm: Vec<u8>) -> FrameInfo fails { Error }
 fn flac.decode_into(data: [u8], max_bytes: u64, mut pcm: Vec<u8>) -> Format fails { Error }
 struct flac.Encoder { .. }
@@ -3380,6 +3458,7 @@ fn flac.Decoder.max_frame_bytes(d: Decoder) -> u64
 fn flac.Decoder.decode_frame(mut d: Decoder, packet: [u8]) -> Frame fails { Error }
 fn flac.probe(data: [u8]) -> Info fails { Error }
 fn flac.decode(data: [u8], max_bytes: u64) -> Audio fails { Error }
+# package fuzzy
 enum fuzzy.CaseMode { Smart, Sensitive, Insensitive }
 enum fuzzy.CaseFold { Sensitive, Fold }
 struct fuzzy.Match { score: i64, positions: Vec<u64> }
@@ -3419,6 +3498,7 @@ fn fuzzy.Matcher.anchored_score(mut m: Matcher, slot: AnchorSlot, line: [u8], an
 fn fuzzy.exact_at(needle: str, line: str, mode: CaseMode) -> Option<u64>
 fn fuzzy.anchored(needle: str, line: str, mode: CaseMode, anchor: Anchor) -> Option<i64>
 fn fuzzy.Matcher.rank_lines(mut m: Matcher, query: str, lines: [str], limit: u64, mode: QueryMode) -> Vec<Ranked>
+# package gguf
 const gguf.MAGIC_LE: u32 = 0x4655_4747
 const gguf.DEFAULT_ALIGNMENT: u64 = 32
 const gguf.MAX_ALIGNMENT: u64 = 65_536
@@ -3493,11 +3573,13 @@ fn gguf.get_bool(buf: [u8], key: str) -> Option<bool>
 fn gguf.get_str_span(buf: [u8], key: str) -> Option<Span>
 fn gguf.get_str(buf: [u8], key: str) -> Option<str>
 fn gguf.get_array_info(buf: [u8], key: str) -> Option<ArrayInfo>
+# package git.config
 struct git.config.Section { from: u64, to: u64, has_subsection: bool }
 enum git.config.Item { Section(Section) BareKey { from: u64, to: u64 } Key { from: u64, to: u64 } }
 fn git.config.next_item(data: [u8], mut at: u64) -> Option<Item> fails { std.Malformed }
 fn git.config.scan_value_into(data: [u8], mut at: u64, mut out: Vec<u8>) fails { std.Malformed }
 fn git.config.skip_value(data: [u8], mut at: u64) fails { std.Malformed }
+# package git
 enum git.diff.DeltaKind { Added Deleted Modified TypeChanged }
 struct git.diff.FileDiff { path: str, kind: DeltaKind, old_mode: u32, new_mode: u32, old_oid: Option<git.Oid>, new_oid: Option<git.Oid> }
 struct git.diff.TreeDiffOptions { prefix: str = "" }
@@ -3711,6 +3793,7 @@ fn git.status.Entry.xy(e: Entry) -> str
 struct git.status.Options { include_untracked: bool = true, include_ignored: bool = false, respect_ignore: bool = true, recurse_untracked_dirs: bool = true }
 fn git.status.Options.default() -> Options
 fn git.status.status(repo: git.Repo, options: Options,) -> Vec<Entry> needs { std.sys.Fs } fails { git.Error, std.sys.IoError }
+# package gpu
 struct gpu.CacheKey { lo: u64, hi: u64 }
 fn gpu.CacheKey.from_u64(value: u64) -> CacheKey
 fn gpu.CacheKey.from_digest(digest: [u8; 32]) -> CacheKey
@@ -3945,6 +4028,7 @@ impl gpu.SimIndexed for gpu.SimObj
 impl gpu.SimIndexed for gpu.SimBindSet
 impl gpu.SimIndexed for gpu.SimEncoder
 impl gpu.SimIndexed for gpu.SimRenderPipe
+# package grammar
 fn grammar.bg_abi_version() -> u32
 fn grammar.bg_vocab_new(offsets: [u32], data: [u8], stop_ids: [u32], dialect: u32) -> u64
 fn grammar.bg_vocab_new_ex(offsets: [u32], data: [u8], stop_ids: [u32], special_ids: [u32], logits_vocab_size: u32, flags: u32, dialect: u32,) -> u64
@@ -3985,6 +4069,7 @@ fn grammar.bg_matcher_verify_draft(matcher_h: u64, draft_tokens: [i32], mut out_
 fn grammar.bg_accept_and_fill_batch(matcher_handles: [u64], accepted_tokens: [i32], mut out_bitmasks: [u32], row_stride_words: u32,) -> i32
 fn grammar.bg_accept_and_fill_batch_flags(matcher_handles: [u64], accepted_tokens: [i32], mut out_bitmasks: [u32], row_stride_words: u32, mut out_accepted: [u8],) -> i32
 fn grammar.bg_accept_and_fill_batch_indexed(matcher_handles: [u64], accepted_tokens: [i32], row_indices: [i32], mut out_bitmasks: [u32], row_stride_words: u32, mut out_accepted: [u8],) -> i32
+# package graph
 struct graph.CsrDiGraph<N, E> { .. }
 fn graph.CsrDiGraph.from_edges(node_count: u64, edges: [(NodeId, NodeId)]) -> CsrDiGraph<(), ()> fails { Error }
 fn graph.CsrDiGraph.from_weighted_edges<E: std.Clone>(node_count: u64, edges: [(NodeId, NodeId, E)],) -> CsrDiGraph<(), E> fails { Error }
@@ -4220,6 +4305,7 @@ fn graph.CsrUnGraph.has_path<N, E>(g: CsrUnGraph<N, E>, from: NodeId, to: NodeId
 fn graph.CsrUnGraph.connected_component_count<N, E>(g: CsrUnGraph<N, E>) -> u64
 fn graph.CsrUnGraph.connected_components<N, E>(g: CsrUnGraph<N, E>) -> Components
 fn graph.CsrUnGraph.is_cyclic<N, E>(g: CsrUnGraph<N, E>) -> bool
+# package grpc
 struct grpc.ChannelConfig { .. }
 fn grpc.ChannelConfig.cleartext_url(move url: http.Url) -> ChannelConfig fails { Status }
 fn grpc.ChannelConfig.cleartext(host: str, port: u16) -> ChannelConfig fails { Status }
@@ -4307,6 +4393,8 @@ fn grpc.Metadata.get_bin(m: Metadata, key: str) -> Option<Vec<u8>>
 fn grpc.Metadata.get_all_bin(m: Metadata, key: str) -> Vec<Vec<u8>>
 fn grpc.Metadata.push_wire_field(mut m: Metadata, name: [u8], value: [u8]) fails { Status }
 fn grpc.Metadata.from_wire(fields: Vec<http.H2Field>) -> Metadata fails { Status }
+fn grpc.Metadata.remove(mut m: Metadata, key: str)
+fn grpc.Metadata.set(mut m: Metadata, key: str, value: str) fails { Status }
 enum grpc.Deadline { None, Timeout { ns: u64 }, At { unix_ns: u64 } }
 struct grpc.CallOptions { deadline: Deadline = .None, compression: Compression = .Identity, metadata: Metadata = Metadata.new() }
 fn grpc.CallOptions.default() -> CallOptions
@@ -4341,7 +4429,8 @@ struct grpc.RequestHead { path: str, content_type: http.h2.GrpcContentType, enco
 fn grpc.parse_request_headers(fields: Vec<http.H2Field>) -> RequestHead fails { Status }
 trait grpc.FastUnaryHandler
 fn grpc.FastUnaryHandler.handle_unary_into(mut h: Self, path: str, payload: [u8], mut out: std.bytes.Bytes) -> Option<Status>
-fn grpc.serve_reactor<H: ServerHandler + std.Storable>(addr: u32, port: u16, workers: u64, make_handler: u64 -> H from {},) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError }
+struct grpc.ReactorOptions { max_conns: u64 = RC_MAX_CONNS_PER_WORKER, idle_timeout: Option<std.time.Duration> = .Some(std.time.seconds(300)) }
+fn grpc.serve_reactor<H: ServerHandler + std.Storable>(addr: u32, port: u16, workers: u64, options: ReactorOptions = ReactorOptions {}, make_handler: u64 -> H from {},) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError }
 fn grpc.serve_unary_reactor<H: FastUnaryHandler + std.Storable>(addr: u32, port: u16, workers: u64, make_handler: u64 -> H from {},) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError }
 impl<H: ServerHandler> grpc.ServerResponseSink for grpc.ReactorSlot<H>
 enum grpc.ServerAction { InitialMetadata { metadata: Metadata } Message { payload: Vec<u8> } Trailers { status: Status, metadata: Metadata } }
@@ -4521,6 +4610,7 @@ fn grpc.decode_web_frames(bytes: [u8], max_frame_bytes: Option<u64>, max_frames:
 fn grpc.parse_web_trailers(payload: [u8]) -> Trailers fails { Status }
 fn grpc.encode_web_text(bytes: [u8]) -> str
 fn grpc.decode_web_text(text: [u8]) -> Vec<u8> fails { Status }
+# package html
 struct html.Attr { .. }
 fn html.attr(name: str, value: str) -> Attr
 fn html.attr_strict(name: str, value: str) -> Attr fails { Error }
@@ -4648,6 +4738,12 @@ fn html.Style.var(move s: Style, name: str, value: Css.Value) -> Style
 fn html.Style.merge(move s: Style, other: Style) -> Style
 fn html.Style.is_empty(s: Style) -> bool
 impl std.Default for html.Style
+struct html.ParseOptions { max_input_bytes: u64 = 16_777_216, max_nodes: u64 = 262_144, max_attrs: u64 = 262_144, max_depth: u64 = 128 }
+enum html.ParseError { InputTooLarge { limit: u64 } InvalidUtf8 { at: u64 } NodeLimit { limit: u64 } AttrLimit { limit: u64 } DepthLimit { limit: u64 } }
+enum html.Node.Kind { Document Element Text }
+struct html.Node.Attr { name: str, value: str }
+struct html.Node { kind: Node.Kind, tag: str, text: str, attrs: Vec<Node.Attr>, children: Vec<u64> }
+struct html.Tree { .. }
 const html.MAX_ENTITY_NAME_LEN: u64 = 31
 const html.MAX_ENTITY_UTF8_LEN: u64 = 6
 enum html.DecodeContext { Data, Attribute }
@@ -4657,21 +4753,26 @@ fn html.decode_entities_in(s: str, context: DecodeContext) -> str
 fn html.decode_entities(s: str) -> str
 impl html.EntityTable for html.SyntaxEntityTable
 impl html.EntityTable for html.FullEntityTable
+impl html.Escaper for html.HtmlEscape
 fn html.escape_text_into(s: str, mut out: std.bytes.Bytes)
 fn html.escape_text(s: str) -> str
 fn html.escape_attr_into(s: str, mut out: std.bytes.Bytes)
 fn html.escape_attr(s: str) -> str
 fn html.escape_attr_unquoted_into(s: str, mut out: std.bytes.Bytes)
+impl html.Escaper for html.JsStringEscape
 fn html.escape_js_string_into(s: str, mut out: std.bytes.Bytes)
 fn html.escape_js_string(s: str) -> str
+impl html.Escaper for html.JsJsonEscape
 fn html.escape_js_value_into<T: std.Json>(v: T, mut out: std.bytes.Bytes)
 fn html.escape_js_value<T: std.Json>(v: T) -> str
+impl html.Escaper for html.CssStringEscape
 fn html.escape_css_string_into(s: str, mut out: std.bytes.Bytes)
 fn html.escape_css_string(s: str) -> str
 fn html.is_safe_css_value(s: str) -> bool
 fn html.escape_css_value_into(s: str, mut out: std.bytes.Bytes) fails { Error }
 fn html.escape_css_value(s: str) -> str fails { Error }
 fn html.is_safe_url(s: str) -> bool
+impl html.Escaper for html.UrlEscape
 fn html.escape_url_into(s: str, mut out: std.bytes.Bytes)
 fn html.escape_url(s: str) -> str
 struct html.Interpolator { .. }
@@ -4684,6 +4785,7 @@ fn html.Interpolator.record_error(mut b: Interpolator, move err: Error)
 fn html.Interpolator.with_buffer(mut b: Interpolator, body: (mut Buffer) -> ())
 fn html.Interpolator.finish(move b: Interpolator) -> Html
 fn html.Interpolator.finish_strict(move b: Interpolator) -> Html fails { Error }
+fn html.parse(data: [u8], options: ParseOptions = ParseOptions {}) -> Tree fails { ParseError }
 trait html.Render
 fn html.Render.render_into(v: Self, mut b: Interpolator)
 struct html.Json { .. }
@@ -4719,6 +4821,14 @@ fn html.strict.begin(holes: u64, static_bytes: u64) -> Interpolator
 fn html.strict.Interpolator.lit(mut b: Interpolator, chunk: str)
 fn html.strict.Interpolator.val<T: html.Render>(mut b: Interpolator, value: T)
 fn html.strict.Interpolator.finish(move b: Interpolator) -> html.Html fails { html.Error }
+fn html.Tree.nodes(tree: Tree) -> [Node] from { tree }
+fn html.Tree.attr(tree: Tree, id: u64, name: str) -> Option<view str> from { tree }
+fn html.Tree.has_attr(tree: Tree, id: u64, name: str) -> bool
+fn html.Tree.children(tree: Tree, id: u64) -> [u64] from { tree }
+fn html.Tree.find_first(tree: Tree, id: u64, tag: str) -> Option<u64>
+fn html.Tree.title(tree: Tree) -> Option<view str> from { tree }
+fn html.Tree.text_content(tree: Tree, id: u64) -> str
+fn html.Tree.walk(tree: Tree, id: u64, visit: u64 -> ())
 enum html.Error { UnsafeUrl { value: str }, DisallowedHole { context: str }, InvalidTag { tag: str }, InvalidAttr { name: str }, InvalidCss { value: str }, InvalidMediaType { value: str }, MalformedTemplate { at: u64 } }
 struct html.Html { .. }
 fn html.Html.empty() -> Html
@@ -4752,6 +4862,7 @@ fn html.Srcset.as_str(s: Srcset) -> view str
 fn html.Srcset.into_str(move s: Srcset) -> str
 fn html.Srcset.is_empty(s: Srcset) -> bool
 impl std.Default for html.Srcset
+# package http
 struct http.MethodSet { .. }
 fn http.MethodSet.empty() -> MethodSet
 fn http.MethodSet.all_standard() -> MethodSet
@@ -5108,7 +5219,7 @@ struct http.NoTick {}
 impl http.TickHook for http.NoTick
 fn http.serve_sharded_until<H: Handler + std.Storable + ?Discard>(listeners: [std.os.BorrowedFd], stop: std.sync.Atomic<bool>, idle_poll_ms: u64, make_handler: u64 -> H from {}, close_handler: (move H) -> () from {},) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError }
 struct http.SignalCycle { sig_fd: Option<std.os.BorrowedFd>, eff_tick: Option<u64>, next_tick_ms: u64, drain_ms: u64, date: DateCache }
-fn http.SignalCycle.open(listener: std.os.Fd, signals: std.sys.SignalWatcher, options: ServeOptions) -> (SignalCycle, Reactor, SocketTransport) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError }
+fn http.SignalCycle.open(listener: view std.os.Fd, signals: std.sys.SignalWatcher, options: ServeOptions,) -> (SignalCycle, Reactor, SocketTransport) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError }
 fn http.SignalCycle.close(c: SignalCycle, mut r: Reactor) needs { std.sys.Poll }
 fn http.SignalCycle.begin(mut c: SignalCycle, mut r: Reactor, mut t: SocketTransport, signals: std.sys.SignalWatcher) -> Now needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError }
 fn http.SignalCycle.due(c: SignalCycle, r: Reactor, now_ms: u64) -> Option<u64>
@@ -5566,7 +5677,7 @@ fn http.ClientReactorCtrl.cancel_all()
 fn http.ClientReactorCtrl.close()
 layer http.Client.Reactor(config: ClientReactorConfig): Client, ClientReactorCtrl needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, tls.Tls }
 const http.FETCH_MAX_BYTES: u64 = 8388608
-enum http.FetchError { BadUrl { url: str }, Insecure { url: str }, BadRedirect { why: str }, NoAddress { host: str }, BadAddress { addr: str }, UnsupportedAddress { addr: str }, PrivateAddress { host: str, addr: str }, Timeout {}, Cancelled {}, Network { err: std.sys.IoError }, Tls { err: tls.Error }, Reply { err: http.BadReply }, TooLarge { err: http.BodyTooLarge }, Short {} }
+enum http.FetchError { BadUrl { url: str }, Insecure { url: str }, BadRedirect { why: str }, NoAddress { host: str }, BadAddress { addr: str }, PrivateAddress { host: str, addr: str }, Timeout {}, Cancelled {}, Network { err: std.sys.IoError }, Tls { err: tls.Error }, Reply { err: http.BadReply }, TooLarge { err: http.BodyTooLarge }, Short {} }
 impl std.Show for http.FetchError
 enum http.Ip { V4 { addr: u32 }, V6 { hi: u64, lo: u64 } }
 fn http.parse_ip(s: str) -> Option<http.Ip>
@@ -5793,7 +5904,8 @@ enum http.H2Mode { Buffered, Streaming }
 const http.H2_STREAM_WINDOW: u32 = 4_259_840
 const http.H2_CONNECTION_WINDOW: u32 = 16_777_216
 const http.H2_MAX_STREAMS_CAP: u32 = 16_384
-struct http.H2Config { max_streams: u32 = 256, max_body: u64 = 1_048_576, max_send_body: u64 = 0, max_buffered: u64 = 8_388_608, max_send_buffered: u64 = 0, max_header_list: u64 = H2_MAX_LIST, max_send_header_list: u64 = 0, max_header_fields: u64 = H2_MAX_FIELDS, max_send_header_fields: u64 = 0, max_continuations: u32 = 64, max_idle_frames: u64 = H2_MAX_IDLE_FRAMES, max_resets: u64 = H2_MAX_RESETS, mode: H2Mode = .Buffered, initial_stream_window: u32 = 65_535, connection_window: u32 = 65_535 }
+const http.H2_MAX_BUFFERED_HEADERS: u64 = 1_048_576
+struct http.H2Config { max_streams: u32 = 256, max_body: u64 = 1_048_576, max_send_body: u64 = 0, max_buffered: u64 = 8_388_608, max_send_buffered: u64 = 0, max_header_list: u64 = H2_MAX_LIST, max_buffered_headers: u64 = H2_MAX_BUFFERED_HEADERS, max_send_header_list: u64 = 0, max_header_fields: u64 = H2_MAX_FIELDS, max_send_header_fields: u64 = 0, max_continuations: u32 = 64, max_idle_frames: u64 = H2_MAX_IDLE_FRAMES, max_resets: u64 = H2_MAX_RESETS, mode: H2Mode = .Buffered, initial_stream_window: u32 = 65_535, connection_window: u32 = 65_535 }
 fn http.H2Config.streaming() -> H2Config
 enum http.H2Event { Message { stream: u32, message: H2Message }, Informational { stream: u32, headers: Vec<H2Field> }, Reset { stream: u32, code: u32 }, GoAway { last: u32, code: u32 } }
 enum http.H2StreamEvent { Headers { stream: u32, headers: Vec<H2Field>, end_stream: bool }, Data { stream: u32, bytes: Vec<u8>, end_stream: bool }, Trailers { stream: u32, trailers: Vec<H2Field> }, Informational { stream: u32, headers: Vec<H2Field> }, Reset { stream: u32, code: u32 }, GoAway { last: u32, code: u32 } }
@@ -5917,6 +6029,7 @@ fn http.H2Socket.next(mut s: H2Socket, deadline: u64) -> Option<H2Event> needs {
 fn http.H2Socket.poll_stream(mut s: H2Socket, deadline: u64) -> H2Poll needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { FetchError, H2Error }
 fn http.H2Socket.next_stream(mut s: H2Socket, deadline: u64) -> Option<H2StreamEvent> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { FetchError, H2Error }
 fn http.H2Socket.close(move socket: H2Socket) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
+# package http.h3
 linear struct http.h3.Connection { .. }
 fn http.h3.Connection.client_with_tls(tls: quic.ClientTlsCtx, server_name: str, transport: quic.TransportConfig, h3_config: Config, local_addr: std.sys.SocketAddr, remote_addr: std.sys.SocketAddr, now_ns: u64,) -> Connection needs { quic.Native, std.sys.Random } fails { Error }
 fn http.h3.Connection.client_with_tls_and_key(tls: quic.ClientTlsCtx, server_name: str, transport: quic.TransportConfig, h3_config: Config, local_addr: std.sys.SocketAddr, remote_addr: std.sys.SocketAddr, now_ns: u64, key: std.crypto.SipKey,) -> Connection needs { quic.Native } fails { Error }
@@ -6122,6 +6235,7 @@ fn http.h3.parse_status_code(value: [u8]) -> Option<u16>
 fn http.h3.validate_request_headers(headers: Vec<Header>, allow_extended_connect: bool) -> ValidatedHead fails { Error }
 fn http.h3.validate_response_headers(headers: Vec<Header>) -> ValidatedHead fails { Error }
 fn http.h3.validate_trailers(headers: Vec<Header>) fails { Error }
+# package http
 const http.DEFAULT_HOST_CACHE_MAX_ENTRIES: u64 = 4096u64
 const http.DEFAULT_HOST_CACHE_STALE_NS: u64 = 300_000_000_000u64
 struct http.HostCacheConfig { ttl_ns: u64, stale_ns: u64 = DEFAULT_HOST_CACHE_STALE_NS, max_entries: u64 = DEFAULT_HOST_CACHE_MAX_ENTRIES }
@@ -6363,7 +6477,7 @@ enum http.DuplexFlow { Moved { n: u64 }, Blocked, Ended, Failed { error: DuplexE
 linear enum http.DuplexShutdown { Plain { duplex: Duplex }, TlsDone, TlsPending { closing: tls.io.Closing }, PlainFailed { duplex: Duplex, error: std.sys.IoError }, TlsFailed { error: tls.Error } }
 fn http.DuplexShutdown.close(move s: DuplexShutdown) needs { std.sys.Net, tls.Tls }
 linear struct http.Duplex { .. }
-fn http.Duplex.from_detached(move d: DetachedConn) -> Duplex
+fn http.Duplex.from_detached(move d: DetachedConn) -> Result<Duplex, DetachedConn>
 fn http.Duplex.from_fd(id: ConnId, move fd: std.os.Fd, move buffered: std.bytes.Bytes) -> Duplex
 fn http.Duplex.from_tls(id: ConnId, move stream: tls.io.Stream, move buffered: std.bytes.Bytes) -> Duplex
 fn http.Duplex.id(d: Duplex) -> ConnId
@@ -6486,14 +6600,14 @@ fn http.Transport.read(mut t: Self, fd: i32, mut rx: std.bytes.Bytes) -> Flow
 fn http.Transport.write(mut t: Self, fd: i32, tx: std.bytes.Bytes, from: u64) -> Flow
 fn http.Transport.shutdown_write(mut t: Self, fd: i32)
 fn http.Transport.close(mut t: Self, fd: i32)
-struct http.SocketTransport { listener: i32 }
+struct http.SocketTransport { listener: std.os.BorrowedFd }
 fn http.errno_of(err: std.sys.IoError) -> i32
 enum http.Flow { Moved { n: u64 }, Blocked, Ended, Failed }
 enum http.Accepted { Conn { fd: i32 }, Empty, Retry, Starved, Failed { code: i32 } }
-fn http.SocketTransport.read(t: SocketTransport, fd: i32, mut rx: std.bytes.Bytes) -> Flow needs { std.sys.Net }
-fn http.SocketTransport.write(t: SocketTransport, fd: i32, tx: std.bytes.Bytes, from: u64) -> Flow needs { std.sys.Net }
-fn http.SocketTransport.shutdown_write(t: SocketTransport, fd: i32) needs { std.sys.Net }
-fn http.SocketTransport.close(t: SocketTransport, fd: i32) needs { std.sys.Net }
+fn http.SocketTransport.read(t: SocketTransport, fd: std.os.Fd, mut rx: std.bytes.Bytes,) -> Flow needs { std.sys.Net }
+fn http.SocketTransport.write(t: SocketTransport, fd: std.os.Fd, tx: std.bytes.Bytes, from: u64,) -> Flow needs { std.sys.Net }
+fn http.SocketTransport.shutdown_write(t: SocketTransport, fd: std.os.Fd,) needs { std.sys.Net }
+fn http.SocketTransport.close(t: SocketTransport, move fd: std.os.Fd,) needs { std.sys.Net }
 impl http.Transport for http.NoTransport
 enum http.TickAction { Continue, Stop }
 struct http.Reactor { .. }
@@ -6526,7 +6640,7 @@ linear struct http.DetachedConn { .. }
 fn http.DetachedConn.id(d: DetachedConn) -> ConnId
 fn http.DetachedConn.fd(d: DetachedConn) -> i32
 fn http.DetachedConn.buffered_view(d: DetachedConn) -> [u8] from { d }
-fn http.DetachedConn.into_fd(move d: DetachedConn) -> (std.os.Fd, std.bytes.Bytes)
+fn http.DetachedConn.into_fd(move d: DetachedConn,) -> Result<(std.os.Fd, std.bytes.Bytes), DetachedConn>
 fn http.DetachedConn.into_raw(move d: DetachedConn) -> (ConnId, i32, std.bytes.Bytes)
 fn http.DetachedConn.close(move d: DetachedConn) needs { std.sys.Net }
 trait http.StreamHandler
@@ -6663,15 +6777,15 @@ fn http.uring.classify_exit(state: http.uring.ExitState) -> http.uring.ExitKind
 enum http.uring.SendPush { Queued, Empty { buf: std.bytes.Bytes }, Full { buf: std.bytes.Bytes }, InvalidFd { buf: std.bytes.Bytes } }
 fn http.uring.take_bytes(mut b: std.bytes.Bytes) -> std.bytes.Bytes
 fn http.uring.flush_sq(mut ring: std.sys.Uring)
-fn http.uring.is_native_fd(fd: i32) -> bool needs { std.sys.Net }
-fn http.uring.tune_tcp(ring: std.sys.Uring, fd: i32) needs { std.sys.Net }
-fn http.uring.shutdown_rd(ring: std.sys.Uring, fd: i32) needs { std.sys.Net }
-fn http.uring.shutdown_rdwr(ring: std.sys.Uring, fd: i32) needs { std.sys.Net }
+fn http.uring.is_native_fd(fd: std.os.BorrowedFd) -> bool needs { std.sys.Net }
+fn http.uring.tune_tcp(ring: std.sys.Uring, fd: std.os.BorrowedFd) needs { std.sys.Net }
+fn http.uring.shutdown_rd(ring: std.sys.Uring, fd: std.os.BorrowedFd) needs { std.sys.Net }
+fn http.uring.shutdown_rdwr(ring: std.sys.Uring, fd: std.os.BorrowedFd) needs { std.sys.Net }
 fn http.uring.cancel_once(mut ring: std.sys.Uring, target_ud: u64, ud: u64) -> bool
 fn http.uring.push_cancel(mut ring: std.sys.Uring, mut pending_cancel: Vec<u64>, target_ud: u64)
-fn http.uring.push_poll(mut ring: std.sys.Uring, fd: i32, ud: u64) -> bool needs { std.sys.Net }
-fn http.uring.push_send_once(mut ring: std.sys.Uring, fd: i32, move tx: std.bytes.Bytes, from: u64, ud: u64) -> http.uring.SendPush needs { std.sys.Net }
-fn http.uring.push_send_retry(mut ring: std.sys.Uring, fd: i32, move tx: std.bytes.Bytes, from: u64, ud: u64) -> http.uring.SendPush needs { std.sys.Net }
+fn http.uring.push_poll(mut ring: std.sys.Uring, fd: std.os.BorrowedFd, ud: u64,) -> bool needs { std.sys.Net }
+fn http.uring.push_send_once(mut ring: std.sys.Uring, fd: std.os.BorrowedFd, move tx: std.bytes.Bytes, from: u64, ud: u64,) -> http.uring.SendPush needs { std.sys.Net }
+fn http.uring.push_send_retry(mut ring: std.sys.Uring, fd: std.os.BorrowedFd, move tx: std.bytes.Bytes, from: u64, ud: u64,) -> http.uring.SendPush needs { std.sys.Net }
 fn http.try_serve_router_uring(listener: std.os.Fd, router: Router, options: ServeOptions, on_tick: u64 -> TickAction,) -> UringRunOutcome needs { App, std.sys.Net, std.sys.Clock } fails { std.sys.IoError }
 const http.DEFAULT_WORKER_MAX_RESPONSE_BYTES: u64 = 16_777_216u64
 struct http.WorkerConfig { offload: OffloadOptions = OffloadOptions {}, workers: u64 = 0u64, max_response_bytes: u64 = 0u64 }
@@ -6720,7 +6834,9 @@ fn http.begin_event_stream(mut tx: std.bytes.Bytes, status: u16, date: [u8])
 fn http.sse_event(mut out: std.bytes.Bytes, event: str, id: str, data: str)
 fn http.sse_patch_elements(mut out: std.bytes.Bytes, markup: html.Html)
 fn http.sse_keepalive(mut out: std.bytes.Bytes)
+# package http.tls
 layer http.tls.Live: http.Tls needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls }
+# package http
 struct http.TlsMintCap { .. }
 fn http.TlsMintCap.id(cap: TlsMintCap) -> u64
 struct http.TlsIssuer {}
@@ -6733,9 +6849,10 @@ struct http.TlsConnectConfig { server_name: str, alpn_h2: bool, timeout_ms: u64 
 enum http.TlsAlpn { None, Http11, H2 }
 struct http.TlsPeerInfo { server_name: str, alpn: TlsAlpn }
 struct http.TlsOpened { stream: TlsStream, alpn: TlsAlpn }
+struct http.TlsConnectError { fd: std.os.Fd, error: ClientError }
 service http.Tls
-fn http.Tls.connect(fd_raw_or_token: u64, config: TlsConnectConfig) -> TlsOpened from {} fails { ClientError }
-fn http.Tls.connect_start(fd_raw_or_token: u64, config: TlsConnectConfig) -> TlsStream from {} fails { ClientError }
+fn http.Tls.connect(move fd: std.os.Fd, config: TlsConnectConfig,) -> Result<TlsOpened, TlsConnectError> from {}
+fn http.Tls.connect_start(move fd: std.os.Fd, config: TlsConnectConfig,) -> Result<TlsStream, TlsConnectError> from {}
 fn http.Tls.handshake_within(s: TlsStream, timeout_ns: Option<u64>) -> Option<TlsAlpn> fails { ClientError }
 fn http.Tls.read_within(s: TlsStream, max_bytes: u64, timeout_ns: Option<u64>) -> Option<Vec<u8>> from {} fails { ClientError }
 fn http.Tls.write_some_within(s: TlsStream, data: [u8], timeout_ns: Option<u64>) -> Option<u64> fails { ClientError }
@@ -6756,6 +6873,7 @@ enum http.WsDecoded { Incomplete, Frame { frame: http.WsFrame, consumed: u64 }, 
 fn http.ws_encode_frame(fin: bool, opcode: u8, payload: [u8], mask: Option<[u8; 4]>) -> std.bytes.Bytes
 fn http.ws_encode_frame_into(mut out: std.bytes.Bytes, fin: bool, opcode: u8, payload: [u8], mask: Option<[u8; 4]>)
 fn http.ws_decode_frame(rx: [u8], max_payload: u64) -> http.WsDecoded
+# package image
 const image.abi.OK: i32 = 0
 const image.abi.UNSUPPORTED: i32 = 1
 const image.abi.DECODE_ERROR: i32 = 2
@@ -6765,9 +6883,11 @@ fn image.abi.c_probe(bytes: [u8], max_pixels: u32, mut out: [u8]) -> i32
 fn image.abi.c_normalize(bytes: [u8], max_width: u32, max_height: u32, max_base64_bytes: u64, max_pixels: u32, auto_resize: bool, background: u32, mut out: [u8],) -> i64
 fn image.bmp_decode_dib(dib: [u8], caps: Caps) -> Image fails { Error }
 fn image.bmp_encode(source: view Image) -> Vec<u8> fails { Error }
+# package image.cabi
 fn image.cabi.c_probe(bytes: [u8], max_pixels: u32, mut out: [u8]) -> i32
 fn image.cabi.c_normalize(bytes: [u8], max_width: u32, max_height: u32, max_base64_bytes: u64, max_pixels: u32, auto_resize: bool, background: u32, mut out: [u8],) -> i64
 fn image.cabi.c_root() -> u32
+# package image
 fn image.png_encode(source: Image) -> Vec<u8> fails { Error }
 fn image.decode(bytes: [u8], caps: Caps) -> Image fails { Error }
 fn image.decode_into(bytes: [u8], caps: Caps, mut out: Vec<u8>) -> Header fails { Error }
@@ -7169,6 +7289,7 @@ fn image.vp8_decode_container_yuv(data: [u8], header: Header, caps: Caps) -> Ima
 fn image.vp8_decode_container_point(data: [u8], header: Header, caps: Caps) -> Image fails { Error }
 const image.WEBP_MAX_DIMENSION: u32 = 16_384
 fn image.webp_encode(source: view Image) -> Vec<u8> fails { Error }
+# package jni
 const jni.JNI_VERSION_1_6: i32 = 0x0001_0006
 const jni.JNI_OK: i32 = 0
 const jni.JNI_ERR: i32 = -1
@@ -7355,6 +7476,7 @@ fn jni.get_object_field(env: JniEnv, obj: JObject, field: JFieldId) -> JObject n
 fn jni.get_int_field(env: JniEnv, obj: JObject, field: JFieldId) -> i32 needs { std.Unsafe, JniCall } fails { JniError }
 fn jni.set_int_field(env: JniEnv, obj: JObject, field: JFieldId, value: i32) needs { std.Unsafe, JniCall } fails { JniError }
 fn jni.set_boolean_field(env: JniEnv, obj: JObject, field: JFieldId, value: bool) needs { std.Unsafe, JniCall } fails { JniError }
+# package jsonrpc
 struct jsonrpc.Client.Config { limits: Options = Options.default(), max_pending: u64 = DEFAULT_MAX_PENDING, initial_id: i64 = 1i64 }
 fn jsonrpc.Client.Config.default() -> Client.Config
 struct jsonrpc.Client { .. }
@@ -7540,6 +7662,7 @@ fn jsonrpc.ResponseView.to_rpc_error(v: ResponseView) -> RpcError fails { Error 
 fn jsonrpc.ResponseView.to_response(v: ResponseView) -> Response fails { Error }
 impl std.Json for jsonrpc.Id
 impl std.Json for jsonrpc.RpcError
+# package jwt
 fn jwt.sign_into(header: Header, claims: Claims, key: SigningKey, mut out: std.bytes.Bytes) needs { crypto.Crypto } fails { Error }
 fn jwt.sign(header: Header, claims: Claims, key: SigningKey) -> str needs { crypto.Crypto } fails { Error }
 fn jwt.sign_typed_into<T: std.Json>(header: Header, payload: T, key: SigningKey, mut out: std.bytes.Bytes,) needs { crypto.Crypto } fails { Error }
@@ -7602,7 +7725,8 @@ fn jwt.Audience.is_empty(aud: Audience) -> bool
 impl std.Json for jwt.Audience
 struct jwt.Claims { iss: Option<str> = .None, sub: Option<str> = .None, aud: Option<Audience> = .None, exp: Option<i64> = .None, nbf: Option<i64> = .None, iat: Option<i64> = .None, jti: Option<str> = .None }
 fn jwt.Claims.empty() -> Claims
-struct jwt.Validation { allowed_algorithms: AlgorithmSet, now: i64, leeway: u64 = 0, require_exp: bool = true, require_nbf: bool = false, require_iat: bool = false, require_iss: bool = false, require_aud: bool = false, require_sub: bool = false, require_jti: bool = false, reject_future_iat: bool = false, issuer: Option<str> = .None, audience: Option<str> = .None, subject: Option<str> = .None, required_typ: Option<str> = .None, limits: Limits = Limits.default() }
+struct jwt.Validation { allowed_algorithms: AlgorithmSet, now: i64, leeway: u64 = 0, require_exp: bool = true, require_nbf: bool = false, require_iat: bool = false, require_iss: bool = false, require_sub: bool = false, require_jti: bool = false, reject_future_iat: bool = false, issuer: Option<str> = .None, audience: Validation.AudiencePolicy = .Absent, subject: Option<str> = .None, required_typ: Option<str> = .None, limits: Limits = Limits.default() }
+enum jwt.Validation.AudiencePolicy { Absent, Contains(str), RequireNonEmpty, Any }
 fn jwt.Validation.new(alg: Algorithm, now: i64) -> Validation
 fn jwt.Validation.with_algorithms(allowed: AlgorithmSet, now: i64) -> Validation
 struct jwt.Token { header: Header, claims: Claims, payload_json: str }
@@ -7617,6 +7741,7 @@ fn jwt.verify_claims(token: str, key: VerifyingKey, validation: Validation,) -> 
 fn jwt.verify(token: str, key: VerifyingKey, validation: Validation) -> Token needs { crypto.Crypto } fails { Error }
 fn jwt.verify_with(token: str, allowed_algs: [str], validation: Validation, max_sig_bytes: u64, verify_sig: (RawHeader, [u8], [u8]) -> bool,) -> RawToken fails { Error }
 fn jwt.verify_typed<T: std.Json>(token: str, key: VerifyingKey, validation: Validation,) -> TypedToken<T> needs { crypto.Crypto } fails { Error }
+# package kmeans
 enum kmeans.Algorithm { Lloyd MiniBatch { batch: u64 } }
 enum kmeans.Init { PlusPlus RandomSample RandomPartition Given }
 enum kmeans.Metric { Euclidean Histogram { pad_to: u64 = 1 } }
@@ -7635,6 +7760,7 @@ fn kmeans.fit_replay(values: [f64], dims: u64, centroids: [f64], order: [u32], s
 fn kmeans.fit_replay_f32(values: [f32], dims: u64, centroids: [f32], order: [u32], starts: [u64], opts: Options) -> Model needs { std.tasks.Tasks } fails { Error }
 fn kmeans.predict(m: Model, values: [f64]) -> Assignment needs { std.tasks.Tasks } fails { Error }
 fn kmeans.predict_f32(m: Model, values: [f32]) -> Assignment needs { std.tasks.Tasks } fails { Error }
+# package kv
 struct kv.BlobFileWriter { .. }
 fn kv.BlobFileWriter.open(dir: str, file_id: u32) -> BlobFileWriter needs { std.sys.Fs } fails { Error }
 fn kv.BlobFileWriter.is_empty(w: BlobFileWriter) -> bool
@@ -7842,6 +7968,7 @@ fn kv.WalWriter.take_over(mut w: WalWriter, move next: WalWriter) needs { std.sy
 fn kv.WalWriter.flush_pending_and_sync(mut w: WalWriter) needs { std.sys.Fs } fails { Error }
 fn kv.WalWriter.sync_stable(mut w: WalWriter) needs { std.sys.Fs } fails { Error }
 fn kv.WalWriter.close(move w: WalWriter) needs { std.sys.Fs } fails { Error }
+# package kzg
 fn kzg.commit(setup: Setup, poly: Polynomial) -> Commitment needs { BlstSys } fails { Error }
 fn kzg.commit_coeffs(setup: Setup, coeffs: [Scalar]) -> Commitment needs { BlstSys } fails { Error }
 fn kzg.open(setup: Setup, poly: Polynomial, point: Scalar) -> Opening needs { BlstSys } fails { Error }
@@ -7968,6 +8095,7 @@ fn kzg.Proof.is_identity(p: Proof) -> bool
 fn kzg.Proof.to_compressed(p: Proof) -> [u8; 48]
 fn kzg.Proof.as_g1(p: Proof) -> G1Point
 fn kzg.Proof.from_g1(p: G1Point) -> Proof
+# package log
 struct log.File.Config { path: str, min_level: std.log.Level = .Info, mode: u32 = 384u32, max_bytes: u64 = 0u64, keep: u8 = 0u8, create_parent_dir: bool = false }
 shareable service log.File.Control
 fn log.File.Control.dropped() -> u64
@@ -7984,20 +8112,9 @@ fn log.Filter.Spec.parse(raw: str) -> Filter.Spec
 fn log.Filter.Spec.matches(spec: Filter.Spec, level: std.log.Level, target: str) -> bool
 layer log.Filter(min: std.log.Level): std.Log needs { std.Log }
 layer log.Filter.By(move spec: Filter.Spec): std.Log needs { std.Log }
-fn log.push_jsonl(mut out: std.bytes.Bytes, r: OwnedRecord)
-fn log.format_jsonl(r: OwnedRecord) -> str
-fn log.push_text(mut out: std.bytes.Bytes, r: OwnedRecord, color: bool)
-enum log.Record.Kind { Event, SpanBegin, SpanEnd }
-enum log.OwnedValue { Str(str), Int(i64), Uint(u64), Float(f64), Bool(bool) }
-struct log.OwnedField { key: str, value: OwnedValue }
-fn log.OwnedField.str(key: str, value: str) -> OwnedField
-fn log.OwnedField.int(key: str, value: i64) -> OwnedField
-fn log.OwnedField.uint(key: str, value: u64) -> OwnedField
-fn log.OwnedField.float(key: str, value: f64) -> OwnedField
-fn log.OwnedField.bool(key: str, value: bool) -> OwnedField
-fn log.OwnedField.from_field(f: std.log.Field) -> OwnedField
-fn log.own_fields(fields: [std.log.Field]) -> Vec<OwnedField>
-struct log.OwnedRecord { kind: Record.Kind, level: std.log.Level, target: str, ts_ns: i64, ctx: Option<std.log.SpanContext>, parent_id: Option<std.log.SpanId>, msg: str, fields: Vec<OwnedField>, duration_ns: u64, status: std.log.SpanStatus }
+fn log.push_jsonl(mut out: std.bytes.Bytes, r: std.log.Record)
+fn log.format_jsonl(r: std.log.Record) -> str
+fn log.push_text(mut out: std.bytes.Bytes, r: std.log.Record, color: bool)
 fn log.level_at_least(level: std.log.Level, min: std.log.Level) -> bool
 struct log.Ring.Buffer { .. }
 fn log.Ring.Buffer.new(capacity: u64) -> Ring.Buffer
@@ -8007,15 +8124,15 @@ fn log.Ring.Buffer.len(buf: Ring.Buffer) -> u64
 fn log.Ring.Buffer.cap(buf: Ring.Buffer) -> u64
 fn log.Ring.Buffer.dropped(buf: Ring.Buffer) -> u64
 fn log.Ring.Buffer.clear(buf: Ring.Buffer)
-fn log.Ring.Buffer.snapshot(buf: Ring.Buffer) -> Vec<OwnedRecord>
-fn log.Ring.Buffer.drain(buf: Ring.Buffer) -> Vec<OwnedRecord>
+fn log.Ring.Buffer.snapshot(buf: Ring.Buffer) -> Vec<std.log.Record>
+fn log.Ring.Buffer.drain(buf: Ring.Buffer) -> Vec<std.log.Record>
 fn log.Ring.Buffer.close(move buf: Ring.Buffer)
 layer log.Ring(buf: Ring.Buffer): std.Log needs { std.Log, std.sys.Clock }
 struct log.SpanTracker { .. }
 struct log.SpanTracker.Meta { ctx: std.log.SpanContext, parent_id: Option<std.log.SpanId>, parent_is_remote: bool = false, start_ns: u64 }
 fn log.SpanTracker.Meta.from_open(move open: std.log.SpanOpen) -> SpanTracker.Meta
 fn log.SpanTracker.Meta.to_open(m: SpanTracker.Meta) -> std.log.SpanOpen
-struct log.SpanTracker.Active { ctx: std.log.SpanContext, parent_id: Option<std.log.SpanId>, parent_is_remote: bool = false, start_wall_ns: i64, start_ns: u64, level: std.log.Level, target: str, name: str, fields: Vec<OwnedField>, .. }
+struct log.SpanTracker.Active { ctx: std.log.SpanContext, parent_id: Option<std.log.SpanId>, parent_is_remote: bool = false, start_wall_ns: i64, start_ns: u64, level: std.log.Level, target: str, name: str, fields: Vec<std.log.OwnedField>, .. }
 enum log.SpanTracker.Preflight { Full, Shadow(Option<std.log.SpanContext>), Ready(Option<std.log.SpanContext>) }
 struct log.SpanTracker.IdGenerator { .. }
 fn log.SpanTracker.IdGenerator.monotonic() -> SpanTracker.IdGenerator
@@ -8025,7 +8142,7 @@ fn log.SpanTracker.new() -> SpanTracker
 fn log.SpanTracker.is_full(t: SpanTracker) -> bool
 fn log.SpanTracker.current(t: SpanTracker) -> Option<std.log.SpanContext>
 fn log.SpanTracker.preflight(t: SpanTracker, enabled: bool, parent: Option<std.log.SpanContext>) -> SpanTracker.Preflight
-fn log.SpanTracker.begin_emitted(mut t: SpanTracker, meta: SpanTracker.Meta, level: std.log.Level, target: str, name: str, downstream_opened: bool, start_wall_ns: i64 = 0, move fields: Vec<OwnedField> = [],) -> bool
+fn log.SpanTracker.begin_emitted(mut t: SpanTracker, meta: SpanTracker.Meta, level: std.log.Level, target: str, name: str, downstream_opened: bool, start_wall_ns: i64 = 0, move fields: Vec<std.log.OwnedField> = [],) -> bool
 fn log.SpanTracker.enter_shadow(mut t: SpanTracker, meta: SpanTracker.Meta, level: std.log.Level)
 fn log.SpanTracker.leave_emitted(mut t: SpanTracker, ctx: std.log.SpanContext) -> (Option<SpanTracker.Active>, bool)
 enum log.Stderr.Format { Text, Pretty, Json, Auto }
@@ -8034,7 +8151,8 @@ shareable service log.Stderr.Control
 fn log.Stderr.Control.dropped() -> u64
 fn log.Stderr.dropped() -> u64 needs { Stderr.Control }
 layer log.Stderr(config: Stderr.Config): std.Log, Stderr.Control needs { std.Log, std.sys.Stdio, std.sys.Clock }
-layer log.With(move fields: Vec<OwnedField>): std.Log needs { std.Log }
+layer log.With(move fields: Vec<std.log.OwnedField>): std.Log needs { std.Log }
+# package lua
 fn lua.compile(src: [u8], limits: Limits = Limits.standard()) -> Chunk fails { Error }
 enum lua.ErrorKind { Syntax Runtime Limit Host }
 struct lua.Error { kind: ErrorKind, message: str }
@@ -8082,35 +8200,29 @@ fn lua.Vm.take_output(mut vm: Vm) -> Vec<str>
 fn lua.Vm.collect(mut vm: Vm)
 fn lua.eval(src: [u8], limits: Limits = Limits.standard()) -> Value fails { Error }
 fn lua.eval_with_host(src: [u8], limits: Limits = Limits.standard(),) -> Value needs { Host } fails { Error }
+# package lz4
 const lz4.MAX_BLOCK_INPUT: u64 = 0x7e00_0000
-fn lz4.compress_block_slice_accel(src: [u8], mut dst: [u8], acceleration: u32, mut scratch: CompressScratch,) -> u64 fails { Error }
-fn lz4.decompress_block_slice_at(src: [u8], mut dst: [u8], base: u64) -> u64 fails { Error }
-fn lz4.compress_frame_with_scratch_into(src: [u8], options: FrameOptions, mut scratch: CompressScratch, mut out: Vec<u8>,) -> u64
+fn lz4.decompress_block_slice(src: [u8], mut dst: [u8], base: u64 = 0) -> u64 fails { Error }
+fn lz4.compress_frame_with_scratch_into(src: [u8], mut scratch: CompressScratch, mut out: Vec<u8>, options: FrameOptions = FrameOptions {},) -> u64
 fn lz4.decompress_frame_with_scratch_into(src: [u8], max_out: u64, mut scratch: DecompressScratch, mut out: Vec<u8>,) -> u64 fails { Error }
 fn lz4.decompress_frame_slice(src: [u8], mut dst: [u8]) -> u64 fails { Error }
 const lz4.DEFAULT_MAX_OUT: u64 = 67_108_864u64
 enum lz4.Error { Truncated, Corrupt, OutputTooLarge, BadMagic, UnsupportedVersion, UnsupportedFeature, HeaderChecksumMismatch, ChecksumMismatch }
 enum lz4.BlockSize { K64, K256, M1, M4 }
+struct lz4.BlockOptions { dict: [u8] = [], acceleration: u32 = 1 }
 struct lz4.FrameOptions { block_size: BlockSize = .M4, content_size: bool = true, content_checksum: bool = true, block_checksum: bool = false, acceleration: u32 = 1u32 }
-fn lz4.FrameOptions.default() -> FrameOptions
 struct lz4.CompressScratch { .. }
 fn lz4.CompressScratch.new() -> CompressScratch
 struct lz4.DecompressScratch { .. }
 fn lz4.DecompressScratch.new() -> DecompressScratch
 fn lz4.compress_bound(input_len: u64) -> u64
-fn lz4.compress_block_slice(src: [u8], mut dst: [u8], mut scratch: CompressScratch) -> u64 fails { Error }
-fn lz4.compress_block_into(src: [u8], mut scratch: CompressScratch, mut out: Vec<u8>) -> u64 fails { Error }
-fn lz4.compress_block(src: [u8]) -> Vec<u8> fails { Error }
-fn lz4.compress_block_slice_with_dict_accel(src: [u8], dict: [u8], mut dst: [u8], acceleration: u32, mut scratch: CompressScratch,) -> u64 fails { Error }
-fn lz4.compress_block_slice_with_dict(src: [u8], dict: [u8], mut dst: [u8], mut scratch: CompressScratch,) -> u64 fails { Error }
-fn lz4.compress_block_with_dict_into(src: [u8], dict: [u8], mut scratch: CompressScratch, mut out: Vec<u8>,) -> u64 fails { Error }
-fn lz4.compress_block_with_dict(src: [u8], dict: [u8]) -> Vec<u8> fails { Error }
-fn lz4.decompress_block_slice(src: [u8], mut dst: [u8]) -> u64 fails { Error }
+fn lz4.compress_block_slice(src: [u8], mut scratch: CompressScratch, mut dst: [u8], options: BlockOptions = BlockOptions {},) -> u64 fails { Error }
+fn lz4.compress_block_into(src: [u8], mut scratch: CompressScratch, mut out: Vec<u8>, options: BlockOptions = BlockOptions {},) -> u64 fails { Error }
+fn lz4.compress_block(src: [u8], options: BlockOptions = BlockOptions {},) -> Vec<u8> fails { Error }
 fn lz4.decompress_block_into(src: [u8], max_out: u64, mut out: Vec<u8>) -> u64 fails { Error }
 fn lz4.decompress_block(src: [u8], max_out: u64) -> Vec<u8> fails { Error }
-fn lz4.compress_frame(src: [u8]) -> Vec<u8>
-fn lz4.compress_frame_with_options(src: [u8], options: FrameOptions) -> Vec<u8>
-fn lz4.compress_frame_into(src: [u8], mut out: Vec<u8>) -> u64
+fn lz4.compress_frame(src: [u8], options: FrameOptions = FrameOptions {}) -> Vec<u8>
+fn lz4.compress_frame_into(src: [u8], mut out: Vec<u8>, options: FrameOptions = FrameOptions {},) -> u64
 fn lz4.decompress_frame_into(src: [u8], max_out: u64, mut out: Vec<u8>) -> u64 fails { Error }
 fn lz4.decompress_frame(src: [u8], max_out: u64) -> Vec<u8> fails { Error }
 fn lz4.xxh32(data: [u8], seed: u32) -> u32
@@ -8118,6 +8230,7 @@ struct lz4.Xxh32 { .. }
 fn lz4.Xxh32.new(seed: u32) -> Xxh32
 fn lz4.Xxh32.update(mut st: Xxh32, data: [u8])
 fn lz4.Xxh32.finish(st: Xxh32) -> u32
+# package materials
 struct materials.Rgb { r: f32, g: f32, b: f32 }
 enum materials.GrainTag { None Standard Knit Tarnish Enamel Agate Bark WeavePlain WeaveTwill WeaveSatin WeaveKilim }
 enum materials.RecipeId { Flat WoolKilim TweedHerringbone VelvetCrimson LinenNatural EnamelRolledCrimson ClearcoatPianoBlack CastIronPainted BrassBrushed SteelBrushed OakQuartersawn WalnutDark TimberWeathered TerrazzoWaxed PlasterLime StonewareUrn MarbleCarrara LeatherOxblood SnowPowder RubberMatte }
@@ -8128,6 +8241,7 @@ fn materials.eval_recipe(recipe: RecipeId, x_m: f32, y_m: f32, seed: u32) -> Mat
 fn materials.catalog() -> Vec<MatSpec>
 fn materials.find(slug: str) -> Option<MatSpec>
 fn materials.all_slugs() -> Vec<str>
+# package math
 struct math.DMat3 { x_axis: DVec3 = DVec3 { x: 1.0, y: 0.0, z: 0.0 }, y_axis: DVec3 = DVec3 { x: 0.0, y: 1.0, z: 0.0 }, z_axis: DVec3 = DVec3 { x: 0.0, y: 0.0, z: 1.0 } }
 const math.DMat3.ZERO: DMat3 = DMat3 { ... }
 const math.DMat3.IDENTITY: DMat3 = DMat3 { ... }
@@ -8416,6 +8530,7 @@ fn math.Quat.nlerp(a: Quat, b: Quat, t: f32) -> Quat
 fn math.Quat.slerp(a: Quat, b: Quat, t: f32) -> Quat
 fn math.Quat.to_mat3(q: Quat) -> Mat3
 fn math.Quat.to_mat4(q: Quat) -> Mat4
+# package math.tex
 fn math.tex.layout<M: MathMetrics>(doc: MathDoc, options: LayoutOptions, metrics: M, limits: Limits = Limits {}) -> MathBox fails { LayoutError }
 enum math.tex.TokenKind { Eof Char { codepoint: u32 } Command { span: TextSpan } LBrace RBrace LBracket RBracket Caret Underscore Amp DoubleBackslash Space { mu: i32 } }
 struct math.tex.Token { kind: TokenKind, offset: u32, len: u32 }
@@ -8546,6 +8661,7 @@ fn math.tex.StyleState.superscript(s: StyleState) -> StyleState
 fn math.tex.StyleState.subscript(s: StyleState) -> StyleState
 fn math.tex.MathBox.text_at(b: MathBox, byte_off: u32, byte_len: u32) -> Option<str>
 fn math.tex.MathBox.item_color(b: MathBox, index: u64) -> Option<Color>
+# package math
 struct math.Transform { x_axis: Vec3 = Vec3 { x: 1.0, y: 0.0, z: 0.0 }, y_axis: Vec3 = Vec3 { x: 0.0, y: 1.0, z: 0.0 }, z_axis: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 1.0 }, translation: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
 const math.Transform.IDENTITY: Transform = Transform { ... }
 fn math.Transform.from_cols(x_axis: Vec3, y_axis: Vec3, z_axis: Vec3, translation: Vec3) -> Transform
@@ -8674,6 +8790,7 @@ fn math.Vec4.floor(a: Vec4) -> Vec4
 fn math.Vec4.ceil(a: Vec4) -> Vec4
 fn math.Vec4.round(a: Vec4) -> Vec4
 fn math.Vec4.fract(a: Vec4) -> Vec4
+# package mcp
 enum mcp.ChangePolicy { Fixed Notify }
 enum mcp.LoggingPolicy { Disabled Enabled { initial: LogLevel } }
 enum mcp.Resource.Source { Disabled Static { items: Vec<Resource> } Dynamic }
@@ -8682,6 +8799,7 @@ struct mcp.Catalog.Spec { tools: Vec<Tool> = [], tools_page_size: Option<u64> = 
 struct mcp.Catalog { .. }
 fn mcp.Catalog.new(move spec: Catalog.Spec = Catalog.Spec {}) -> Catalog fails { Error }
 fn mcp.Catalog.tools(c: Catalog) -> [Tool] from { c }
+# package mcp.client
 struct mcp.client.Client.Config { client: mcp.Implementation, mode: ProtocolMode = .Auto, prior: Option<Prior> = .None, capabilities: Option<mcp.JsonObject> = .None, send_client_info: bool = true, max_message_bytes: u64 = 16_777_216, max_in_flight: u64 = 64, max_outbound_messages: u64 = 256 }
 fn mcp.client.Client.Config.new(move name: str, move version: str) -> Client.Config
 struct mcp.client.Client { .. }
@@ -8778,11 +8896,12 @@ enum mcp.client.Phase { Idle Probing { call: CallId } Initializing { call: CallI
 enum mcp.client.Response { Discover { result: DiscoverResult } Tools { page: ToolPage } CallTool { outcome: CallOutcome } Resources { page: ResourcePage } ResourceTemplates { page: TemplatePage } ReadResource { result: ResourceRead } Prompts { page: PromptPage } GetPrompt { result: PromptResult } InputRequired { required: InputRequired } Raw { value: mcp.JsonValue } }
 enum mcp.client.Event { Ready { version: str, era: mcp.Version.Era, discover: Option<DiscoverResult> } ProbeFallback { call: CallId, reason: str } Response { call: CallId, response: Response } Failed { call: CallId, error: Error } Progress { call: Option<CallId>, token: mcp.Progress.Token, progress: mcp.Progress } ListChanged { kind: mcp.ListKind } Notification { method: str, params: Option<mcp.JsonValue> } InvalidMessage { error: Error } }
 enum mcp.client.HeaderType { String Integer Boolean }
-struct mcp.client.HeaderParam { property: str, token: str, header: str, kind: HeaderType }
+struct mcp.client.HeaderParam { property: str, token: str, header: str, kind: HeaderType, path: Vec<str> = [] }
 fn mcp.client.is_http_token(s: str) -> bool
 fn mcp.client.mcp_name_header(name: str) -> Option<(str, str)>
 fn mcp.client.validate_mcp_headers(input_schema: mcp.JsonObject) -> Vec<HeaderParam> fails { Error }
 fn mcp.client.extract_mcp_headers(input_schema: mcp.JsonObject, arguments: mcp.JsonObject,) -> Vec<(str, str)> fails { Error }
+# package mcp
 const mcp.ERROR_RESOURCE_NOT_FOUND: i32 = -32002
 const mcp.ERROR_MISSING_CLIENT_CAPABILITY: i32 = -32021
 const mcp.ERROR_UNSUPPORTED_PROTOCOL_VERSION: i32 = -32022
@@ -8793,6 +8912,7 @@ struct mcp.Error { kind: Error.Kind, message: str }
 fn mcp.resource_not_found(uri: str, message: str = "Resource not found") -> jsonrpc.RpcError
 fn mcp.missing_client_capability(required_capabilities: JsonObject, message: str = "Missing required client capability",) -> jsonrpc.RpcError
 fn mcp.unsupported_protocol_version(requested: str) -> jsonrpc.RpcError
+# package mcp.events
 fn mcp.events.list_page(mut client: mcp.client.Client, cursor: Option<str> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.CallId fails { mcp.client.Error }
 fn mcp.events.poll(mut client: mcp.client.Client, name: str, arguments: Option<mcp.JsonObject> = .None, cursor: Option<str> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {}, max_age_ms: Option<u64> = .None, max_events: Option<u64> = .None,) -> mcp.client.CallId fails { mcp.client.Error }
 fn mcp.events.open_stream(mut client: mcp.client.Client, name: str, arguments: Option<mcp.JsonObject> = .None, cursor: Option<str> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {}, max_age_ms: Option<u64> = .None, heartbeat_ms: Option<u64> = .None,) -> mcp.client.CallId fails { mcp.client.Error }
@@ -8901,6 +9021,7 @@ fn mcp.events.verify_webhook(secret: str, headers: WebhookHeaders, body: [u8], n
 fn mcp.events.verify_challenge(expected: str, actual: str) -> bool
 fn mcp.events.decode_webhook_body(body: [u8]) -> WebhookBody fails { Error }
 fn mcp.events.encode_webhook_body(body: WebhookBody) -> mcp.JsonObject fails { Error }
+# package mcp
 enum mcp.LineFramer.Step { Line { consumed: u64 } TooLong { consumed: u64 } NeedMore }
 enum mcp.LineFramer.End { Line TooLong Empty }
 struct mcp.LineFramer { .. }
@@ -8909,6 +9030,7 @@ fn mcp.LineFramer.max_line_bytes(f: LineFramer) -> u64
 fn mcp.LineFramer.is_discarding(f: LineFramer) -> bool
 fn mcp.LineFramer.feed(mut f: LineFramer, chunk: [u8], mut out: std.bytes.Bytes,) -> LineFramer.Step
 fn mcp.LineFramer.finish_into(mut f: LineFramer, mut out: std.bytes.Bytes) -> LineFramer.End
+# package mcp.http
 fn mcp.http.Server.http_config(s: Server) -> http.Config
 fn mcp.http.Server.max_message_bytes(s: Server) -> u64
 fn mcp.http.mint_session_id() -> str needs { std.sys.Random } fails { std.os.Errno }
@@ -8920,7 +9042,7 @@ fn mcp.http.Server.handle_http(mut s: Server, req: http.Request,) -> Outcome nee
 fn mcp.http.Server.finish_http_response(mut s: Server, move resp: Response) -> http.Response
 fn mcp.http.register_routes(mut b: http.RouterBuilder, path: str, post_id: u32, get_id: u32, delete_id: u32,) fails { http.RouteConflict }
 struct mcp.http.Client.Error { inner: mcp.client.Error, www_authenticate: Option<str> = .None, fallback_error: Option<mcp.client.Error> = .None }
-struct mcp.http.Client.Config { endpoint: str, client: mcp.client.Client.Config, headers: Vec<Header> = [], bearer: Option<str> = .None, retry: mcp.client.RetryPolicy = mcp.client.RetryPolicy {}, startup_timeout: Option<std.time.Duration> = .Some(std.time.seconds(30)), read_timeout: Option<std.time.Duration> = .Some(std.time.seconds(15)), list_all_timeout: Option<std.time.Duration> = .Some(std.time.seconds(30)), call_timeout: mcp.client.CallTimeout = mcp.client.CallTimeout {}, delete_timeout: Option<std.time.Duration> = .Some(std.time.seconds(1)), max_retry_delay: std.time.Duration = std.time.seconds(60), max_buffered_events: u64 = 1_024 }
+struct mcp.http.Client.Config { endpoint: str, client: mcp.client.Client.Config, headers: Vec<Header> = [], bearer: Option<str> = .None, retry: mcp.client.RetryPolicy = mcp.client.RetryPolicy {}, startup_timeout: Option<std.time.Duration> = .Some(std.time.seconds(30)), read_timeout: Option<std.time.Duration> = .Some(std.time.seconds(15)), list_all_timeout: Option<std.time.Duration> = .Some(std.time.seconds(30)), call_timeout: mcp.client.CallTimeout = mcp.client.CallTimeout {}, delete_timeout: Option<std.time.Duration> = .Some(std.time.seconds(1)), max_retry_delay: std.time.Duration = std.time.seconds(60), max_buffered_events: u64 = 1_024, max_buffered_event_bytes: u64 = 16_777_216, max_sse_response_bytes: u64 = 67_108_864 }
 impl std.Show for Client.Config
 fn mcp.http.Client.Config.effective_probe_timeout(config: Client.Config) -> std.time.Duration
 fn mcp.http.Client.Config.client_fetch_config(config: Client.Config) -> http.ClientFetchConfig
@@ -8957,6 +9079,7 @@ fn mcp.http.Server.session_count(s: Server) -> u64
 fn mcp.http.Server.stream_count(s: Server) -> u64
 fn mcp.http.Server.set_catalog(mut s: Server, move catalog: mcp.Catalog)
 fn mcp.http.Server.evict_expired(mut s: Server, now_ns: u64) -> Vec<u64>
+fn mcp.http.Server.close_session(mut s: Server, session_id: str) -> Vec<u64>
 fn mcp.http.Server.handle(mut s: Server, req: Request, now_ns: u64 = 0, new_session_id: Option<str> = .None,) -> Outcome fails { Error }
 fn mcp.http.Server.disconnect(mut s: Server, stream_id: u64) -> Option<mcp.CallId>
 fn mcp.http.Server.finish_stream(mut s: Server, stream_id: u64) -> bool
@@ -9001,6 +9124,7 @@ fn mcp.http.is_valid_session_id(raw: str) -> bool
 fn mcp.http.SessionId.parse(raw: str) -> SessionId fails { Error }
 fn mcp.http.SessionId.as_str(id: SessionId) -> view str from { id }
 struct mcp.http.Server.Config { session: mcp.Session.Config, origin: OriginPolicy = .LoopbackOnly, allowed_hosts: Vec<str> = [], require_standard_headers: HeaderPolicy = .Strict, era: EraPolicy = .Dual, extra_name_mappings: Vec<NameMapping> = [], max_message_bytes: u64 = 16_777_216, max_headers: u64 = 128, max_header_bytes: u64 = 65_536, max_sessions: u64 = 1_024, session_ttl_ns: u64 = 1_800_000_000_000, max_streams: u64 = 1_024, max_listen_streams_per_session: u64 = 4, max_stream_buffer_bytes: u64 = 16_777_216 }
+# package mcp
 struct mcp.InputLimits { max_requests: u64 = 64, max_key_bytes: u64 = 1_024, max_request_state_bytes: u64 = 65_536, max_url_bytes: u64 = 8_192 }
 struct mcp.ElicitationSupport { form: bool = false, url: bool = false }
 enum mcp.InputRequest { ElicitForm { message: str, requested_schema: JsonObject } ElicitUrl { message: str, url: str } Other { kind: str, raw: JsonObject } }
@@ -9019,6 +9143,7 @@ fn mcp.find_input_response(responses: [(str, InputResponse)], key: str) -> Optio
 fn mcp.InputContinuation.decode(c: InputContinuation, limits: InputLimits = InputLimits {},) -> (Vec<(str, InputResponse)>, Option<str>) fails { Error }
 fn mcp.extract_input_continuation(params: JsonObject, limits: InputLimits = InputLimits {},) -> Option<InputContinuation> fails { Error }
 fn mcp.Session.reply_input_required(mut s: Session, id: CallId, required: InputRequired, limits: InputLimits = InputLimits {},) -> ReplyStatus fails { Error }
+# package mcp.oauth
 struct mcp.oauth.BearerChallenge { realm: Option<str> = .None, resource_metadata: Option<str> = .None, scope: Option<str> = .None, error: Option<str> = .None, error_description: Option<str> = .None, error_uri: Option<str> = .None }
 enum mcp.oauth.AuthChallenge.Kind { Unauthorized InsufficientScope }
 struct mcp.oauth.AuthChallenge { kind: AuthChallenge.Kind, bearer: Option<BearerChallenge> = .None }
@@ -9080,6 +9205,7 @@ fn mcp.oauth.encode_code_exchange_form(req: CodeExchangeRequest) -> str fails { 
 fn mcp.oauth.encode_refresh_form(req: RefreshRequest) -> str fails { Error }
 fn mcp.oauth.parse_token_response(json: str, now_secs: i64) -> TokenSet fails { Error }
 fn mcp.oauth.token_action(token: Option<TokenSet>, now_secs: i64, closing: bool, policy: TokenPolicy = TokenPolicy {},) -> TokenAction fails { Error }
+# package mcp.process
 struct mcp.process.Config { startup_timeout: std.time.Duration = std.time.seconds(30), probe_timeout: std.time.Duration = std.time.seconds(3), read_timeout: std.time.Duration = std.time.seconds(15), close_grace: std.time.Duration = std.time.seconds(2), max_stderr_bytes: u64 = 4_096, read_slice: std.time.Duration = std.time.millis(50) }
 fn mcp.process.Config.validate(c: Config) fails { mcp.client.Error }
 fn mcp.process.Config.effective_probe_timeout(c: Config) -> std.time.Duration
@@ -9093,6 +9219,7 @@ fn mcp.process.Child.next(mut c: Child, mut client: mcp.client.Client, timeout: 
 fn mcp.process.Child.close(move c: Child, mut client: mcp.client.Client,) -> Vec<mcp.client.Event> needs { std.sys.Process }
 fn mcp.process.Child.abort(move c: Child) needs { std.sys.Process }
 fn mcp.process.connect(cmd: std.sys.Command, move client_config: mcp.client.Client.Config, config: Config = Config {},) -> (Child, mcp.client.Client) needs { std.sys.Process, std.sys.Clock } fails { mcp.client.Error }
+# package mcp
 struct mcp.JsonObject { .. }
 fn mcp.JsonObject.parse(raw: str) -> JsonObject fails { Error }
 fn mcp.JsonObject.from_value(value: std.json.Value) -> JsonObject fails { Error }
@@ -9138,6 +9265,7 @@ fn mcp.Session.log_level(s: Session) -> Option<LogLevel>
 fn mcp.Session.feed(mut s: Session, message: [u8]) -> Option<Event>
 fn mcp.Session.reject_oversized(mut s: Session)
 fn mcp.Session.notify_list_changed(mut s: Session, kind: ListKind) -> bool
+fn mcp.Session.notify_resource_updated(mut s: Session, uri: str) -> bool fails { Error }
 fn mcp.Session.set_catalog(mut s: Session, move catalog: Catalog)
 fn mcp.Session.reply_tool(mut s: Session, id: CallId, move result: Tool.Result) -> ReplyStatus
 fn mcp.Session.reply_resources(mut s: Session, id: CallId, move page: Page<Resource>,) -> ReplyStatus
@@ -9154,6 +9282,7 @@ fn mcp.Session.log<T: std.Json>(mut s: Session, level: LogLevel, logger: Option<
 fn mcp.Session.log_call<T: std.Json>(mut s: Session, call: CallId, level: LogLevel, logger: Option<str>, data: T,) -> bool
 fn mcp.Session.has_outbound(s: Session) -> bool
 fn mcp.Session.take_outbound(mut s: Session) -> Vec<Outbound>
+# package mcp.skills
 fn mcp.skills.list_page(mut client: mcp.client.Client, cursor: Option<str> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.CallId fails { mcp.client.Error }
 fn mcp.skills.get(mut client: mcp.client.Client, uri: str, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.CallId fails { mcp.client.Error }
 fn mcp.skills.read_directory(mut client: mcp.client.Client, uri: str, cursor: Option<str> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.CallId fails { mcp.client.Error }
@@ -9206,6 +9335,7 @@ fn mcp.skills.Skill.description(s: Skill) -> Option<str>
 fn mcp.skills.validate_skill(skill: Skill, limits: VerifyLimits = VerifyLimits {}) fails { Error }
 fn mcp.skills.verify_file(skill: Skill, uri: str, contents: [u8], limits: VerifyLimits = VerifyLimits {},) fails { Error }
 fn mcp.skills.verify_resource_contents(skill: Skill, item: mcp.Resource.Contents, limits: VerifyLimits = VerifyLimits {},) -> Vec<u8> fails { Error }
+# package mcp.stdio
 enum mcp.stdio.Input { Chunk { bytes: Vec<u8> } Eof Error { error: Error } Wake }
 enum mcp.stdio.Step { Event { event: mcp.Event } Woken Cancelled Stopped { reason: StopReason } }
 linear struct mcp.stdio.Inbox { .. }
@@ -9231,6 +9361,7 @@ fn mcp.stdio.Runner.stop_reason(r: Runner) -> StopReason
 fn mcp.stdio.Runner.flush(mut r: Runner, mut session: mcp.Session,) -> bool needs { std.sys.Stdio } fails { Error }
 fn mcp.stdio.Runner.next(mut r: Runner, mut session: mcp.Session,) -> Option<mcp.Event> needs { std.sys.Stdio } fails { Error }
 fn mcp.stdio.Runner.next_from(mut r: Runner, mut session: mcp.Session, inbox: Inbox,) -> Step needs { std.sys.Stdio } fails { Error }
+# package mcp
 const mcp.METHOD_SUBSCRIPTIONS_LISTEN: str = "subscriptions/listen"
 const mcp.NOTIFICATION_SUBSCRIPTIONS_ACKNOWLEDGED: str = "notifications/subscriptions/acknowledged"
 const mcp.NOTIFICATION_RESOURCES_UPDATED: str = "notifications/resources/updated"
@@ -9252,6 +9383,7 @@ fn mcp.Session.ack_subscription(mut s: Session, call: CallId, honored: Subscript
 fn mcp.Session.notify_subscription_list_changed(mut s: Session, call: CallId, kind: ListKind,) -> bool
 fn mcp.Session.notify_subscription_resource_updated(mut s: Session, call: CallId, uri: str,) -> bool fails { Error }
 fn mcp.Session.close_subscription(mut s: Session, call: CallId) -> ReplyStatus
+# package mcp.tasks
 fn mcp.tasks.get(mut client: mcp.client.Client, task_id: str, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.CallId fails { Error, mcp.client.Error }
 fn mcp.tasks.update(mut client: mcp.client.Client, task_id: str, input_responses: mcp.JsonObject, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.CallId fails { Error, mcp.client.Error }
 fn mcp.tasks.cancel(mut client: mcp.client.Client, task_id: str, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.CallId fails { Error, mcp.client.Error }
@@ -9313,6 +9445,7 @@ fn mcp.tasks.server_capability(existing: Option<mcp.JsonObject> = .None,) -> mcp
 fn mcp.tasks.client_capability(existing: Option<mcp.JsonObject> = .None,) -> mcp.JsonObject fails { Error }
 fn mcp.tasks.server_supports(caps: mcp.JsonObject) -> bool
 fn mcp.tasks.client_supports(caps: Option<mcp.JsonObject>) -> bool
+# package mcp.testing
 struct mcp.testing.PumpResult { server_events: Vec<mcp.Event> = [], client_events: Vec<mcp.client.Event> = [] }
 struct mcp.testing.Pair { client: mcp.client.Client, server: mcp.Session }
 fn mcp.testing.Pair.new(move client: mcp.client.Client, move server: mcp.Session) -> Pair
@@ -9321,6 +9454,7 @@ fn mcp.testing.Pair.pump_server_to_client(mut p: Pair) -> Vec<mcp.client.Event>
 fn mcp.testing.Pair.pump(mut p: Pair, max_rounds: u64 = 32) -> PumpResult
 fn mcp.testing.feed_one(mut s: mcp.Session, message: [u8]) -> (Option<mcp.Event>, Vec<Vec<u8>>)
 fn mcp.testing.ready_session(mut s: mcp.Session, version: str = "2025-11-25") -> Option<mcp.Event>
+# package mcp
 struct mcp.Tool.Annotations { title: Option<str> = .None, read_only_hint: Option<bool> = .None, destructive_hint: Option<bool> = .None, idempotent_hint: Option<bool> = .None, open_world_hint: Option<bool> = .None }
 enum mcp.Tool.Visibility { Listed Unlisted }
 struct mcp.Tool { name: str, title: Option<str> = .None, description: Option<str> = .None, input_schema: Schema, output_schema: Option<JsonObject> = .None, annotations: Option<Tool.Annotations> = .None, meta: Option<JsonObject> = .None, visibility: Tool.Visibility = .Listed }
@@ -9364,6 +9498,7 @@ fn mcp.Version.era(v: Version) -> Version.Era
 fn mcp.Version.latest() -> Version
 fn mcp.Version.latest_handshake() -> Version
 struct mcp.Implementation { name: str, version: str, title: Option<str> = .None }
+# package md
 enum md.AutoKind { Uri Email Address Www }
 fn md.is_angle_autolink(inner: [u8]) -> bool
 enum md.Fit { Tight Loose }
@@ -9421,6 +9556,7 @@ fn md.HtmlStream.finish(mut s: HtmlStream) -> str
 fn md.to_html(src: str) -> str
 fn md.to_html_with(src: str, opts: Options) -> str
 fn md.to_ansi(src: str, width: u64) -> str
+# package merkle
 const merkle.DIGEST_LEN: u64 = 32
 const merkle.LEAF_PREFIX: u8 = 0x00
 const merkle.NODE_PREFIX: u8 = 0x01
@@ -9483,6 +9619,7 @@ fn merkle.Tree.root(t: Tree) -> Digest
 fn merkle.Tree.head(t: Tree) -> TreeHead
 fn merkle.Tree.leaf_hash(t: Tree, index: u64) -> Digest fails { Error }
 fn merkle.Tree.proof(t: Tree, index: u64) -> Proof fails { Error }
+# package mermaid
 enum mermaid.ClassDiagram.Visibility { Public Private Protected Package }
 enum mermaid.ClassDiagram.Classifier { Abstract Static }
 enum mermaid.ClassDiagram.Member.Kind { Attribute Method }
@@ -9619,6 +9756,7 @@ struct mermaid.LayoutSubgraph { id: SubgraphId, key: str, title: str, title_line
 enum mermaid.Scene.MarkerKind { FilledArrow OpenArrow HollowTriangle FilledDiamond HollowDiamond Circle Cross StartDot EndBullseye }
 struct mermaid.Scene.Marker { kind: Scene.MarkerKind, at: Pt, dir: Pt = Pt {}, color: color.Rgba, from: u32 = 0, len: u32 = 0 }
 struct mermaid.Scene { kind: DiagramKind = .Flowchart, dir: Dir = .Down, turned: bool = false, title: Option<str> = .None, width: f32 = 0.0, height: f32 = 0.0, fit_scale: f32 = 1.0, nodes: Vec<LayoutNode> = [], edges: Vec<LayoutEdge> = [], subgraphs: Vec<LayoutSubgraph> = [], fills: Vec<Fill> = [], tris: Vec<SceneTri> = [], strokes: Vec<Stroke> = [], labels: Vec<Label> = [], markers: Vec<Scene.Marker> = [] }
+# package metrics
 struct metrics.Counter { .. }
 fn metrics.Counter.new() -> Counter
 fn metrics.Counter.share(c: Counter) -> Counter
@@ -9664,35 +9802,26 @@ fn metrics.Histogram.sum(h: Histogram) -> f64
 fn metrics.Histogram.bounds(h: Histogram) -> Vec<f64>
 fn metrics.Histogram.snapshot(h: Histogram) -> HistogramSnapshot
 struct metrics.Registry { .. }
+struct metrics.Registry.Config { prefix: Option<str> = .None, const_labels: Vec<Label> = [] }
 fn metrics.Registry.new() -> Registry
-fn metrics.Registry.with_prefix(prefix: str) -> Registry fails { Error }
-fn metrics.Registry.with_const_labels(const_labels: [Label]) -> Registry fails { Error }
-fn metrics.Registry.with_config(prefix: str, const_labels: [Label]) -> Registry fails { Error }
+fn metrics.Registry.with_config(move config: Registry.Config) -> Registry fails { Error }
 fn metrics.Registry.share(r: Registry) -> Registry
 fn metrics.Registry.close(move r: Registry)
 fn metrics.Registry.len(r: Registry) -> u64
 fn metrics.Registry.contains(r: Registry, name: str) -> bool
 fn metrics.Registry.unregister(r: Registry, name: str) -> bool
-fn metrics.Registry.register_counter(r: Registry, name: str, help: str, c: Counter) fails { Error }
-fn metrics.Registry.register_counter_with_labels(r: Registry, name: str, help: str, const_labels: [Label], c: Counter,) fails { Error }
-fn metrics.Registry.register_float_counter(r: Registry, name: str, help: str, c: FloatCounter) fails { Error }
-fn metrics.Registry.register_float_counter_with_labels(r: Registry, name: str, help: str, const_labels: [Label], c: FloatCounter,) fails { Error }
-fn metrics.Registry.register_gauge(r: Registry, name: str, help: str, g: Gauge) fails { Error }
-fn metrics.Registry.register_gauge_with_labels(r: Registry, name: str, help: str, const_labels: [Label], g: Gauge,) fails { Error }
-fn metrics.Registry.register_float_gauge(r: Registry, name: str, help: str, g: FloatGauge) fails { Error }
-fn metrics.Registry.register_float_gauge_with_labels(r: Registry, name: str, help: str, const_labels: [Label], g: FloatGauge,) fails { Error }
-fn metrics.Registry.register_histogram(r: Registry, name: str, help: str, h: Histogram) fails { Error }
-fn metrics.Registry.register_histogram_with_labels(r: Registry, name: str, help: str, const_labels: [Label], h: Histogram,) fails { Error }
-fn metrics.Registry.register_counter_vec(r: Registry, name: str, help: str, v: CounterVec) fails { Error }
-fn metrics.Registry.register_counter_vec_with_labels(r: Registry, name: str, help: str, const_labels: [Label], v: CounterVec,) fails { Error }
-fn metrics.Registry.register_float_counter_vec(r: Registry, name: str, help: str, v: FloatCounterVec) fails { Error }
-fn metrics.Registry.register_float_counter_vec_with_labels(r: Registry, name: str, help: str, const_labels: [Label], v: FloatCounterVec,) fails { Error }
-fn metrics.Registry.register_gauge_vec(r: Registry, name: str, help: str, v: GaugeVec) fails { Error }
-fn metrics.Registry.register_gauge_vec_with_labels(r: Registry, name: str, help: str, const_labels: [Label], v: GaugeVec,) fails { Error }
-fn metrics.Registry.register_float_gauge_vec(r: Registry, name: str, help: str, v: FloatGaugeVec) fails { Error }
-fn metrics.Registry.register_float_gauge_vec_with_labels(r: Registry, name: str, help: str, const_labels: [Label], v: FloatGaugeVec,) fails { Error }
-fn metrics.Registry.register_histogram_vec(r: Registry, name: str, help: str, v: HistogramVec) fails { Error }
-fn metrics.Registry.register_histogram_vec_with_labels(r: Registry, name: str, help: str, const_labels: [Label], v: HistogramVec,) fails { Error }
+trait metrics.Metric
+impl metrics.Metric for metrics.Counter
+impl metrics.Metric for metrics.FloatCounter
+impl metrics.Metric for metrics.Gauge
+impl metrics.Metric for metrics.FloatGauge
+impl metrics.Metric for metrics.Histogram
+impl metrics.Metric for metrics.CounterVec
+impl metrics.Metric for metrics.FloatCounterVec
+impl metrics.Metric for metrics.GaugeVec
+impl metrics.Metric for metrics.FloatGaugeVec
+impl metrics.Metric for metrics.HistogramVec
+fn metrics.Registry.register<M: Metric + ?Discard>(r: Registry, name: str, help: str, metric: M, labels: [Label] = [],) fails { Error }
 fn metrics.Registry.counter(r: Registry, name: str, help: str) -> Counter fails { Error }
 fn metrics.Registry.float_counter(r: Registry, name: str, help: str) -> FloatCounter fails { Error }
 fn metrics.Registry.gauge(r: Registry, name: str, help: str) -> Gauge fails { Error }
@@ -9795,6 +9924,7 @@ fn metrics.HistogramVec.observe(v: HistogramVec, label_values: [str], value: f64
 fn metrics.HistogramVec.snapshot(v: HistogramVec, label_values: [str]) -> Option<HistogramSnapshot> fails { Error }
 fn metrics.HistogramVec.remove(v: HistogramVec, label_values: [str]) -> bool fails { Error }
 fn metrics.HistogramVec.clear(v: HistogramVec)
+# package motion
 enum motion.Ease { Linear Smoothstep CubicIn CubicOut CubicInOut ExpoOut QuadOut QuadInOut QuartOut QuartInOut QuintOut QuintInOut ExpoIn ExpoInOut CircOut CircInOut BackOut Bezier { x1: f32, y1: f32, x2: f32, y2: f32 } }
 const motion.EASE_SLOPE_MAX: f32 = 64.0
 const motion.BACK_OVERSHOOT: f32 = 1.25
@@ -9901,16 +10031,13 @@ enum motion.WheelDeltaKind { Idle Notched { at: f64 } Precise { at: f64 } }
 fn motion.WheelDeltaKind.new() -> WheelDeltaKind
 fn motion.WheelDeltaKind.step(mut k: WheelDeltaKind, now: f64, whole: bool) -> bool
 fn motion.WheelDeltaKind.reset(mut k: WheelDeltaKind)
+# package msgpack
 struct msgpack.Node { .. }
 struct msgpack.Doc { .. }
 fn msgpack.Doc.new() -> Doc
-fn msgpack.Doc.decode(data: [u8]) -> Doc fails { Error }
-fn msgpack.Doc.decode_with(data: [u8], options: Options) -> Doc fails { Error }
-fn msgpack.Doc.decode_bytes(move raw: std.bytes.Bytes) -> Doc fails { Error }
-fn msgpack.Doc.decode_bytes_with(move raw: std.bytes.Bytes, options: Options) -> Doc fails { Error }
-fn msgpack.Doc.decode_into(data: [u8], mut doc: Doc, options: Options) fails { Error }
-fn msgpack.decode_doc(data: [u8]) -> Doc fails { Error }
-fn msgpack.decode_doc_with(data: [u8], options: Options) -> Doc fails { Error }
+fn msgpack.Doc.decode(data: [u8], options: Options = Options {}) -> Doc fails { Error }
+fn msgpack.Doc.decode_bytes(move raw: std.bytes.Bytes, options: Options = Options {},) -> Doc fails { Error }
+fn msgpack.Doc.decode_into(mut doc: Doc, data: [u8], options: Options = Options {}) fails { Error }
 fn msgpack.Doc.root(d: Doc) -> Node
 fn msgpack.Doc.node_count(d: Doc) -> u64
 fn msgpack.Doc.raw_bytes(d: Doc) -> [u8]
@@ -9939,13 +10066,11 @@ fn msgpack.MapIter.next(mut it: MapIter) -> Option<(Node, Node)>
 fn msgpack.Doc.at(d: Doc, array_node: Node, index: u64) -> Option<Node>
 fn msgpack.Doc.get(d: Doc, map_node: Node, key: view str) -> Option<Node>
 fn msgpack.Doc.to_value(d: Doc, node: Node) -> Value
-struct msgpack.FramerOptions { decode: Options = Options {}, max_value_bytes: u64 = 0u64 }
-fn msgpack.FramerOptions.standard() -> FramerOptions
+struct msgpack.FramerOptions { decode: Options = Options {}, max_value_bytes: Option<u64> = .None }
 enum msgpack.ValueSpan { Chunk { from: u64, to: u64 } Buffered { len: u64 } }
 enum msgpack.FeedResult { Value { span: ValueSpan, consumed: u64 } NeedMore Invalid { at: u64, fault: Fault } Eof }
 struct msgpack.Framer { .. }
-fn msgpack.Framer.new() -> Framer
-fn msgpack.Framer.with_options(options: FramerOptions) -> Framer
+fn msgpack.Framer.new(options: FramerOptions = FramerOptions {}) -> Framer
 fn msgpack.Framer.value(f: Framer, chunk: [u8], span: ValueSpan) -> [u8]
 fn msgpack.Framer.pending_bytes(f: Framer) -> u64
 fn msgpack.Framer.stream_offset(f: Framer) -> u64
@@ -9954,8 +10079,7 @@ fn msgpack.Framer.feed(mut f: Framer, chunk: [u8]) -> FeedResult
 fn msgpack.Framer.finish(mut f: Framer) -> FeedResult
 enum msgpack.Event { Nil Bool(bool) Int(i64) Uint(u64) F32(f32) F64(f64) Str([u8]) Bin([u8]) Array(u32) Map(u32) Ext(ExtRef) Timestamp(Timestamp) }
 struct msgpack.Reader { .. }
-fn msgpack.Reader.new(src: [u8]) -> Reader fails { Error }
-fn msgpack.Reader.with_options(src: [u8], options: Options) -> Reader fails { Error }
+fn msgpack.Reader.new(src: [u8], options: Options = Options {}) -> Reader fails { Error }
 fn msgpack.Reader.pos(r: Reader) -> u64
 fn msgpack.Reader.remaining(r: Reader) -> u64
 fn msgpack.Reader.is_empty(r: Reader) -> bool
@@ -9991,10 +10115,8 @@ fn msgpack.Reader.next_event(mut r: Reader) -> Event fails { Error }
 fn msgpack.Reader.skip_value(mut r: Reader) fails { Error }
 fn msgpack.Reader.read_raw_value(mut r: Reader) -> [u8] fails { Error }
 fn msgpack.Reader.read_value(mut r: Reader) -> Value fails { Error }
-fn msgpack.decode_value(data: [u8]) -> Value fails { Error }
-fn msgpack.decode_value_with(data: [u8], options: Options) -> Value fails { Error }
-fn msgpack.validate(data: [u8]) fails { Error }
-fn msgpack.validate_with(data: [u8], options: Options) fails { Error }
+fn msgpack.decode_value(data: [u8], options: Options = Options {}) -> Value fails { Error }
+fn msgpack.validate(data: [u8], options: Options = Options {}) fails { Error }
 const msgpack.FMT_NIL: u8 = 0xc0u8
 const msgpack.FMT_UNUSED: u8 = 0xc1u8
 const msgpack.FMT_FALSE: u8 = 0xc2u8
@@ -10037,12 +10159,6 @@ fn msgpack.Marker.from_byte(b: u8) -> Option<Marker>
 enum msgpack.Fault { UnexpectedEof InvalidFormat { byte: u8 } TypeMismatch { want: Kind, got: Kind } IntOverflow InvalidUtf8 InvalidTimestamp TrailingBytes { remaining: u64 } InputTooLarge { size: u64, max: u64 } DepthLimit { max: u64 } ElementLimit { max: u64 } ArrayLimit { len: u64, max: u64 } MapLimit { len: u64, max: u64 } StringLimit { len: u64, max: u64 } BinaryLimit { len: u64, max: u64 } ExtLimit { len: u64, max: u64 } LengthOverflow { len: u64 } }
 struct msgpack.Error { at: u64, fault: Fault }
 struct msgpack.Options { max_bytes: u64 = 67_108_864u64, max_elements: u32 = 1_048_576u32, max_depth: u32 = DEFAULT_MAX_DEPTH, max_array_len: u32 = 1_048_576u32, max_map_len: u32 = 1_048_576u32, max_string_bytes: u32 = 16_777_216u32, max_binary_bytes: u32 = 16_777_216u32, max_ext_bytes: u32 = 16_777_216u32, validate_utf8: bool = true, decode_timestamps: bool = true }
-fn msgpack.Options.standard() -> Options
-fn msgpack.Options.with_max_bytes(options: Options, max_bytes: u64) -> Options
-fn msgpack.Options.with_max_depth(options: Options, max_depth: u32) -> Options
-fn msgpack.Options.with_max_elements(options: Options, max_elements: u32) -> Options
-fn msgpack.Options.with_validate_utf8(options: Options, validate_utf8: bool) -> Options
-fn msgpack.Options.with_decode_timestamps(options: Options, decode_timestamps: bool) -> Options
 struct msgpack.Timestamp { .. }
 fn msgpack.Timestamp.new(seconds: i64, nanoseconds: u32) -> Timestamp fails { Error }
 fn msgpack.Timestamp.from_secs(seconds: i64) -> Timestamp
@@ -10111,6 +10227,7 @@ fn msgpack.Writer.write_value_with_depth(mut w: Writer, v: Value, max_depth: u64
 fn msgpack.encode_value(v: Value) -> Vec<u8> fails { Error }
 fn msgpack.encode_value_bytes(v: Value) -> std.bytes.Bytes fails { Error }
 fn msgpack.encode_value_into(v: Value, mut out: std.bytes.Bytes) fails { Error }
+# package noise
 struct noise.Cell { f1: Sample, f2: Sample, f2_minus_f1: Sample }
 fn noise.Noise.worley2(n: Noise, x: f32, y: f32) -> Cell
 fn noise.Noise.worley3(n: Noise, x: f32, y: f32, z: f32) -> Cell
@@ -10162,6 +10279,7 @@ fn noise.periodic_worley2(x: f32, y: f32, px: i32, py: i32, jitter: f32, seed: u
 fn noise.periodic_gabor2(x: f32, y: f32, px: i32, py: i32, freq: f32, angle_rad: f32, bandwidth: f32, seed: u32,) -> f32
 fn noise.Noise.wiggle(n: Noise, freq: f32, amp: f32, octaves: u32, amp_mult: f32, t: f64) -> f32
 fn noise.Noise.wiggle_sample(n: Noise, freq: f32, amp: f32, octaves: u32, amp_mult: f32, t: f64) -> Sample
+# package objc
 const objc.BLOCK_HEADER_BYTES: u64 = 32
 const objc.BLOCK_NEEDS_FREE: u32 = 16777216
 const objc.BLOCK_HAS_COPY_DISPOSE: u32 = 33554432
@@ -10322,7 +10440,8 @@ extern service objc.WeakSys
 fn objc.weak_new<T>(id: Id<T>) -> Weak<T> needs { WeakSys }
 fn objc.weak_upgrade<T>(w: Weak<T>) -> Option<Retained<T>> needs { WeakSys }
 fn objc.weak_drop<T>(move w: Weak<T>) needs { WeakSys }
-enum otel.AttrValue { Bool(bool), Int(i64), Float(f64), Str(str), BoolArray(Vec<bool>), IntArray(Vec<i64>), FloatArray(Vec<f64>), StrArray(Vec<str>), Bytes(Vec<u8>) }
+# package otel
+enum otel.AttrValue { Bool(bool), Int(i64), Float(f64), Str(str), BoolArray(Vec<bool>), IntArray(Vec<i64>), FloatArray(Vec<f64>), StrArray(Vec<str>), AnyArray(Vec<AttrValue>), Bytes(Vec<u8>) }
 struct otel.Attribute { key: str, value: AttrValue }
 fn otel.Attribute.str(key: str, value: str) -> Attribute
 fn otel.Attribute.int(key: str, value: i64) -> Attribute
@@ -10333,6 +10452,7 @@ fn otel.Attribute.str_array(key: str, move value: Vec<str>) -> Attribute
 fn otel.Attribute.int_array(key: str, move value: Vec<i64>) -> Attribute
 fn otel.Attribute.float_array(key: str, move value: Vec<f64>) -> Attribute
 fn otel.Attribute.bool_array(key: str, move value: Vec<bool>) -> Attribute
+fn otel.Attribute.any_array(key: str, move value: Vec<AttrValue>) -> Attribute
 enum otel.SpanKind { Unspecified, Internal, Server, Client, Producer, Consumer }
 fn otel.SpanKind.to_i32(k: SpanKind) -> i32
 fn otel.SpanKind.from_i32(v: i32) -> SpanKind
@@ -10360,7 +10480,9 @@ fn otel.Compression.parse(raw: str) -> Compression fails { Error }
 struct otel.Header { name: str, value: std.Redacted<str> }
 fn otel.parse_headers_env(raw: str) -> Vec<Header> fails { Error }
 fn otel.parse_timeout_env(raw: str) -> std.time.Duration fails { Error }
+fn otel.sdk_disabled_from_env() -> bool needs { std.sys.Env }
 fn otel.resource_from_env() -> Resource needs { std.sys.Env }
+# package otel.grpc
 const otel.grpc.TRACE_PATH: str = "/opentelemetry.proto.collector.trace.v1.TraceService/Export"
 const otel.grpc.METRICS_PATH: str = "/opentelemetry.proto.collector.metrics.v1.MetricsService/Export"
 const otel.grpc.LOGS_PATH: str = "/opentelemetry.proto.collector.logs.v1.LogsService/Export"
@@ -10373,6 +10495,11 @@ fn otel.grpc.Exporter.export_traces(exporter: Exporter, mut channel: grpc.Channe
 fn otel.grpc.Exporter.export_spans(exporter: Exporter, mut channel: grpc.Channel, resource: otel.Resource, spans: [otel.SpanData],) -> otel.ExportTraceResponse needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { otel.Error, grpc.Status }
 fn otel.grpc.Exporter.export_metrics(exporter: Exporter, mut channel: grpc.Channel, request: otel.ExportMetricsRequest,) -> otel.ExportMetricsResponse needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { otel.Error, grpc.Status }
 fn otel.grpc.Exporter.export_logs(exporter: Exporter, mut channel: grpc.Channel, request: otel.ExportLogsRequest,) -> otel.ExportLogsResponse needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { otel.Error, grpc.Status }
+fn otel.grpc.inject_trace_context(ctx: otel.TraceContext, mut metadata: grpc.Metadata) fails { otel.Error }
+fn otel.grpc.extract_trace_context(metadata: grpc.Metadata) -> Option<otel.TraceContext>
+fn otel.grpc.inject_baggage(bag: otel.Baggage, mut metadata: grpc.Metadata) fails { otel.Error }
+fn otel.grpc.extract_baggage(metadata: grpc.Metadata) -> otel.Baggage
+# package otel.http
 enum otel.http.Error { Transport { status: Option<u16>, retryable: bool, message: str }, InvalidEndpoint { endpoint: str }, UserinfoNotAllowed, InvalidHeader { name: str }, InvalidDuration { field: str }, UnsupportedProtocol, InvalidQueueCapacity, InvalidBatchSize }
 enum otel.http.Signal { Traces, Metrics, Logs }
 enum otel.http.Protocol { Protobuf, Json }
@@ -10401,8 +10528,8 @@ fn otel.http.inject_trace_context(ctx: otel.TraceContext, mut headers: http.Clie
 fn otel.http.extract_trace_context(headers: http.ClientHeaders) -> Option<otel.TraceContext>
 fn otel.http.inject_baggage(bag: otel.Baggage, mut headers: http.ClientHeaders) fails { otel.Error }
 fn otel.http.extract_baggage(headers: http.ClientHeaders) -> otel.Baggage
-struct otel.http.LogSink.Config { service_name: str = "blood", min_level: std.log.Level = .Info, batch_size: u64 = 256, flush_interval: std.time.Duration = std.time.millis(1_000), shutdown_timeout: std.time.Duration = std.time.millis(2_000), logs: Config = Config {}, traces: Config = Config {} }
-fn otel.http.LogSink.Config.from_env(default_service: str = "blood",) -> LogSink.Config needs { std.sys.Env } fails { otel.Error, Error }
+struct otel.http.LogSink.Config { resource: otel.Resource = otel.Resource {}, min_level: std.log.Level = .Info, batch_size: u64 = 256, flush_interval: std.time.Duration = std.time.millis(1_000), shutdown_timeout: std.time.Duration = std.time.millis(2_000), logs: Config = Config {}, traces: Config = Config {} }
+fn otel.http.LogSink.Config.from_env() -> LogSink.Config needs { std.sys.Env } fails { otel.Error, Error }
 fn otel.http.LogSink.Config.validate(config: LogSink.Config) fails { Error }
 fn otel.http.LogSink.Config.client_fetch_config(config: LogSink.Config) -> http.ClientFetchConfig
 struct otel.http.Queue { .. }
@@ -10419,6 +10546,7 @@ layer otel.http.LogSink(queue: Queue, min_level: std.log.Level): std.Log needs {
 fn otel.http.drain_once(queue: Queue, config: LogSink.Config,) -> u64 needs { http.Client, std.sys.Clock } fails { Error }
 fn otel.http.run_worker(queue: Queue, config: LogSink.Config, owner_tid: Option<u64> = .None,) needs { http.Client, std.sys.Clock } fails { Error }
 fn otel.http.with_worker<R: ?Discard>(queue: Queue, config: LogSink.Config, body: () -> R from { body } fails E,) -> R needs { http.Client, std.sys.Clock, std.tasks.Tasks } fails { Error, E }
+# package otel
 const otel.TRACESTATE_MAX_ENTRIES: u64 = 32u64
 const otel.TRACESTATE_MAX_FIELD_LEN: u64 = 256u64
 enum otel.Error { InvalidTraceId { detail: str }, InvalidSpanId { detail: str }, InvalidTraceState { detail: str }, InvalidBaggage { detail: str }, Proto { err: proto.Error }, Encode { detail: str }, InvalidConfig { detail: str }, Shutdown }
@@ -10440,12 +10568,12 @@ fn otel.TraceState.push_header(ts: TraceState, mut out: std.bytes.Bytes)
 fn otel.TraceState.to_header(ts: TraceState) -> str
 struct otel.TraceContext { span: std.log.SpanContext, trace_state: TraceState = TraceState.empty() }
 enum otel.Locality { Unknown, Local, Remote }
-fn otel.TraceContext.otlp_flags(ctx: TraceContext) -> u32
 struct otel.IdGenerator { .. }
 fn otel.IdGenerator.seeded(seed: u64) -> IdGenerator
 fn otel.IdGenerator.from_random() -> IdGenerator needs { std.sys.Random } fails { std.os.Errno }
 fn otel.IdGenerator.next_trace_id(mut g: IdGenerator) -> std.log.TraceId
 fn otel.IdGenerator.next_span_id(mut g: IdGenerator) -> std.log.SpanId
+fn otel.internal.read_env_ows(name: str) -> Option<str> needs { std.sys.Env } fails { otel.Error }
 enum otel.SeverityNumber { Unspecified, Trace, Trace2, Trace3, Trace4, Debug, Debug2, Debug3, Debug4, Info, Info2, Info3, Info4, Warn, Warn2, Warn3, Warn4, Error, Error2, Error3, Error4, Fatal, Fatal2, Fatal3, Fatal4 }
 fn otel.SeverityNumber.to_i32(s: SeverityNumber) -> i32
 fn otel.SeverityNumber.from_level(level: std.log.Level) -> SeverityNumber
@@ -10457,6 +10585,7 @@ struct otel.LogsPartialSuccess { rejected_log_records: i64 = 0i64, error_message
 struct otel.ExportLogsResponse { partial_success: Option<LogsPartialSuccess> = .None }
 fn otel.encode_export_logs_request(request: ExportLogsRequest) -> Vec<u8>
 fn otel.decode_export_logs_response(data: [u8], options: proto.Options = proto.Options.standard(),) -> ExportLogsResponse fails { Error }
+const otel.DATA_POINT_FLAG_NO_RECORDED_VALUE: u32 = 1u32
 enum otel.NumberValue { Float(f64), Int(i64) }
 struct otel.NumberDataPoint { start_time_unix_nano: u64 = 0u64, time_unix_nano: u64 = 0u64, value: Option<NumberValue> = .None, attributes: Vec<Attribute> = [], flags: u32 = 0u32 }
 struct otel.Gauge { data_points: Vec<NumberDataPoint> = [] }
@@ -10519,10 +10648,10 @@ fn otel.Sampler.parent_based(root: SampleRule) -> Sampler
 fn otel.Sampler.parent_based_with(root: SampleRule, remote_parent_sampled: SampleRule, remote_parent_not_sampled: SampleRule, local_parent_sampled: SampleRule, local_parent_not_sampled: SampleRule,) -> Sampler
 fn otel.Sampler.decide(s: Sampler, parent: Option<TraceContext>, trace_id: std.log.TraceId) -> SamplingDecision
 fn otel.Sampler.should_sample(s: Sampler, parent: Option<TraceContext>, trace_id: std.log.TraceId, _name: str, _kind: SpanKind,) -> SamplingResult
+fn otel.Sampler.from_env() -> Sampler needs { std.sys.Env } fails { Error }
 const otel.DEFAULT_MAX_QUEUE_SIZE: u64 = 2048u64
 const otel.DEFAULT_MAX_EXPORT_BATCH_SIZE: u64 = 512u64
 const otel.DEFAULT_SCHEDULED_DELAY_MS: u64 = 5000u64
-const otel.DEFAULT_EXPORT_TIMEOUT_MS: u64 = 30_000u64
 struct otel.SpanData { context: TraceContext, parent_span_id: Option<std.log.SpanId> = .None, parent_locality: Locality = .Local, name: str = "", kind: SpanKind = .Internal, start_time_unix_nano: u64 = 0u64, end_time_unix_nano: u64 = 0u64, attributes: Vec<Attribute> = [], dropped_attributes_count: u32 = 0u32, events: Vec<Event> = [], dropped_events_count: u32 = 0u32, links: Vec<Link> = [], dropped_links_count: u32 = 0u32, status: SpanStatus = .Unset, scope: Scope = Scope {} }
 fn otel.SpanData.otlp_flags(s: SpanData) -> u32
 fn otel.SpanData.duration_ns(s: SpanData) -> u64
@@ -10548,7 +10677,7 @@ fn otel.Tracer.new(move config: TracerConfig) -> Tracer needs { std.sys.Random }
 fn otel.Tracer.start_span(mut t: Tracer, name: str, kind: SpanKind, parent: Option<TraceContext>, start_time_unix_nano: u64,) -> Span
 fn otel.Tracer.start_root(mut t: Tracer, name: str, start_time_unix_nano: u64) -> Span
 fn otel.Tracer.start_now(mut t: Tracer, name: str, kind: SpanKind, parent: Option<TraceContext> = .None,) -> Span needs { std.sys.Clock }
-struct otel.BatchConfig { max_queue_size: u64 = DEFAULT_MAX_QUEUE_SIZE, max_export_batch_size: u64 = DEFAULT_MAX_EXPORT_BATCH_SIZE, scheduled_delay_ms: u64 = DEFAULT_SCHEDULED_DELAY_MS, export_timeout_ms: u64 = DEFAULT_EXPORT_TIMEOUT_MS }
+struct otel.BatchConfig { max_queue_size: u64 = DEFAULT_MAX_QUEUE_SIZE, max_export_batch_size: u64 = DEFAULT_MAX_EXPORT_BATCH_SIZE, scheduled_delay_ms: u64 = DEFAULT_SCHEDULED_DELAY_MS }
 fn otel.BatchConfig.default() -> BatchConfig
 struct otel.BatchStats { enqueued: u64 = 0u64, dropped: u64 = 0u64, exported: u64 = 0u64, rejected: u64 = 0u64, export_errors: u64 = 0u64, queued: u64 = 0u64 }
 struct otel.BatchProcessor { resource: Resource, config: BatchConfig, .. }
@@ -10589,8 +10718,15 @@ fn otel.SharedBatchProcessor.record_export_error(s: SharedBatchProcessor, failed
 struct otel.MemoryExporter { .. }
 fn otel.MemoryExporter.new() -> MemoryExporter
 fn otel.MemoryExporter.export(mut e: MemoryExporter, move batch: Vec<SpanData>)
+fn otel.MemoryExporter.export_traces(mut e: MemoryExporter, move request: ExportTraceRequest)
+fn otel.MemoryExporter.export_metrics(mut e: MemoryExporter, move request: ExportMetricsRequest) fails { Error }
+fn otel.MemoryExporter.export_logs(mut e: MemoryExporter, move request: ExportLogsRequest)
 fn otel.MemoryExporter.spans(e: MemoryExporter) -> [SpanData]
+fn otel.MemoryExporter.traces(e: MemoryExporter) -> [ResourceSpans]
+fn otel.MemoryExporter.metrics(e: MemoryExporter) -> [ResourceMetrics]
+fn otel.MemoryExporter.logs(e: MemoryExporter) -> [ResourceLogs]
 fn otel.MemoryExporter.len(e: MemoryExporter) -> u64
+fn otel.MemoryExporter.is_empty(e: MemoryExporter) -> bool
 fn otel.MemoryExporter.clear(mut e: MemoryExporter)
 fn otel.encode_export_trace_json_into(req: ExportTraceRequest, mut out: std.bytes.Bytes)
 fn otel.encode_export_trace_json(req: ExportTraceRequest) -> str
@@ -10608,6 +10744,7 @@ fn otel.encode_spans_proto_into(resource: Resource, spans: [SpanData], mut out: 
 fn otel.encode_spans_proto(resource: Resource, spans: [SpanData]) -> Vec<u8>
 fn otel.decode_export_trace_request(data: [u8], options: proto.Options = proto.Options.standard(),) -> ExportTraceRequest fails { Error }
 fn otel.decode_export_trace_response(data: [u8], options: proto.Options = proto.Options.standard(),) -> ExportTraceResponse fails { Error }
+# package parquet
 enum parquet.PhysicalType { Boolean, Int32, Int64, Int96, Float, Double, ByteArray, FixedLenByteArray }
 fn parquet.PhysicalType.label(pt: PhysicalType) -> str
 enum parquet.RepetitionType { Required, Optional, Repeated }
@@ -10635,8 +10772,8 @@ struct parquet.Predicate { col_index: u64, op: CmpOp, value: PredValue }
 struct parquet.QueryScratch { .. }
 fn parquet.QueryScratch.new() -> QueryScratch
 struct parquet.SumResult { count: u64, nulls: u64, sum: I128 }
-struct parquet.ColStatsResult { count: u64, nulls: u64, has_int: bool, min_int: i64, max_int: i64, has_uint: bool, min_uint: u64, max_uint: u64, has_bytes: bool, min_bytes: Vec<u8>, max_bytes: Vec<u8>, has_float: bool, min_float: f64, max_float: f64 }
-struct parquet.FilterSumResult { count: u64, sums: Vec<I128>, has_val: Vec<bool> }
+struct parquet.ColStatsResult { count: u64, nulls: u64, int_bounds: Option<(i64, i64)> = .None, uint_bounds: Option<(u64, u64)> = .None, bytes_bounds: Option<(Vec<u8>, Vec<u8>)> = .None, float_bounds: Option<(f64, f64)> = .None }
+struct parquet.FilterSumResult { count: u64, sums: Vec<Option<I128>> }
 fn parquet.read_metadata_slice(file: [u8]) -> FileMetaData fails { Error }
 fn parquet.sum_column_slice(file: [u8], meta: FileMetaData, col_idx: u64) -> SumResult fails { Error }
 fn parquet.stats_column_slice(file: [u8], meta: FileMetaData, col_idx: u64) -> ColStatsResult fails { Error }
@@ -10676,8 +10813,15 @@ fn parquet.Writer.num_row_groups(w: Writer) -> u64
 fn parquet.Writer.write_row_group(mut w: Writer, columns: [Column], mut out: Vec<u8>,) fails { Writer.Error }
 fn parquet.Writer.finish(move w: Writer, mut out: Vec<u8>) fails { Writer.Error }
 fn parquet.encode(schema: [Field], columns: [Column], options: Writer.Options = Writer.Options {},) -> Vec<u8> fails { Writer.Error }
+# package pdf
 struct pdf.Lexer { .. }
 fn pdf.Lexer.new(start: u64, end: u64) -> Lexer
+struct pdf.Info { title: Option<str> = .None, author: Option<str> = .None, subject: Option<str> = .None, creator: Option<str> = .None, producer: Option<str> = .None }
+struct pdf.PageBox { width: f64, height: f64, rotate: i64 }
+struct pdf.OutlineItem { title: str, depth: u64, page: Option<u64> = .None }
+fn pdf.read_info(data: [u8], mut doc: Doc) -> Info fails { Error }
+fn pdf.page_box(data: [u8], mut doc: Doc, page: PageInfo) -> Option<PageBox> fails { Error }
+fn pdf.read_outlines(data: [u8], mut doc: Doc, pages: [PageInfo]) -> Vec<OutlineItem> fails { Error }
 const pdf.MAX_FILE_SIZE: u64 = 536_870_912
 const pdf.MAX_XREF_SIZE: u64 = 2_000_000
 const pdf.MAX_XREF_CHAIN: u64 = 128
@@ -10691,6 +10835,7 @@ const pdf.MAX_DOC_TEXT_DECODE: u64 = 268_435_456
 const pdf.MAX_DOC_TEXT_OUTPUT: u64 = 268_435_456
 const pdf.MAX_PREALLOC: u64 = 16_777_216
 const pdf.MAX_PAGES: u64 = 1_000_000
+const pdf.MAX_OUTLINE_ITEMS: u64 = 4096
 const pdf.MAX_DEFLATE_BLOCKS: u64 = 1_000_000
 enum pdf.Error { InvalidHeader, MissingStartXref, InvalidXref { at: u64 }, InvalidTrailer, InvalidObject { obj_num: u64, at: u64 }, InvalidStream { obj_num: u64 }, UnexpectedEof { at: u64 }, DepthLimitExceeded, CycleDetected { obj_num: u64 }, ObjectNotFound { obj_num: u64 }, BadDecompress { msg: str }, Unsupported { what: str }, InvalidPageTree { msg: str }, InvalidPageRange { msg: str }, LimitExceeded { what: str }, Syntax { at: u64, msg: str } }
 fn pdf.format_pdf_error(e: Error) -> str
@@ -10734,6 +10879,7 @@ struct pdf.Writer { out: std.bytes.Bytes, .. }
 fn pdf.Writer.new(estimated_bytes: u64) -> Writer
 fn pdf.append_doc_pages(mut w: Writer, data: [u8], mut doc: Doc, pages: [PageInfo], selected: [u64],) fails { Error }
 fn pdf.finish_pdf(mut w: Writer) fails { Error }
+# package pg
 fn pg.encode_bool(v: bool) -> str
 fn pg.decode_bool(s: str) -> bool fails { Error }
 fn pg.decode_i16(s: str) -> i16 fails { Error }
@@ -10956,6 +11102,7 @@ fn pg.encode_copy_fail(msg: str, mut out: Vec<u8>) fails { Error }
 fn pg.encode_terminate(mut out: Vec<u8>)
 fn pg.decode_backend(tag: u8, body: [u8]) -> BackendMsg fails { Error }
 fn pg.parse_command_tag_rows(tag: str) -> i64
+# package pool
 struct pool.KeyedPool<K, T> { .. }
 fn pool.KeyedPool.new<K: Eq + Hash, T: ?Discard>(config: Config, max_per_key: u64,) -> KeyedPool<K, T> fails { Error }
 fn pool.KeyedPool.id<K, T: ?Discard>(p: KeyedPool<K, T>) -> u64
@@ -11003,6 +11150,7 @@ fn pool.KeyedTicket.pool_id(ticket: KeyedTicket) -> u64
 fn pool.KeyedTicket.created_at_ns(ticket: KeyedTicket) -> u64
 enum pool.AcquireOutcome<T> { Reused { value: T, ticket: LeaseTicket }, Create { ticket: LeaseTicket } }
 enum pool.KeyedAcquireOutcome<T> { Reused { value: T, ticket: KeyedTicket }, Create { ticket: KeyedTicket } }
+# package proto.gen
 fn proto.gen.build_schema(move sources: Vec<SourceFile>) -> SchemaResult
 fn proto.gen.build_schema_grpc(move sources: Vec<SourceFile>) -> SchemaResult
 fn proto.gen.build_one(path: str, source: str) -> SchemaResult
@@ -11105,6 +11253,7 @@ struct proto.gen.GeneratedFile { source_path: str, output_path: str, content: st
 fn proto.gen.Schema.file(schema: Schema, path: str) -> Option<FileModel>
 struct proto.gen.RawParse { raw: Option<RawFile>, diagnostics: Vec<Diagnostic> }
 fn proto.gen.parse_proto(path: str, source: str) -> RawParse
+# package proto
 struct proto.Field { .. }
 fn proto.Field.number(f: Field) -> u32
 fn proto.Field.wire(f: Field) -> WireType
@@ -11276,6 +11425,7 @@ impl proto.VarintEncoder<i64> for VarintEncoder.Sint64
 impl proto.VarintSizer32<u32, simd<u32, 8>> for VarintEncoder.Uint32
 impl proto.VarintSizer32<i32, simd<i32, 8>> for VarintEncoder.Int32
 impl proto.VarintSizer32<i32, simd<i32, 8>> for VarintEncoder.Sint32
+# package pty
 struct pty.WinSize { rows: u16, cols: u16, xpixel: u16 = 0u16, ypixel: u16 = 0u16 }
 fn pty.WinSize.new(rows: u16, cols: u16) -> WinSize
 struct pty.ProcessId { .. }
@@ -11311,6 +11461,7 @@ fn pty.Pty.wait_handle(p: Pty) -> WaitHandle
 fn pty.Pty.process_id(p: Pty) -> ProcessId
 fn pty.Pty.close(move p: Pty) -> ExitStatus needs { PtySys, std.os.Libc }
 fn pty.Pty.kill_and_close(move p: Pty) -> ExitStatus needs { PtySys, std.os.Libc }
+# package quic
 linear struct quic.ClientTlsCtx { .. }
 linear struct quic.ServerTlsCtx { .. }
 linear struct quic.Connection { .. }
@@ -11429,6 +11580,7 @@ fn quic.StreamId.direction(id: StreamId) -> StreamDir
 fn quic.StreamId.is_writable_by(id: StreamId, role: Role) -> bool
 fn quic.StreamId.is_readable_by(id: StreamId, role: Role) -> bool
 struct quic.ConnectionId { .. }
+impl std.Ord for quic.ConnectionId
 fn quic.ConnectionId.from_bytes(src: [u8]) -> ConnectionId fails { Error }
 fn quic.ConnectionId.empty() -> ConnectionId
 fn quic.ConnectionId.len(cid: ConnectionId) -> u64
@@ -11469,6 +11621,7 @@ struct quic.VarintDecoded { value: u64, len: u64 }
 fn quic.varint_len(value: u64) -> u64 fails { Error }
 fn quic.encode_varint(value: u64, mut out: std.bytes.Bytes) -> u64 fails { Error }
 fn quic.decode_varint(src: [u8], offset: u64) -> VarintDecoded fails { Error }
+# package ratelimit
 struct ratelimit.AtomicLimiter { .. }
 fn ratelimit.AtomicLimiter.new(config: Config) -> AtomicLimiter
 fn ratelimit.AtomicLimiter.with_origin(config: Config, origin_ns: u64) -> AtomicLimiter
@@ -11598,6 +11751,7 @@ enum ratelimit.ReserveDecision { Reserved(Reservation), Denied { retry_after_ns:
 fn ratelimit.ReserveDecision.is_reserved(d: ReserveDecision) -> bool
 fn ratelimit.ReserveDecision.reservation(d: ReserveDecision) -> Option<Reservation>
 fn ratelimit.ReserveDecision.retry_after_ns(d: ReserveDecision) -> Option<u64>
+# package rational
 const rational.MAX_PARSE_EXP: u64 = 1_000_000u64
 fn rational.Rational.parse_bytes(bytes: [u8]) -> Rational fails { std.Malformed, std.DivByZero }
 fn rational.Rational.parse(s: str) -> Rational fails { std.Malformed, std.DivByZero }
@@ -11667,6 +11821,7 @@ fn rational.Rational.round_even(x: Rational) -> Rational
 fn rational.Rational.fract(x: Rational) -> Rational
 fn rational.Rational.to_f64_exact(x: Rational) -> (f64, bool)
 fn rational.Rational.to_f64(x: Rational) -> f64
+# package redis
 linear struct redis.Client { .. }
 fn redis.Client.is_closed(c: Client) -> bool
 fn redis.Client.protocol(c: Client) -> Protocol
@@ -11879,6 +12034,7 @@ fn redis.encode_value(mut out: std.bytes.Bytes, val: Value, proto: Protocol) fai
 linear struct redis.TcpTransport { .. }
 fn redis.TcpTransport.new(move fd: std.os.Fd) -> TcpTransport
 fn redis.TcpTransport.close(move t: TcpTransport) needs { std.sys.Net }
+# package regex
 struct regex.AhoCorasick { .. }
 fn regex.aho_build(needles: Vec<str>) -> Option<AhoCorasick>
 fn regex.aho_build_fold(needles: Vec<str>, fold: bool) -> Option<AhoCorasick>
@@ -11909,11 +12065,12 @@ fn regex.fast_icase_verify(src: [u8], cand: u64, needle: [u8], ip: FastIcasePair
 fn regex.fast_icase_find_from(src: [u8], from: u64, starts: u64, needle: [u8], ip: FastIcasePair) -> u64
 struct regex.Matcher { .. }
 fn regex.Matcher.uses_pike(m: Matcher) -> bool
+fn regex.Matcher.op_count(m: Matcher) -> u64
 fn regex.Matcher.is_anchored(m: Matcher) -> bool
 fn regex.Matcher.has_fast_wide_class(m: Matcher) -> bool
 fn regex.Matcher.prefilter(m: Matcher) -> Prefilter
 enum regex.Dialect { Default, PosixEre, PosixBre }
-struct regex.CompileOptions { unicode: bool = true, ucp: bool = false, word: bool = false, budget: BudgetMode = BudgetMode.ConstBounded, longest: bool = false, dialect: Dialect = Dialect.Default }
+struct regex.CompileOptions { unicode: bool = true, ucp: bool = false, word: bool = false, budget: BudgetMode = BudgetMode.ConstBounded, longest: bool = false, dialect: Dialect = Dialect.Default, max_ops: Option<u64> = .None }
 fn regex.Matcher.compile(pattern: str, options: CompileOptions) -> Matcher fails { Refused }
 fn regex.Matcher.compile_with_unicode(pattern: str, tables: Unicode, options: CompileOptions) -> Matcher fails { Refused }
 fn regex.Matcher.from_parsed(parsed: Parsed, options: CompileOptions) -> Matcher fails { Refused }
@@ -11941,6 +12098,7 @@ fn regex.Matcher.is_match_bytes_at(m: Matcher, hay: [u8], from: u64) -> bool
 fn regex.Matcher.is_match_bytes_at_scratch(m: Matcher, hay: [u8], from: u64, mut scratch: Scratch) -> bool
 fn regex.is_match_bytes(m: Matcher, d: [u8]) -> bool
 fn regex.Matcher.find_bytes_at(m: Matcher, hay: [u8], from: u64) -> Option<Span>
+fn regex.Matcher.find_end(m: Matcher, hay: [u8], from: u64 = 0) -> Option<u64>
 fn regex.Matcher.find_bytes_at_scratch(m: Matcher, hay: [u8], from: u64, mut scratch: Scratch) -> Option<Span>
 fn regex.Matcher.captures_bytes_span_scratch(m: Matcher, hay: [u8], span: Span, mut scratch: Scratch) -> Option<Captures>
 fn regex.find_bytes(m: Matcher, d: [u8]) -> Option<Span>
@@ -11964,9 +12122,12 @@ fn regex.analyze_runtime(pattern: str) -> PatternInfo fails { Refused }
 fn regex.analyze(pattern: str) -> PatternInfo fails { Refused }
 fn regex.analyze_options(pattern: str, fold: bool) -> PatternInfo fails { Refused }
 fn regex.Parsed.info(parsed: Parsed) -> PatternInfo
+fn regex.Parsed.node_cost(parsed: Parsed) -> u64
 fn regex.Parsed.has_text_anchor(parsed: Parsed) -> bool
 fn regex.Parsed.clear_lazy(mut parsed: Parsed)
 fn regex.Parsed.required_literal_sets(parsed: Parsed) -> Vec<Vec<str>>
+enum regex.HaystackKind { Any, AsciiOnly }
+fn regex.Parsed.lead_literals(parsed: Parsed, haystack: HaystackKind = .Any,) -> Vec<RequiredLiteral>
 struct regex.Unicode { general: buf<u8>, properties: buf<u8>, folding: buf<u8> }
 struct regex.Refused { from: u64, to: u64, why: str }
 struct regex.Chars { lo: u64, hi: u64 }
@@ -12121,6 +12282,21 @@ fn regex.ucd.gc_mask_fold(raw: str) -> u64
 fn regex.ucd.gc_mask_long(raw: str) -> u64
 fn regex.ucd.decode_gc() -> buf<u64>
 fn regex.ucd.general_ranges_from(table: [u64], mask: u64) -> buf<regex.Chars>
+# package s3.sigv4
+struct s3.sigv4.Credentials { access_key_id: str, secret_access_key: std.Redacted<str>, session_token: Option<std.Redacted<str>> = .None }
+struct s3.sigv4.Scope { region_name: str, service_name: str = "s3" }
+enum s3.sigv4.PathEncoding { Single Double }
+enum s3.sigv4.PayloadHash { Sha256([u8; 32]) Unsigned }
+struct s3.sigv4.SignInput { method: str, path: str, query: Vec<(str, str)> = [], headers: Vec<(str, str)> = [], payload: PayloadHash, timestamp: std.time.Timestamp }
+struct s3.sigv4.SignedHeaders { authorization: str, amz_date: str, content_sha256: str, security_token: Option<std.Redacted<str>> = .None }
+impl std.Show for s3.sigv4.SignedHeaders
+enum s3.sigv4.Error.Kind { InvalidCredentials InvalidScope InvalidMethod InvalidHeader InvalidUrl InvalidExpiry InvalidTimestamp Crypto }
+struct s3.sigv4.Error { kind: Error.Kind, message: str }
+impl std.Show for s3.sigv4.Error
+fn s3.sigv4.hash_payload(body: [u8]) -> PayloadHash
+fn s3.sigv4.sign(credentials: Credentials, scope: Scope, input: SignInput, path_encoding: PathEncoding = .Single,) -> SignedHeaders needs { crypto.Crypto } fails { Error }
+fn s3.sigv4.presign_url(credentials: Credentials, scope: Scope, endpoint: str, input: SignInput, expires: std.time.Duration, path_encoding: PathEncoding = .Single,) -> str needs { crypto.Crypto } fails { Error }
+# package schedule
 struct schedule.RetryBudget { .. }
 fn schedule.RetryBudget.new(capacity: u64, reward: u64) -> RetryBudget
 fn schedule.RetryBudget.with_initial(capacity: u64, initial: u64, reward: u64) -> RetryBudget
@@ -12207,6 +12383,7 @@ fn schedule.Schedule.with_recurs(s: Schedule, n: u64) -> Schedule fails { Error 
 fn schedule.Schedule.node_count(s: Schedule) -> u64
 fn schedule.Schedule.slot_count(s: Schedule) -> u64
 fn schedule.Schedule.uses_jitter(s: Schedule) -> bool
+# package secp256k1
 linear struct secp256k1.Context { priv raw: u64 }
 shareable extern service secp256k1.Native
 const secp256k1.MESSAGE_LEN: u64 = 32
@@ -12247,6 +12424,7 @@ fn secp256k1.RecoverableSignature.recovery_id(sig: RecoverableSignature) -> Reco
 fn secp256k1.RecoverableSignature.to_signature(sig: RecoverableSignature, ctx: Context) -> Signature needs { Native }
 fn secp256k1.Context.verify(ctx: Context, message: Message, signature: Signature, key: PublicKey,) -> std.crypto.SignatureCheck needs { Native }
 fn secp256k1.Context.recover(ctx: Context, message: Message, signature: RecoverableSignature,) -> PublicKey needs { Native } fails { Error }
+# package semver
 enum semver.Position { Major Minor Patch Pre Build Op Req }
 enum semver.ErrorKind { Empty UnexpectedEnd UnexpectedChar LeadingZero Overflow EmptySegment IllegalCharacter ExpectedComma WildcardNotAlone UnexpectedAfterWildcard ExcessiveComparators }
 struct semver.Error { kind: ErrorKind, position: Position, at: u64 }
@@ -12322,6 +12500,7 @@ impl std.Ord for semver.Version
 impl std.Hash for semver.Version
 impl std.Default for semver.Version
 impl std.Show for semver.Version
+# package shader
 fn shader.color_bits(s: str) -> Option<u32>
 fn shader.hex_of(bits: u32) -> str
 struct shader.Setting { name: str, value: str }
@@ -12489,6 +12668,7 @@ fn shader.Parser.declare(mut p: Parser, move name: str, mutable: bool) -> u32
 fn shader.Parser.clear_scope(mut p: Parser)
 fn shader.Parser.parse_expr(mut p: Parser) -> u32 fails { Error }
 fn shader.Parser.parse_block(mut p: Parser) -> u32 fails { Error }
+# package sketch
 struct sketch.Bloom { .. }
 fn sketch.Bloom.with_fpr(expected_items: u64, target_fpr: f64, seed: u64) -> Bloom fails { Error }
 fn sketch.Bloom.with_blocks(num_blocks: u64, num_hashes: u32, seed: u64) -> Bloom fails { Error }
@@ -12621,6 +12801,7 @@ fn sketch.hash64_u64(key: u64, seed: u64) -> u64
 fn sketch.hash128_u64(key: u64, seed: u64) -> (u64, u64)
 fn sketch.hash64_bytes(data: [u8], seed: u64) -> u64
 fn sketch.hash128_bytes(data: [u8], seed: u64) -> (u64, u64)
+# package snappy
 fn snappy.compress_frame_with_scratch_into(src: [u8], mut scratch: CompressScratch, mut out: Vec<u8>,) -> u64
 fn snappy.decompress_frame_with_scratch_into(src: [u8], max_out: u64, mut scratch: DecompressScratch, mut out: Vec<u8>,) -> u64 fails { Error }
 fn snappy.decompress_frame_slice(src: [u8], mut dst: [u8]) -> u64 fails { Error }
@@ -12659,6 +12840,7 @@ fn snappy.compress_frame(src: [u8]) -> Vec<u8>
 fn snappy.compress_frame_into(src: [u8], mut out: Vec<u8>) -> u64
 fn snappy.decompress_frame_into(src: [u8], max_out: u64, mut out: Vec<u8>) -> u64 fails { Error }
 fn snappy.decompress_frame(src: [u8], max_out: u64) -> Vec<u8> fails { Error }
+# package sql
 struct sql.ExecSlot { .. }
 fn sql.ExecSlot.index(s: ExecSlot) -> u64
 struct sql.RowsSlot<T> { .. }
@@ -12841,6 +13023,7 @@ fn sql.patch_one<T: Table + Row, P: Patch, I: ToVal>(id: I, patch: P,) -> T need
 fn sql.patch_opt<T: Table + Row, P: Patch, I: ToVal>(id: I, patch: P,) -> Option<T> needs { Db } fails { Error }
 fn sql.Tx.patch_one<T: Table + Row, P: Patch, I: ToVal>(tx: Tx, id: I, patch: P,) -> T needs { Db } fails { Error }
 fn sql.Tx.patch_opt<T: Table + Row, P: Patch, I: ToVal>(tx: Tx, id: I, patch: P,) -> Option<T> needs { Db } fails { Error }
+# package sql.pg
 layer sql.pg.Open(config: PoolConfig): sql.Db, Pg needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } fails { sql.Error }
 layer sql.pg.OpenWithRoots(config: PoolConfig, move roots: tls.TrustStore): sql.Db, Pg needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, crypto.Crypto, tls.Tls } fails { sql.Error }
 layer sql.pg.Pooled(pool: Pool): sql.Db, Pg needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls }
@@ -12873,6 +13056,7 @@ fn sql.pg.Pool.discard(p: Pool, move lease: Lease) needs { std.sys.Net, std.sys.
 fn sql.pg.Pool.warmup(p: Pool) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } fails { sql.Error }
 fn sql.pg.Pool.warmup_with_roots(p: Pool) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, crypto.Crypto, tls.Tls } fails { sql.Error }
 const sql.pg.DEFAULT_STMT_CACHE_CAP: u64 = 64u64
+# package sql
 struct sql.Query { .. }
 struct sql.QueryBuilder { .. }
 trait sql.Param
@@ -12968,6 +13152,7 @@ fn sql.Row.columns() -> Vec<str>
 fn sql.Row.from_indexed(r: Record, map: [u32]) -> Self from {} fails { Error }
 fn sql.internal.decode_at<T: FromVal>(r: Record, map: [u32], slot: u64) -> T from {} fails { Error }
 fn sql.resolve_columns(requested: [str], available: [str]) -> Vec<u32> fails { Error }
+# package sql.sqlite
 struct sql.sqlite.OpenOptions { readers: u64 = 0u64, busy_ms: u64 = DEFAULT_BUSY_TIMEOUT_MS, stmt_cache: sql.StmtCache = .Lru { cap: DEFAULT_STMT_CACHE_CAP }, trusted: bool = false, scratch: Option<str> = .None }
 struct sql.sqlite.MemoryOptions { busy_ms: u64 = DEFAULT_BUSY_TIMEOUT_MS, stmt_cache: sql.StmtCache = .Lru { cap: DEFAULT_STMT_CACHE_CAP }, migrations: Vec<sql.Migration> = [] }
 layer sql.sqlite.Open(path: str, options: OpenOptions): sql.Db, Sqlite needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error }
@@ -12987,6 +13172,7 @@ fn sql.sqlite.Sqlite.wal_checkpoint_mode(mode: CheckpointMode) -> CheckpointStat
 fn sql.sqlite.Sqlite.wal_checkpoint() -> CheckpointStatus fails { sql.Error }
 fn sql.sqlite.Sqlite.export_bytes() -> Vec<u8> fails { sql.Error }
 const sql.sqlite.DEFAULT_STMT_CACHE_CAP: u64 = 64u64
+# package sql
 struct sql.Col<T> { .. }
 fn sql.Col.new<T>(table: str, name: str) -> Col<T> fails { Error }
 fn sql.internal.derive_col<T>(table: str, name: str) -> Col<T> from {}
@@ -13086,6 +13272,7 @@ struct sql.Rows { columns: Vec<str>, items: Vec<Record> }
 fn sql.Rows.len(rows: Rows) -> u64
 fn sql.Rows.is_empty(rows: Rows) -> bool
 fn sql.Rows.column_index(rows: Rows, name: str) -> Option<u64>
+# package svg
 struct svg.Rgba8 { r: u8, g: u8, b: u8, a: u8 }
 fn svg.rgba(r: u8, g: u8, b: u8, a: u8) -> Rgba8
 fn svg.rgba_black() -> Rgba8
@@ -13173,6 +13360,7 @@ fn svg.Transform.is_finite(t: Transform) -> bool
 fn svg.Transform.max_scale(t: Transform) -> f64
 fn svg.Transform.invert(t: Transform) -> Option<Transform>
 fn svg.parse_transform(data: [u8], s: Span) -> Transform
+# package syntax
 enum syntax.Tone { Plain, Space, Keyword, StringLit, Comment, Number, Type, Function, Property, Parameter, Variable, Constant, Operator, Punctuation, Addition, Deletion, Info }
 struct syntax.Run { end: u64, tone: Tone }
 struct syntax.Span { start: u64, end: u64, tone: Tone }
@@ -13185,6 +13373,7 @@ fn syntax.start(language: str) -> Lexer
 fn syntax.Lexer.reset(mut lexer: Lexer)
 fn syntax.next(mut lexer: Lexer, line: str, start_at: u64) -> Run
 fn syntax.lex_line(mut lexer: Lexer, line: str, mut out: Vec<Span>)
+# package tar
 const tar.BLOCK_SIZE: u64 = 512
 const tar.MAX_OCTAL_SIZE: u64 = 8_589_934_591
 const tar.MAX_OCTAL_UID: u64 = 2_097_151
@@ -13231,6 +13420,7 @@ fn tar.Writer.write_data(mut w: Writer, chunk: [u8], mut out: Vec<u8>) fails { E
 fn tar.Writer.end_entry(mut w: Writer, mut out: Vec<u8>) fails { Error }
 fn tar.Writer.write_entry(mut w: Writer, h: Header, data: [u8], mut out: Vec<u8>) fails { Error }
 fn tar.Writer.finish(move w: Writer, mut out: Vec<u8>) fails { Error }
+# package terminal
 enum terminal.KittyApcReply.Status { Ok, Error }
 struct terminal.KittyApcReply { image_id: u32, placement_id: Option<u32> = .None, image_number: Option<u32> = .None, status: KittyApcReply.Status }
 fn terminal.Caps.apply_event(mut c: Caps, ev: Event) -> bool
@@ -13675,6 +13865,7 @@ fn terminal.WinTestConsole.open() -> WinTestConsole needs { HostSys }
 fn terminal.WinTestConsole.is_open(tc: WinTestConsole) -> bool
 fn terminal.WinTestConsole.input(tc: WinTestConsole) -> WinTestInput
 fn terminal.WinTestConsole.close(move tc: WinTestConsole) needs { HostSys }
+# package text.font
 fn text.font.Face.glyph_bounds(face: Face, glyph: GlyphId) -> Option<Bounds> fails { Error }
 fn text.font.Face.outline_into<S: OutlineSink>(face: Face, glyph: GlyphId, mut scratch: Scratch, mut out: S,) fails { Error }
 const text.font.MAX_FONT_BYTES: u64 = 268_435_456
@@ -13739,6 +13930,7 @@ fn text.font.Face.family_name(face: Face) -> Option<str>
 fn text.font.Face.subfamily_name(face: Face) -> Option<str>
 fn text.font.Face.full_name(face: Face) -> Option<str>
 fn text.font.Face.postscript_name(face: Face) -> Option<str>
+# package time
 const time.DEFAULT_ZONEINFO_DIR: str = "/usr/share/zoneinfo"
 fn time.is_valid_zone_name(name: str) -> bool
 fn time.load_from_dir(dir: str, name: str) -> TimeZone needs { std.sys.Fs } fails { TzError, std.sys.IoError }
@@ -13760,6 +13952,7 @@ fn time.TimeZone.offset_at_timestamp(tz: TimeZone, t: std.time.Timestamp) -> Zon
 fn time.TimeZone.date_time_at(tz: TimeZone, t: std.time.Timestamp) -> std.time.DateTime
 fn time.TimeZone.resolve_local(tz: TimeZone, local_unix_secs: i64) -> LocalResolve
 fn time.TimeZone.resolve_civil(tz: TimeZone, dt: std.time.DateTime) -> LocalResolve
+# package timeline
 struct timeline.EditClock { .. }
 fn timeline.EditClock.capture_timebase(source: Timebase, delivery: Timebase, first: u64) -> EditClock fails { Error }
 fn timeline.EditClock.capture(source: Fps, delivery: Fps, first: u64) -> EditClock fails { Error }
@@ -13842,6 +14035,7 @@ fn timeline.SecondsRamp.at(clock: SecondsRamp, seconds: f64) -> f64
 fn timeline.SecondsRamp.first_crossing(clock: SecondsRamp, source_s: f64) -> Option<f64>
 fn timeline.SecondsRamp.exposure(clock: SecondsRamp, centre_s: f64, fps: Fps, degrees: f64) -> SourceExposure
 fn timeline.SpeedChange.at_cue(speed: SpeedChange, cue_ns: u64, end_ns: u64) -> SecondsRamp fails { Error }
+# package tls
 const tls.GCM_MAX_LEN: u64 = RECORD_MAX_CIPHER
 struct tls.AeadKey { .. }
 fn tls.AeadKey.new(alg: AeadAlg, key: [u8]) -> AeadKey requires key.len == alg.key_len()
@@ -13853,8 +14047,10 @@ fn tls.AeadKey.seal(k: AeadKey, nonce: [u8; 12], aad: [u8], plain: [u8], mut out
 fn tls.AeadKey.open(k: AeadKey, nonce: [u8; 12], aad: [u8], sealed: [u8], mut out: std.bytes.Bytes) fails { BadTag }
 fn tls.aes_gcm_seal(key: [u8], nonce: [u8; 12], aad: [u8], plain: [u8], mut out: std.bytes.Bytes)
 fn tls.aes_gcm_open(key: [u8], nonce: [u8; 12], aad: [u8], sealed: [u8], mut out: std.bytes.Bytes) fails { BadTag }
+# package tls.awslc
 layer tls.awslc.Live: tls.Tls needs { Sys }
 shareable extern service tls.awslc.Sys
+# package tls
 fn tls.array32(src: [u8]) -> [u8; 32] requires src.len == 32
 linear struct tls.WipeGuard { .. }
 fn tls.WipeGuard.new() -> WipeGuard
@@ -13929,6 +14125,7 @@ fn tls.hkdf_extract(alg: HashAlg, salt: [u8], ikm: [u8], mut prk: [u8]) requires
 fn tls.hkdf_expand(alg: HashAlg, prk: [u8], info: [u8], mut okm: [u8]) requires okm.len <= 255 * alg.len()
 fn tls.hkdf_expand_label(alg: HashAlg, secret: [u8], label: str, context: [u8], mut out: [u8]) requires label.len >= 1 && label.len <= 249 && context.len <= 255 && out.len <= 255 * alg.len()
 fn tls.derive_secret(alg: HashAlg, secret: [u8], label: str, transcript_hash: [u8], mut out: [u8]) requires transcript_hash.len == alg.len() && out.len == alg.len()
+# package tls.io
 struct tls.io.Handshake { .. }
 struct tls.io.Stream { .. }
 enum tls.io.HandshakeError { Timeout, Io, Protocol }
@@ -13995,6 +14192,7 @@ fn tls.io.Wire.needs_recv(w: Wire) -> bool
 fn tls.io.Wire.receive(mut w: Wire) -> Flow needs { std.sys.Net }
 fn tls.io.Wire.into_fd(move w: Wire) -> std.os.Fd
 fn tls.io.Wire.close(move w: Wire) needs { std.sys.Net }
+# package tls
 const tls.RECORD_HEADER_LEN: u64 = 5
 const tls.RECORD_MAX_CIPHER: u64 = RECORD_MAX_PLAIN + 256
 enum tls.Frame { Partial Whole { kind: RecordKind, len: u64 } }
@@ -14041,7 +14239,7 @@ fn tls.Server.into_parts(move s: Server, issuer: Conn.Issuer) -> Result<(u32, u3
 fn tls.Server.abandon(move s: Server)
 enum tls.Step { NeedMore, Established { peer: PeerInfo }, ServerEstablished { peer: ServerPeer } }
 shareable service tls.Tls
-fn tls.Tls.open_client(server_name: ServerName, roots: std.sync.Shared<TrustStore>, alpn: [str], sig_schemes: [SigScheme], seed: [u8; 32], now: std.time.Timestamp,) -> Conn fails { Error }
+fn tls.Tls.open_client(server_name: ServerName, roots: std.sync.Shared<TrustStore>, alpn: [str], sig_schemes: [SigScheme], groups: [Group], seed: [u8; 32], now: std.time.Timestamp,) -> Conn fails { Error }
 fn tls.Tls.open_server(move config: ServerConfig) -> Server fails { Error, ServerConfigError }
 fn tls.Tls.accept(server: Server, seed: [u8; 32]) -> Conn fails { Error }
 fn tls.Tls.close_server(move server: Server)
@@ -14150,7 +14348,7 @@ fn tls.ServerKey.p256(scalar: [u8; 32]) -> ServerKey fails { ServerConfigError }
 fn tls.ServerKey.p384(scalar: [u8; 48]) -> ServerKey fails { ServerConfigError }
 fn tls.ServerKey.rsa(n: [u8], e: [u8], d: [u8], p: [u8], q: [u8], dp: [u8], dq: [u8], q_inv: [u8]) -> ServerKey fails { ServerConfigError }
 fn tls.ServerKey.kind(k: ServerKey) -> ServerKeyKind
-fn tls.ServerKey.expose_secret(k: ServerKey) -> [u8]
+fn tls.internal.expose_server_key_secret(k: ServerKey) -> [u8]
 fn tls.ServerKey.duplicate(k: ServerKey) -> ServerKey
 fn tls.ServerKey.zeroize(mut k: ServerKey)
 fn tls.internal.disarm_server_key(move k: ServerKey)
@@ -14215,6 +14413,7 @@ fn tls.cert_client_leaf_p256(uri: str, validity: CertValidity, ca_der: [u8], ca_
 fn tls.p256_pkcs8(key: [u8; 32]) -> Vec<u8> fails { CertWriteError }
 fn tls.cert_pem(der: [u8]) -> Vec<u8>
 fn tls.p256_pkcs8_pem(key: [u8; 32]) -> Vec<u8> fails { CertWriteError }
+# package toml
 struct toml.Span { start: u64, end: u64 }
 fn toml.Span.len(sp: Span) -> u64
 fn toml.Span.is_empty(sp: Span) -> bool
@@ -14480,6 +14679,7 @@ fn toml.parse_path(path: str) -> Vec<str> fails { Error }
 fn toml.Value.select_segments(move v: Value, segs: [PathSeg]) -> Option<Value>
 fn toml.Value.select(move v: Value, parts: [str]) -> Option<Value>
 fn toml.Value.query(move v: Value, path: str) -> Option<Value> fails { Error }
+# package tree_sitter
 const tree_sitter.GSS_NONE: u32 = 4294967295
 const tree_sitter.MAX_VERSION_COUNT: u32 = 6
 const tree_sitter.MAX_VERSION_COUNT_OVERFLOW: u32 = 4
@@ -14522,6 +14722,17 @@ fn tree_sitter.parser_root_child_count(mut p: Parser, tree: Tree, lang: Language
 fn tree_sitter.parse_fresh(mut p: Parser, lang: Language, src: [u8]) -> Tree
 fn tree_sitter.parse_incremental_from(mut p: Parser, mut tree: Tree, lang: Language, src: [u8], edited_root: u32) -> u32
 fn tree_sitter.parse_incremental(mut p: Parser, mut tree: Tree, lang: Language, src: [u8], edited_root: u32, live_hint: u64)
+trait tree_sitter.TextMatcher
+fn tree_sitter.TextMatcher.is_match(mut s: Self, regex_id: StringId, text: [u8]) -> bool
+struct tree_sitter.NoRegexMatcher {}
+impl tree_sitter.TextMatcher for tree_sitter.NoRegexMatcher
+trait tree_sitter.PropertyProvider
+fn tree_sitter.PropertyProvider.has_property(s: Self, capture: Option<CaptureId>, key: [u8], value: Option<[u8]>) -> bool
+struct tree_sitter.NoProperties {}
+impl tree_sitter.PropertyProvider for tree_sitter.NoProperties
+fn tree_sitter.query_eval_predicates<M: TextMatcher, P: PropertyProvider>(q: Query, pat: PatternId, captures: [QueryCapture], src: [u8], mut matcher: M, props: P,) -> bool
+fn tree_sitter.query_eval_text_predicates<M: TextMatcher>(q: Query, pat: PatternId, captures: [QueryCapture], src: [u8], mut matcher: M,) -> bool
+fn tree_sitter.query_eval_exact_predicates(q: Query, pat: PatternId, captures: [QueryCapture], src: [u8],) -> bool
 const tree_sitter.META_SUPERTYPE: u8 = 4
 struct tree_sitter.PatternId { .. }
 struct tree_sitter.CaptureId { .. }
@@ -14553,10 +14764,8 @@ fn tree_sitter.lang_field_count(lang: Language) -> u32
 fn tree_sitter.lang_field_name(lang: Language, id: u16) -> Option<[u8]> from { lang }
 fn tree_sitter.lang_field_id_for_name(lang: Language, name: [u8]) -> Option<u16>
 struct tree_sitter.Query { .. }
-fn tree_sitter.query_new_bytes_with_key(lang: Language, src: [u8], key: std.crypto.SipKey) -> Query fails { BadQuery }
-fn tree_sitter.query_new_bytes(lang: Language, src: [u8]) -> Query needs { std.sys.Random } fails { BadQuery, std.sys.IoError }
-fn tree_sitter.query_new_with_key(lang: Language, src: str, key: std.crypto.SipKey) -> Query fails { BadQuery }
-fn tree_sitter.query_new(lang: Language, src: str) -> Query needs { std.sys.Random } fails { BadQuery, std.sys.IoError }
+fn tree_sitter.query_new_with_key(lang: Language, src: [u8], key: std.crypto.SipKey,) -> Query fails { BadQuery }
+fn tree_sitter.query_new(lang: Language, src: [u8],) -> Query needs { std.sys.Random } fails { BadQuery, std.sys.IoError }
 fn tree_sitter.query_public_symbol(q: Query, sym: u16) -> u16
 fn tree_sitter.query_pattern_count(q: Query) -> u32
 fn tree_sitter.query_capture_count(q: Query) -> u32
@@ -14583,8 +14792,7 @@ struct tree_sitter.QueryMatch { id: u32, pattern: PatternId, capture_count: u16,
 struct tree_sitter.QueryCaptureHit { info: QueryMatch, capture_index: u16 }
 struct tree_sitter.QueryCursor { .. }
 fn tree_sitter.query_cursor_new() -> QueryCursor
-fn tree_sitter.query_cursor_exec(mut c: QueryCursor, tree: Tree, root_id: u32)
-fn tree_sitter.query_cursor_exec_root(mut c: QueryCursor, tree: Tree)
+fn tree_sitter.query_cursor_exec(mut c: QueryCursor, tree: Tree, root_id: Option<u32> = .None)
 fn tree_sitter.query_cursor_exec_at(mut c: QueryCursor, tree: Tree, node: QueryNode)
 fn tree_sitter.query_cursor_set_byte_range(mut c: QueryCursor, start: u32, end: u32) -> bool
 fn tree_sitter.query_cursor_set_point_range(mut c: QueryCursor, start: Point, end: Point) -> bool
@@ -14598,17 +14806,6 @@ fn tree_sitter.query_cursor_captures(c: QueryCursor, m: QueryMatch) -> [QueryCap
 fn tree_sitter.query_cursor_remove_match(mut c: QueryCursor, match_id: u32)
 fn tree_sitter.query_cursor_next_match(mut c: QueryCursor, q: Query, tree: Tree, lang: Language) -> Option<QueryMatch>
 fn tree_sitter.query_cursor_next_capture(mut c: QueryCursor, q: Query, tree: Tree, lang: Language) -> Option<QueryCaptureHit>
-trait tree_sitter.TextMatcher
-fn tree_sitter.TextMatcher.is_match(mut s: Self, regex_id: StringId, text: [u8]) -> bool
-struct tree_sitter.NoRegexMatcher {}
-impl tree_sitter.TextMatcher for tree_sitter.NoRegexMatcher
-trait tree_sitter.PropertyProvider
-fn tree_sitter.PropertyProvider.has_property(s: Self, capture: Option<CaptureId>, key: [u8], value: Option<[u8]>) -> bool
-struct tree_sitter.NoProperties {}
-impl tree_sitter.PropertyProvider for tree_sitter.NoProperties
-fn tree_sitter.query_eval_predicates<M: TextMatcher, P: PropertyProvider>(q: Query, pat: PatternId, captures: [QueryCapture], src: [u8], mut matcher: M, props: P,) -> bool
-fn tree_sitter.query_eval_text_predicates<M: TextMatcher>(q: Query, pat: PatternId, captures: [QueryCapture], src: [u8], mut matcher: M,) -> bool
-fn tree_sitter.query_eval_exact_predicates(q: Query, pat: PatternId, captures: [QueryCapture], src: [u8],) -> bool
 struct tree_sitter.Utf8Char { cp: u32, width: u32, valid: bool }
 fn tree_sitter.decode_utf8(src: [u8], pos: u64) -> Utf8Char
 struct tree_sitter.ExtLexer { .. }
@@ -14621,8 +14818,7 @@ fn tree_sitter.ext_scanner_serialize(s: ExtScanner, mut buf: Vec<u8>)
 fn tree_sitter.ext_scanner_deserialize(mut s: ExtScanner, _bytes: [u8])
 fn tree_sitter.ext_lexer_start(src: [u8], start_pos: u32) -> ExtLexer
 fn tree_sitter.ext_scanner_scan(mut s: ExtScanner, lang: Language, ext_lex_state: u16, mut lex: ExtLexer, src: [u8],) -> bool
-fn tree_sitter.write_sexp_root(tree: Tree, root: u32, lang: Language, mut out: std.bytes.Bytes)
-fn tree_sitter.write_sexp(tree: Tree, lang: Language, mut out: std.bytes.Bytes)
+fn tree_sitter.write_sexp(tree: Tree, lang: Language, mut out: std.bytes.Bytes, root: Option<u32> = .None,)
 fn tree_sitter.write_points_root(tree: Tree, root: u32, lang: Language, mut out: std.bytes.Bytes)
 const tree_sitter.SYM_EOF: u16 = 0
 const tree_sitter.SYM_ERROR: u16 = 65535
@@ -14730,14 +14926,14 @@ fn tree_sitter.tree_compact_suffix(mut tree: Tree, mut sc: CompactScratch)
 struct tree_sitter.TreeStats { visible: u64, named: u64 }
 fn tree_sitter.tree_stats(tree: Tree, lang: Language) -> TreeStats
 fn tree_sitter.point_for_offset(src: [u8], offset: u32) -> Point
+# package trie
 struct trie.Ipv4Net { .. }
 fn trie.Ipv4Net.new(addr: std.sys.Ipv4Addr, prefix_len: u8) -> Ipv4Net fails { Error }
 fn trie.Ipv4Net.new_strict(addr: std.sys.Ipv4Addr, prefix_len: u8) -> Ipv4Net fails { Error }
 fn trie.Ipv4Net.from_bits(bits: u32, prefix_len: u8) -> Ipv4Net fails { Error }
 fn trie.Ipv4Net.host(addr: std.sys.Ipv4Addr) -> Ipv4Net
 fn trie.Ipv4Net.default_route() -> Ipv4Net
-fn trie.Ipv4Net.parse(s: str) -> Ipv4Net fails { Error }
-fn trie.Ipv4Net.parse_bytes(bs: [u8]) -> Ipv4Net fails { Error }
+fn trie.Ipv4Net.parse(input: [u8]) -> Ipv4Net fails { Error }
 fn trie.Ipv4Net.parse_strict(s: str) -> Ipv4Net fails { Error }
 fn trie.Ipv4Net.addr(n: Ipv4Net) -> std.sys.Ipv4Addr
 fn trie.Ipv4Net.prefix_len(n: Ipv4Net) -> u8
@@ -14754,8 +14950,7 @@ fn trie.Ipv6Net.new(addr: std.sys.Ipv6Addr, prefix_len: u8) -> Ipv6Net fails { E
 fn trie.Ipv6Net.new_strict(addr: std.sys.Ipv6Addr, prefix_len: u8) -> Ipv6Net fails { Error }
 fn trie.Ipv6Net.host(addr: std.sys.Ipv6Addr) -> Ipv6Net
 fn trie.Ipv6Net.default_route() -> Ipv6Net
-fn trie.Ipv6Net.parse(s: str) -> Ipv6Net fails { Error }
-fn trie.Ipv6Net.parse_bytes(bs: [u8]) -> Ipv6Net fails { Error }
+fn trie.Ipv6Net.parse(input: [u8]) -> Ipv6Net fails { Error }
 fn trie.Ipv6Net.parse_strict(s: str) -> Ipv6Net fails { Error }
 fn trie.Ipv6Net.addr(n: Ipv6Net) -> std.sys.Ipv6Addr
 fn trie.Ipv6Net.prefix_len(n: Ipv6Net) -> u8
@@ -14767,8 +14962,7 @@ fn trie.Ipv6Net.supernet(n: Ipv6Net, new_len: u8) -> Ipv6Net fails { Error }
 fn trie.Ipv6Net.text(n: Ipv6Net) -> str
 impl std.Show for trie.Ipv6Net
 enum trie.IpNet { V4(Ipv4Net), V6(Ipv6Net) }
-fn trie.IpNet.parse(s: str) -> IpNet fails { Error }
-fn trie.IpNet.parse_bytes(bs: [u8]) -> IpNet fails { Error }
+fn trie.IpNet.parse(input: [u8]) -> IpNet fails { Error }
 fn trie.IpNet.parse_strict(s: str) -> IpNet fails { Error }
 fn trie.IpNet.family(n: IpNet) -> std.sys.IpFamily
 fn trie.IpNet.prefix_len(n: IpNet) -> u8
@@ -14784,21 +14978,15 @@ fn trie.RadixMap.len<V>(m: RadixMap<V>) -> u64
 fn trie.RadixMap.is_empty<V>(m: RadixMap<V>) -> bool
 fn trie.RadixMap.clear<V>(mut m: RadixMap<V>)
 fn trie.RadixMap.get_view<V>(m: RadixMap<V>, key: [u8]) -> Option<view V>
-fn trie.RadixMap.get_str<V>(m: RadixMap<V>, key: str) -> Option<view V>
 fn trie.RadixMap.get_cloned<V: std.Clone>(m: RadixMap<V>, key: [u8]) -> Option<V>
 fn trie.RadixMap.contains<V>(m: RadixMap<V>, key: [u8]) -> bool
-fn trie.RadixMap.contains_str<V>(m: RadixMap<V>, key: str) -> bool
 fn trie.RadixMap.longest_prefix<V>(m: RadixMap<V>, key: [u8]) -> Option<(u64, view V)>
-fn trie.RadixMap.longest_prefix_str<V>(m: RadixMap<V>, key: str) -> Option<(u64, view V)>
 fn trie.RadixMap.longest_prefix_cloned<V: std.Clone>(m: RadixMap<V>, key: [u8]) -> Option<(u64, V)>
 fn trie.RadixMap.for_each_prefixes_of<V>(m: RadixMap<V>, key: [u8], f: (u64, V) -> () fails E) fails E
 fn trie.RadixMap.compact<V>(mut m: RadixMap<V>)
 fn trie.RadixMap.replace<V>(mut m: RadixMap<V>, key: [u8], move val: V) -> Option<V>
 fn trie.RadixMap.insert<V>(mut m: RadixMap<V>, key: [u8], move val: V)
-fn trie.RadixMap.insert_str<V>(mut m: RadixMap<V>, key: str, move val: V)
-fn trie.RadixMap.replace_str<V>(mut m: RadixMap<V>, key: str, move val: V) -> Option<V>
 fn trie.RadixMap.remove<V>(mut m: RadixMap<V>, key: [u8]) -> Option<V>
-fn trie.RadixMap.remove_str<V>(mut m: RadixMap<V>, key: str) -> Option<V>
 fn trie.RadixMap.for_each<V>(m: RadixMap<V>, f: ([u8], V) -> () fails E) fails E
 fn trie.RadixMap.for_each_prefix<V>(m: RadixMap<V>, prefix: [u8], f: ([u8], V) -> () fails E) fails E
 fn trie.RadixMap.has_prefix<V>(m: RadixMap<V>, prefix: [u8]) -> bool
@@ -14816,9 +15004,7 @@ fn trie.RadixSet.len(s: RadixSet) -> u64
 fn trie.RadixSet.is_empty(s: RadixSet) -> bool
 fn trie.RadixSet.clear(mut s: RadixSet)
 fn trie.RadixSet.insert(mut s: RadixSet, key: [u8]) -> bool
-fn trie.RadixSet.insert_str(mut s: RadixSet, key: str) -> bool
 fn trie.RadixSet.contains(s: RadixSet, key: [u8]) -> bool
-fn trie.RadixSet.contains_str(s: RadixSet, key: str) -> bool
 fn trie.RadixSet.remove(mut s: RadixSet, key: [u8]) -> bool
 fn trie.RadixSet.remove_prefix(mut s: RadixSet, prefix: [u8]) -> u64
 fn trie.RadixSet.longest_prefix_len(s: RadixSet, key: [u8]) -> Option<u64>
@@ -14885,6 +15071,7 @@ fn trie.IpTable.overlaps<V>(t: IpTable<V>, net: IpNet) -> bool
 fn trie.IpTable.for_each<V>(t: IpTable<V>, f: (IpNet, V) -> () fails E) fails E
 impl<V> std.Default for trie.IpTable<V>
 enum trie.Error { InvalidPrefixLen { len: u8, max: u8 }, NonZeroHostBits, MalformedCidr { at: u64 } }
+# package tui
 fn tui.node_visible_rect(d: tui.engine.Decl, l: tui.engine.Laid, node: u64) -> ui.tokens.Area
 fn tui.canvas_area(d: tui.engine.Decl, l: tui.engine.Laid, target: Id) -> Option<ui.tokens.Area>
 fn tui.canvas_area_by_tag(d: tui.engine.Decl, l: tui.engine.Laid, tag: u32) -> Option<ui.tokens.Area>
@@ -15116,15 +15303,13 @@ fn tui.kit.toast<Msg>(mut v: tui.View<Msg>, key: str, kind: ToastKind, msg: str)
 struct tui.kit.TableCol { title: str, width: tui.Sizing, align: ui.tokens.TextAlign = .Start, sortable: bool = true }
 struct tui.kit.TableSort { col: u64, desc: bool = true }
 struct tui.kit.TableState { selected: u64 = 0, offset: u64 = 0, sort: Option<TableSort> = .None }
-fn tui.kit.TableState.new() -> TableState
 fn tui.kit.TableState.clamp(mut st: TableState, row_count: u64, view_rows: u64)
 fn tui.kit.TableState.select(mut st: TableState, idx: u64, row_count: u64, view_rows: u64)
 fn tui.kit.TableState.move_by(mut st: TableState, delta: i64, row_count: u64, view_rows: u64) -> bool
 fn tui.kit.TableState.toggle_sort(mut st: TableState, cols: Vec<TableCol>, col: u64) -> bool
 fn tui.kit.TableState.visible_bounds(st: TableState, row_count: u64, view_rows: u64) -> (u64, u64)
 fn tui.kit.TableState.handle_key(mut st: TableState, ev: terminal.Event, row_count: u64, view_rows: u64) -> bool
-fn tui.kit.table_resolve_widths_with(cols: Vec<TableCol>, rows: Vec<Vec<str>>, st: TableState, method: ui.tokens.WidthMethod,) -> Vec<TableCol>
-fn tui.kit.table_resolve_widths(cols: Vec<TableCol>, rows: Vec<Vec<str>>, st: TableState) -> Vec<TableCol>
+fn tui.kit.table_resolve_widths(cols: Vec<TableCol>, rows: Vec<Vec<str>>, st: TableState, method: ui.tokens.WidthMethod = .Unicode,) -> Vec<TableCol>
 fn tui.kit.table_header<Msg>(mut v: tui.View<Msg>, key: str, cols: Vec<TableCol>, st: TableState, gap: u8)
 fn tui.kit.table_row<Msg>(mut v: tui.View<Msg>, row_idx: u64, selected: bool, gap: u8, body: (mut tui.View<Msg>) -> ())
 fn tui.kit.table_cell<Msg>(mut v: tui.View<Msg>, text: str, col: TableCol, foreground: ui.tokens.PackedColor, attributes: u16)
@@ -15200,7 +15385,6 @@ fn tui.Insets.xy(horizontal: u8, vertical: u8) -> Insets
 fn tui.Insets.x(horizontal: u8) -> Insets
 fn tui.Insets.y(vertical: u8) -> Insets
 struct tui.Style { foreground: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), background: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), attributes: u16 = 0, bold: bool = false, dim: bool = false, italic: bool = false, underline: bool = false, reverse: bool = false, strike: bool = false }
-fn tui.Style.plain() -> Style
 fn tui.Style.from_pen(pen: InkPen) -> Style
 fn tui.Style.resolved_attributes(s: Style) -> u16
 fn tui.Style.to_text(s: Style) -> TextOptions
@@ -15232,8 +15416,7 @@ fn tui.InputOptions.resolved_attributes(o: InputOptions) -> u16
 impl std.Eq for tui.InputOptions
 struct tui.InkPen { foreground: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), attributes: u16 = 0 }
 struct tui.Theme { sunken: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), base: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), raised: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), overlay: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), selected: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), text: InkPen = InkPen {}, title: InkPen = InkPen {}, quiet: InkPen = InkPen {}, faint: InkPen = InkPen {}, accent: InkPen = InkPen {}, link: InkPen = InkPen {}, ok: InkPen = InkPen {}, warn: InkPen = InkPen {}, danger: InkPen = InkPen {}, border: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), border_focus: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), depth: std.sys.ColorDepth = .Truecolor, mode: ui.tokens.Theme = .Dark }
-fn tui.Theme.from_ground(mode: ui.tokens.Theme, depth: std.sys.ColorDepth, ground: terminal.Ground) -> Theme
-fn tui.Theme.from(mode: ui.tokens.Theme, depth: std.sys.ColorDepth) -> Theme
+fn tui.Theme.from(mode: ui.tokens.Theme, depth: std.sys.ColorDepth, ground: terminal.Ground = terminal.Ground {},) -> Theme
 fn tui.Theme.dark(depth: std.sys.ColorDepth) -> Theme
 fn tui.Theme.light(depth: std.sys.ColorDepth) -> Theme
 fn tui.Theme.ink(t: Theme, ink: ui.tokens.Ink) -> InkPen
@@ -15312,6 +15495,7 @@ fn tui.VList.seek(l: VList, y: i64) -> Seek
 fn tui.VList.scroll_to(mut l: VList, y: i64, viewport_h: i64)
 fn tui.VList.scroll_by(mut l: VList, dy: i64, viewport_h: i64)
 fn tui.VList.visible_range(l: VList, viewport_h: i64, overscan: u64) -> VisibleRange
+# package ui
 enum ui.engine.Role { Group Grid ScrollView List ListItem Heading Label Button TextField Switch Dialog Embed RadioButton Image }
 fn ui.engine.Role.raw(r: ui.engine.Role) -> u8
 struct ui.engine.A11yNode { id: u64, parent: u64, x: f32, y: f32, w: f32, h: f32, label_at: u32, label_len: u32, value_at: u32, value_len: u32, pos_in_set: u32, set_size: u32, role: u8, flags: u8, reserved: u16, pad: u32 }
@@ -15394,6 +15578,7 @@ fn ui.ImageId.is_external(id: ui.ImageId) -> bool
 enum ui.ExternalSource { MetalTexture, PixelBuffer, Surface }
 enum ui.PixelOrder { Rgba8, Bgra8 }
 fn ui.clamp01(x: f32) -> f32
+# package ui.android
 const ui.android.EV_ACCESS: u32 = 263u32
 const ui.android.EV_ACCESS_ACTION: u32 = 264u32
 const ui.android.LONG_CLICK: u32 = 4u32
@@ -15447,14 +15632,12 @@ const ui.android.EDITOR_TAP_LAST_VISIBLE_LINE: u32 = 1u32
 const ui.android.EDITOR_TAP_BYTES: u64 = 56u64
 struct ui.android.EditorTap { field: ui.Id, revision: u64, local_x: f32, local_y: f32, field_w: f32, viewport_h: f32, began_ms: u64, ended_ms: u64, utf8_offset: u32, on_last_visible_line: bool }
 fn ui.android.EditorTap.decode(data: [u8]) -> Option<EditorTap>
-enum ui.android.Keyboard { Text, Message, Password, Link, Number, Plain }
-enum ui.android.ReturnKey { Done, Next, Send, Newline, Search, Go }
 const ui.android.IME_FOLLOW_SCALE: u32 = 10000u32
 enum ui.android.ImeFollow { Follow(f32), FinishHidden, FinishShown, HideWhileHeld }
 fn ui.android.ImeFollow.encode(f: ImeFollow) -> u32
 const ui.android.EDITOR_SPAN_MEDIUM: u32 = 1u32
 struct ui.android.EditorSpan { start: u32 = 0u32, end: u32 = 0u32, rgb: u32 = 0u32, flags: u32 = 0u32 }
-struct ui.android.Editor { value: str = "", selection: ui.doc.Selection = ui.doc.Selection {}, placeholder: str = "", hint_rgb: u32 = 0x888888u32, keyboard: Keyboard = .Text, action: ReturnKey = .Done, height: f32 = 44.0, max_height: f32 = 160.0, line_height: f32 = 22.0, size: f32 = 16.0, face: u8 = 0u8, rgb: u32 = 0xFFFFFFu32, caret_rgb: Option<u32> = .None, spans: Vec<EditorSpan> = [], dock_to_ime: bool = false, hold_ime: bool = false, no_cap_sentences: bool = false, show_ime_while_held: bool = false, forward_arrows: bool = false, top_inset: f32 = 0.0, swipe_dismiss: bool = false, follow_caret: bool = false, smooth_ime_step: bool = false, hide_paint: bool = false, ime_follow: Option<ImeFollow> = .None, bg_rgb: Option<u32> = .None, revision: u64 = 0u64 }
+struct ui.android.Editor { value: str = "", selection: ui.doc.Selection = ui.doc.Selection {}, placeholder: str = "", hint_rgb: u32 = 0x888888u32, keyboard: ui.Keyboard = .Text, action: ui.ReturnKey = .Done, height: f32 = 44.0, max_height: f32 = 160.0, line_height: f32 = 22.0, size: f32 = 16.0, face: u8 = 0u8, rgb: u32 = 0xFFFFFFu32, caret_rgb: Option<u32> = .None, spans: Vec<EditorSpan> = [], dock_to_ime: bool = false, hold_ime: bool = false, no_cap_sentences: bool = false, show_ime_while_held: bool = false, forward_arrows: bool = false, top_inset: f32 = 0.0, swipe_dismiss: bool = false, follow_caret: bool = false, smooth_ime_step: bool = false, hide_paint: bool = false, ime_follow: Option<ImeFollow> = .None, bg_rgb: Option<u32> = .None, revision: u64 = 0u64 }
 fn ui.android.Editor.set(mut e: Editor, move value: str, anchor: u64, caret: u64)
 enum ui.android.EditResult { Ignored Applied Conflict { revision: u64, value: str, selection: ui.doc.Selection } }
 fn ui.android.Editor.receive(mut e: Editor, id: ui.Id, ev: ui.engine.HostEvent, data: [u8]) -> bool
@@ -15485,6 +15668,7 @@ struct ui.android.Edges { status: Insets, navigation: Insets, cutout: Insets, im
 fn ui.android.Edges.decode(data: [u8]) -> Option<Edges>
 fn ui.android.Edges.combined(e: Edges) -> Insets
 fn ui.android.scaled_size(curve: [u8], sp: f32) -> f32
+# package ui
 enum ui.Effect<Msg> { Send { msg: Msg }, After { delay_ns: u64, msg: Msg }, Focus { key: ui.Id }, Animate { key: ui.Id, prop: ui.Prop, to: f32, token: motion.Token }, Quit, Fullscreen, Authority { change: ui.engine.AuthorityChange } }
 fn ui.Effect.map<Msg, Out>(move e: ui.Effect<Msg>, wrap: (move Msg) -> Out) -> ui.Effect<Out>
 struct ui.Cmds<Msg> { .. }
@@ -15504,6 +15688,7 @@ fn ui.Cmds.scope<Msg, Child, R>(mut c: ui.Cmds<Msg>, wrap: (move Child) -> Msg, 
 fn ui.Cmds.set_enabled<Msg>(mut c: ui.Cmds<Msg>, id: ui.Id, enabled: bool)
 fn ui.Cmds.revoke<Msg>(mut c: ui.Cmds<Msg>, id: ui.Id)
 fn ui.Cmds.retire<Msg>(mut c: ui.Cmds<Msg>, id: ui.Id)
+# package ui.app
 struct ui.app.WindowSlot<WinId, Msg> { id: WinId, sh: ui.Window, session: ui.Session<Msg>, .. }
 enum ui.app.TurnPump<Msg> { Done Draw { pub slot: u64 } On { pub slot: Option<u64>, pub msg: Msg } ShellChange { pub slot: u64, pub info: ui.WindowInfo } }
 struct ui.app.Runner<WinId, Msg> { sh: ui.app.Shell<WinId, Msg>, .. }
@@ -15565,7 +15750,7 @@ fn ui.app.Runner.sync_slot_clock<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, s
 fn ui.app.Runner.send<WinId: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std.Storable>(mut r: ui.app.Runner<WinId, Msg>, mut state: S, id: WinId, move msg: Msg, on: (mut S, move Msg, mut ui.Cmds<Msg>) -> (),) -> bool from {} needs { ui.WindowHost }
 fn ui.app.Runner.next<WinId: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg: std.Clone + std.Storable>(mut r: ui.app.Runner<WinId, Msg>, mut state: S, shell: (S, mut ui.app.Shell<WinId, Msg>) -> (), draw: (WinId, S, mut ui.View<Msg>) -> (), update: (mut S, move Msg, mut ui.Cmds<Msg>) -> (),) -> bool from {} needs { ui.WindowHost }
 fn ui.app.run<S, Msg: std.Clone + std.Storable>(title: str, w: f32, h: f32, move state: S, draw: (S, mut ui.View<Msg>) -> (), on: (mut S, move Msg, mut ui.Cmds<Msg>) -> (),) -> u8 from {} needs { ui.WindowHost }
-struct ui.app.WinDecl<WinId> { id: WinId, title_off: u64, title_len: u64, spec: ui.app.WindowSpec, close_msg: Option<u64> = .None, has_change: bool = false }
+struct ui.app.WinDecl<WinId> { id: WinId, title_off: u64, title_len: u64, spec: ui.app.WindowSpec, close_msg: Option<u64> = .None, has_change: bool = false, .. }
 struct ui.app.EveryDecl { name_off: u64, name_len: u64, interval_ns: u64, msg_idx: u64 }
 struct ui.app.AtDecl { name_off: u64, name_len: u64, deadline_ns: u64, msg_idx: u64 }
 struct ui.app.FdDecl { fd: i32, msg_idx: u64 }
@@ -15583,6 +15768,7 @@ fn ui.app.Shell.window_with<WinId: std.Copy + std.Eq, Msg>(mut sh: ui.app.Shell<
 fn ui.app.Shell.window<WinId: std.Copy + std.Eq, Msg>(mut sh: ui.app.Shell<WinId, Msg>, id: WinId, title: str, w: f32, h: f32)
 fn ui.app.Shell.on_close<WinId, Msg>(mut sh: ui.app.Shell<WinId, Msg>, move msg: Msg)
 fn ui.app.Shell.on_change<WinId: std.Eq, Msg>(mut sh: ui.app.Shell<WinId, Msg>, send: ui.WindowInfo -> Msg)
+fn ui.app.Shell.traffic_light_inset<WinId, Msg>(mut sh: ui.app.Shell<WinId, Msg>, inset: ui.TrafficLightInset,)
 fn ui.app.Shell.on_quit<WinId, Msg>(mut sh: ui.app.Shell<WinId, Msg>, move msg: Msg)
 fn ui.app.Shell.every<WinId, Msg>(mut sh: ui.app.Shell<WinId, Msg>, name: str, duration: std.time.Duration, move msg: Msg)
 fn ui.app.Shell.at<WinId, Msg>(mut sh: ui.app.Shell<WinId, Msg>, name: str, deadline_ns: u64, move msg: Msg)
@@ -15614,9 +15800,11 @@ const ui.app.ACTIVE_WAIT_MS: u64 = 16u64
 const ui.app.DEGRADED_FD_WAIT_MS: u64 = 4u64
 fn ui.app.WindowKind.surface_mode(k: ui.app.WindowKind, start_hidden: bool) -> ui.SurfaceMode
 fn ui.app.WindowKind.headless_mode(k: ui.app.WindowKind, scale: ui.BackingScale) -> ui.SurfaceMode
+# package ui
 fn ui.Scene.release_unmounted<Msg>(mut w: Scene<Msg>) -> bool
 fn ui.Scene.release_occluded<Msg>(mut w: Scene<Msg>) -> bool
 fn ui.Scene.release_stale<Msg>(mut w: Scene<Msg>)
+# package ui.authority
 const ui.authority.NO_IDX: u32 = 0xffff_ffff
 struct ui.authority.Member { target: Target, parent: u32, enabled: bool = true, eligible: bool, first_job: u32 = NO_IDX }
 struct ui.authority.Job { ticket: Ticket, next: u32 }
@@ -15691,6 +15879,7 @@ fn ui.authority.pick_region(stamp: Stamp, rows: [Region], lane: Lane, x: f32, y:
 fn ui.authority.find_control(stamp: Stamp, rows: [Region], key: u64) -> Option<Pick>
 fn ui.authority.find_field(stamp: Stamp, fields: [FieldRoute], p: Pick) -> Option<FieldRoute>
 fn ui.authority.check_right(p: Pick, live: Option<Right>) -> Option<Target>
+# package ui
 const ui.canvas.STROKE_OVERLAY: u32 = ui.engine.QUAD_OVERLAY
 struct ui.canvas.Pt { x: f32, y: f32 }
 fn ui.canvas.Pt.new(x: f32, y: f32) -> ui.canvas.Pt
@@ -15750,6 +15939,9 @@ fn ui.Choice.index(v: Self) -> u64
 fn ui.Choice.from_index(index: u64) -> Option<Self>
 fn ui.Choice.label(index: u64) -> str
 fn ui.derive_choice(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused }
+fn ui.View.cursor<Msg>(mut v: ui.View<Msg>, cursor: ui.PointerCursor)
+fn ui.Scene.cursor<Msg>(w: ui.Scene<Msg>) -> ui.PointerCursor
+# package ui.desktop
 const ui.desktop.MAX_CREDENTIAL_KEY_BYTES: u64 = 256u64
 const ui.desktop.MAX_CREDENTIAL_SECRET_BYTES: u64 = 65536u64
 enum ui.desktop.CredentialError { NotFound, InvalidKey, InvalidSecret, AccessDenied, Unsupported, Failed }
@@ -15849,6 +16041,7 @@ fn ui.desktop.encode_extensions(exts: Vec<str>) -> str fails { Error }
 fn ui.desktop.decode_nul_paths(bytes: [u8]) -> Vec<str> fails { Error }
 fn ui.desktop.decode_single_utf8(bytes: [u8], label: str) -> str fails { Error }
 layer ui.desktop.Host.Live: Host needs { DesktopSys }
+# package ui.doc
 struct ui.doc.Selection { anchor: u64 = 0, caret: u64 = 0 }
 fn ui.doc.Selection.start(s: Selection) -> u64
 fn ui.doc.Selection.end(s: Selection) -> u64
@@ -15893,22 +16086,31 @@ fn ui.doc.LengthLimit.measure(limit: LengthLimit, text: str) -> u64
 fn ui.doc.LengthLimit.fits(limit: LengthLimit, text: str) -> bool
 fn ui.doc.LengthLimit.fit_prefix(limit: LengthLimit, text: str) -> u64
 fn ui.doc.LengthLimit.fit_replace(limit: LengthLimit, base: str, selection: Selection, insert: str,) -> u64
+# package ui
 const ui.DOCUMENT: u32 = 4
 const ui.PANE: u32 = 5
 struct ui.SharedDocument { owner: ui.authority.Owner, lifetimes: ui.authority.ControlRegistry, .. }
 fn ui.SharedDocument.new(id: ui.Id, move text: str, limit: ui.doc.HistoryLimit, cap: u64) -> Option<SharedDocument>
+fn ui.SharedDocument.text(s: SharedDocument) -> view str from { s }
+fn ui.SharedDocument.rev(s: SharedDocument) -> u64
+fn ui.SharedDocument.len(s: SharedDocument) -> u64
+fn ui.SharedDocument.is_empty(s: SharedDocument) -> bool
+fn ui.SharedDocument.line_count(s: SharedDocument) -> u64
+fn ui.SharedDocument.undo_len(s: SharedDocument) -> u64
+fn ui.SharedDocument.redo_len(s: SharedDocument) -> u64
 fn ui.SharedDocument.pane_live(s: SharedDocument, owner: ui.authority.Owner) -> bool
 fn ui.SharedDocument.mount(mut s: SharedDocument, key: ui.Id, window: u64) -> Option<ui.authority.Owner>
 fn ui.SharedDocument.session(s: SharedDocument, owner: ui.authority.Owner) -> Option<ui.doc.EditorSession<ui.authority.Owner>>
 fn ui.SharedDocument.position(mut s: SharedDocument, owner: ui.authority.Owner, base_rev: u64, selection: ui.doc.Selection, scroll_y: f32) -> bool
-fn ui.View.editor<Msg>(mut v: View<Msg>, key: str, label: str, s: SharedDocument, owner: ui.authority.Owner)
-fn ui.View.editor_styled<Msg>(mut v: View<Msg>, key: str, label: str, s: SharedDocument, owner: ui.authority.Owner, style: ui.StyleId)
-fn ui.View.editor_in<Msg>(mut v: View<Msg>, key: str, label: str, w: Sizing, h: Sizing, font: Font, s: SharedDocument, owner: ui.authority.Owner)
-fn ui.View.editor_in_styled<Msg>(mut v: View<Msg>, key: str, label: str, w: Sizing, h: Sizing, style: ui.StyleId, s: SharedDocument, owner: ui.authority.Owner)
+struct ui.EditorChange { document: ui.authority.Owner, target: ui.authority.Target, change: ui.FieldChange }
+struct ui.EditorSpec { w: ui.Sizing = .Fill, h: ui.Sizing = .Hug, font: Option<ui.Font> = .None, style: ui.StyleId = ui.StyleId.none() }
+fn ui.View.editor<Msg>(mut v: View<Msg>, key: str, label: str, s: SharedDocument, owner: ui.authority.Owner, spec: ui.EditorSpec = ui.EditorSpec {}, send: (move ui.EditorChange) -> Msg,)
 fn ui.Scene.mark_document<Msg>(mut w: Scene<Msg>, s: SharedDocument, field: ui.Id, utf8: [u8], cursor_start: u32, cursor_end: u32) -> bool
 fn ui.Scene.reconcile_document<Msg>(mut w: Scene<Msg>, s: SharedDocument, delta: ui.doc.EditDelta)
+fn ui.SharedDocument.apply_change(mut s: SharedDocument, change: ui.EditorChange) -> Option<ui.doc.EditDelta>
 fn ui.Scene.edit_document<Msg>(mut w: Scene<Msg>, mut s: SharedDocument, field: ui.Id, base_rev: u64, edit: ui.doc.Edit) -> Option<ui.doc.EditDelta>
 fn ui.Scene.detach_editor<Msg, Other>(mut w: Scene<Msg>, mut dest: Scene<Other>, mut s: SharedDocument, field: ui.Id) -> bool
+# package ui.examples
 const ui.checklist.ITEMS: [str; 4]
 enum ui.checklist.Msg { Toggle(u64), Publish }
 struct ui.checklist.State { done: [bool; 4] = [true, true, true, false], published: bool = false }
@@ -15947,6 +16149,7 @@ fn ui.smoke.checker(side: u64) -> Vec<u8>
 fn ui.smoke.gradient_bgra(side: u64) -> Vec<u8>
 fn ui.smoke.main() -> u8
 fn ui.smoke.run() -> u8 needs { ui.WindowHost }
+# package ui
 enum ui.FieldAction { Pass Handled Changed Copy Cut Paste }
 enum ui.FieldEdit { Separate, Typing, Backspace, Delete }
 struct ui.FieldUndo { value: str, selection: ui.doc.Selection }
@@ -16210,6 +16413,7 @@ fn ui.engine.RenderQueue.end_auto(mut q: RenderQueue)
 fn ui.Window.begin_gpu(mut sh: Window) -> Option<gpu.Fence> needs { WindowHost }
 fn ui.engine.RenderQueue.settle(mut q: RenderQueue, fence: gpu.Fence, prev: u64, token: u64)
 fn ui.engine.RenderQueue.finish(mut q: RenderQueue, handle: u64, fence: gpu.Fence, prev: u64,) needs { ui.WindowHost }
+# package ui.handoff
 struct ui.handoff.Buf { bytes: std.bytes.Bytes }
 enum ui.handoff.Value { U64 { value: u64 } F32 { value: f32 } Bool { value: bool } Text { value: str } Bytes { value: std.bytes.Bytes } }
 enum ui.handoff.DecodeError { Header Version Truncated Length InvalidTag DuplicateTag InvalidBool InvalidUtf8 TypeMismatch }
@@ -16245,18 +16449,23 @@ fn ui.handoff.check_header(bytes: [u8]) fails { DecodeError }
 fn ui.handoff.field_kind(value: Value) -> u8
 fn ui.handoff.field_len(value: Value) -> u64
 fn ui.handoff.sample_finite(sample: MorphSnapshot) -> bool
+# package ui
 const ui.QUIT_APP: u32 = 1u32
 const ui.EV_REOPEN: u32 = 19u32
 const ui.EV_HIDDEN: u32 = 20u32
 const ui.EV_ALERT: u32 = 21u32
 const ui.ALERT_CANCEL: i32 = 0i32
 const ui.ALERT_CONFIRM: i32 = 1i32
+const ui.ALERT_MAX_TEXT_BYTES: u64 = 4096u64
+const ui.ALERT_MAX_BUTTON_BYTES: u64 = 256u64
 struct ui.AlertId { .. }
 fn ui.AlertId.from_raw(raw: i32) -> Option<ui.AlertId>
 fn ui.AlertId.raw(id: ui.AlertId) -> i32
 enum ui.Alert.Style { Warning Informational Critical }
 enum ui.Alert.Action { Default Destructive }
 struct ui.Alert { title: str, message: str = "", confirm: str = "OK", cancel: Option<str> = .None, style: ui.Alert.Style = .Warning, action: ui.Alert.Action = .Default, replace: bool = false }
+fn ui.Alert.bits(alert: ui.Alert) -> u64
+fn ui.Alert.is_valid(alert: ui.Alert) -> bool
 const ui.HAPTIC_ALIGNMENT: u32 = 0u32
 const ui.HAPTIC_LEVEL_CHANGE: u32 = 1u32
 const ui.HAPTIC_GENERIC: u32 = 2u32
@@ -16283,7 +16492,11 @@ const ui.SHADER_RELOAD_BUSY: u32 = 1u32
 const ui.SHADER_RELOAD_OK: u32 = 2u32
 const ui.SHADER_RELOAD_ERROR: u32 = 3u32
 const ui.UI_SCALE_MIN_MILLI: u64 = 750u64
-const ui.UI_SCALE_MAX_MILLI: u64 = 1600u64
+const ui.UI_SCALE_PANEL_MAX_MILLI: u64 = 1600u64
+const ui.UI_SCALE_MAX_MILLI: u64 = 2000u64
+const ui.MAX_TRAFFIC_LIGHT_INSET_PT: f32 = 512.0
+struct ui.TrafficLightInset { start: f32, top: f32 }
+struct ui.TitlebarInsets { top: f32 = 0.0, left: f32 = 0.0, right: f32 = 0.0 }
 const ui.CAP_TRIS: u64 = 1u64
 const ui.CAP_ICONS: u64 = 2u64
 const ui.CAP_GLASS: u64 = 4u64
@@ -16387,6 +16600,8 @@ fn ui.WindowHost.rearm_fd(watch: u64) -> u64 = "blood_ui_rearm_fd"
 fn ui.WindowHost.unwatch_fd(watch: u64) -> u64 = "blood_ui_unwatch_fd"
 fn ui.WindowHost.font_features(host: u64, face: u64, features: [u8]) -> u64 = "blood_ui_font_features"
 fn ui.WindowHost.show_alert(host: u64, title: [u8], message: [u8], confirm: [u8], cancel: [u8], flags: u64) -> u64 = "blood_ui_show_alert"
+fn ui.WindowHost.set_traffic_light_inset(host: u64, mode: u64, start: f32, top: f32,) -> u64 = "blood_ui_set_traffic_light_inset"
+fn ui.WindowHost.titlebar_insets(host: u64, mut out: [f32]) -> u64 = "blood_ui_titlebar_insets"
 extern service ui.MacUnsafeHost
 fn ui.MacUnsafeHost.set_external_texture(host: u64, slot: u64, kind: u64, object: u64, flags: u64) -> u64 = "blood_mac_set_external_texture"
 extern service ui.AndroidViewHost
@@ -16426,10 +16641,11 @@ fn ui.engine.HostText.empty(t: ui.engine.HostText, font: ui.Font) -> ui.engine.G
 fn ui.engine.expand_single_line_runs_with(t: ui.engine.HostText, runs: [ui.engine.TextRun], bytes: [u8], clips: [ui.engine.ClipRect], max_run_dp: f32, max_runs: u64, mut out: Vec<ui.engine.TextRun>,) -> bool needs { ui.engine.HostTextProbe }
 fn ui.engine.expand_frame_runs_with(t: ui.engine.HostText, runs: [ui.engine.TextRun], bytes: [u8], clips: [ui.engine.ClipRect], max_run_dp: f32, max_runs: u64, ellipsize: bool, mut out: Vec<ui.engine.TextRun>, mut frame_bytes: Vec<u8>,) -> bool needs { ui.engine.HostTextProbe }
 fn ui.engine.expand_single_line_runs(t: ui.engine.HostText, runs: [ui.engine.TextRun], bytes: [u8], clips: [ui.engine.ClipRect], max_run_dp: f32, max_runs: u64, mut out: Vec<ui.engine.TextRun>,) -> bool needs { ui.WindowHost }
+struct ui.engine.HostMeasure { ink: ui.engine.GlyphMetrics, width_cacheable: bool, metrics_cacheable: bool }
 service ui.engine.HostTextOps
-fn ui.engine.HostTextOps.line(font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> Option<ui.engine.GlyphMetrics>
-fn ui.engine.HostTextOps.wrap(font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> Option<ui.engine.GlyphMetrics>
-fn ui.engine.HostTextOps.empty(font: ui.Font) -> Option<ui.engine.GlyphMetrics>
+fn ui.engine.HostTextOps.line(font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> Option<ui.engine.HostMeasure>
+fn ui.engine.HostTextOps.wrap(font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> Option<ui.engine.HostMeasure>
+fn ui.engine.HostTextOps.empty(font: ui.Font) -> Option<ui.engine.HostMeasure>
 layer ui.engine.LiveHostText(text: ui.engine.HostText): HostTextOps needs { ui.WindowHost }
 layer ui.engine.NoHostText: HostTextOps
 fn ui.engine.text_line<T: ui.engine.TextSystem>(t: T, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics needs { HostTextOps }
@@ -16497,6 +16713,68 @@ impl ui.engine.TextSystem for ui.TestText
 struct ui.KeyChord { key_code: u32, mods: u16 = 0u16 }
 fn ui.mods_to_bits(m: ui.Mods) -> u16
 fn ui.KeyChord.from_key_in(key: ui.KeyIn, mods: ui.Mods) -> Option<ui.KeyChord>
+const ui.ios.REQ_CAPTURE: u32 = 64u32
+const ui.ios.EV_EDITOR_READY: u32 = 269u32
+const ui.ios.EV_EDITOR_DISMISS: u32 = 270u32
+const ui.ios.EV_EDITOR_CHANGE: u32 = 320u32
+const ui.ios.EV_EDITOR_SUBMIT: u32 = 321u32
+const ui.ios.EV_EDITOR_HEIGHT: u32 = 322u32
+const ui.ios.EV_EDITOR_ACTION: u32 = 323u32
+const ui.ios.EV_SCROLL_SYNC: u32 = 324u32
+const ui.ios.EV_INSETS: u32 = 325u32
+const ui.ios.EV_NAV_BACK: u32 = 326u32
+const ui.ios.EV_SHEET_DISMISS: u32 = 327u32
+const ui.ios.EV_SHEET_DETENT: u32 = 328u32
+const ui.ios.EV_MENU_ACTION: u32 = 329u32
+const ui.ios.EV_ENV: u32 = 330u32
+const ui.ios.EV_WAKE: u32 = 331u32
+const ui.ios.EV_FOREGROUND: u32 = 332u32
+const ui.ios.SEAM_MAGIC: u32 = 0x4D53_4942u32
+const ui.ios.SEAM_VERSION: u16 = 1u16
+const ui.ios.EDITOR_EDIT_HEADER_BYTES: u64 = 40u64
+enum ui.ios.ScrollSync.Phase { Idle, Dragging, Decelerating, Programmatic }
+enum ui.ios.NavPhase { Began, Changed, Committed, Cancelled }
+enum ui.ios.EditorAction { Done, Cancel, StepMinus, StepPlus, ToggleSign }
+enum ui.ios.EditorPrivacy { Plain, Secret }
+enum ui.ios.SeamFrame.Flag { SyncTransaction, WakeParent, WakeSheet, IsSheet, HasEffects }
+enum ui.ios.ScrollSlot.Flag { AlwaysBounceVertical, ScrollsToTop, ShowIndicator, Overlay }
+enum ui.ios.ScrollSlot.KeyboardDismiss { Keep, OnDrag, Interactive }
+enum ui.ios.GlassSlot.Flag { Interactive, Capsule, BlocksScroll, Prominent }
+enum ui.ios.MenuAnchor.Flag { PrimaryTap, ContextLongPress, Overlay }
+enum ui.ios.EditorSync.Flag { Secret, Multiline, Autocorrect, Dark, Overlay, SelectAll, AccessoryBar, AccessoryStep, AccessorySign, AccessoryNegative, ClearButton }
+enum ui.ios.SheetSpec.Detent { Medium, Large, Custom }
+enum ui.ios.SheetSpec.Flag { Grabber, UndimmedMedium, ScrollExpands, GlassBackground }
+enum ui.ios.EnvFlag { ReduceMotion, ReduceTransparency, IncreaseContrast, Dark }
+enum ui.ios.SeamError { TooManySlots, InvalidId, InvalidGeometry, MenuTooLarge, EditorTooLarge, InvalidSelection, InvalidSheet, InvalidAlert }
+struct ui.ios.ScrollSlot { id: ui.Id, rect: ui.Rect, content_height: f32, offset_y: f32, offset_revision: u32 = 0u32, flags: std.Flags8<ScrollSlot.Flag> = std.Flags8.empty<ScrollSlot.Flag>(), keyboard_dismiss: ScrollSlot.KeyboardDismiss = .Keep, top_inset: f32 = 0.0, bottom_inset: f32 = 0.0 }
+struct ui.ios.GlassSlot { id: ui.Id, group: Option<u32> = .None, rect: ui.Rect, clip: Option<ui.Rect> = .None, corner_radius: f32 = 0.0, tint: Option<ui.Color> = .None, style: ui.GlassStyle = .Regular, appearance: ui.GlassAppearance = .Dark, flags: std.Flags8<GlassSlot.Flag> = std.Flags8.empty<GlassSlot.Flag>() }
+struct ui.ios.MenuAnchor { id: ui.Id, scroll_slot: Option<ui.Id> = .None, rect: ui.Rect, clip: Option<ui.Rect> = .None, flags: std.Flags8<MenuAnchor.Flag> = std.Flags8.empty<MenuAnchor.Flag>(), menu_wire: Vec<u8> }
+struct ui.ios.EditorSync { id: ui.Id, revision: u64, rect: ui.Rect, clip: Option<ui.Rect> = .None, selection_utf16: (u32, u32), max_bytes: u32 = 0x00FF_FFFFu32, font_pt: f32 = 17.0, text_color: ui.Color, tint_color: ui.Color, keyboard: ui.Keyboard = .Text, return_key: ui.ReturnKey = .Done, flags: std.Flags16<EditorSync.Flag> = std.Flags16.empty<EditorSync.Flag>(), text: str, placeholder: str = "", content_type: Option<str> = .None, accessory_label: str = "" }
+struct ui.ios.SheetSpec { id: std.NonZeroU64, detents: std.Flags8<SheetSpec.Detent>, selected: Option<SheetSpec.Detent> = .None, custom_height: Option<f32> = .None, flags: std.Flags8<SheetSpec.Flag> = std.Flags8.empty<SheetSpec.Flag>() }
+struct ui.ios.AlertSlot { id: ui.AlertId, alert: ui.Alert }
+struct ui.ios.SeamFrame { seq: u32, flags: std.Flags16<SeamFrame.Flag> = std.Flags16.empty<SeamFrame.Flag>(), nav_depth: u16 = 0u16, scrolls: Vec<ScrollSlot> = [], glass: Vec<GlassSlot> = [], menus: Vec<MenuAnchor> = [], editor: Option<EditorSync> = .None, sheet: Option<SheetSpec> = .None, alert: Option<AlertSlot> = .None }
+struct ui.ios.EditorEdit { field: ui.Id, revision: u64, selection_utf16: (u32, u32), marked_utf16: Option<(u32, u32)>, text: str }
+struct ui.ios.ScrollSync { id: ui.Id, offset_y: f32, phase: ScrollSync.Phase, offset_revision: u32 }
+struct ui.ios.ViewportInsets { left: f32, top: f32, right: f32, bottom: f32, keyboard_height: f32 }
+struct ui.ios.MenuAction { anchor: ui.Id, item_id: u32 }
+fn ui.ios.EditorEdit.decode(data: [u8]) -> Option<EditorEdit>
+fn ui.ios.ScrollSync.decode(data: [u8]) -> Option<ScrollSync>
+fn ui.ios.ViewportInsets.decode(data: [u8]) -> Option<ViewportInsets>
+fn ui.ios.MenuAction.decode(data: [u8]) -> Option<MenuAction>
+fn ui.ios.NavPhase.raw(p: NavPhase) -> u32
+fn ui.ios.NavPhase.from_raw(raw: u32) -> Option<NavPhase>
+fn ui.ios.EditorAction.raw(a: EditorAction) -> u32
+fn ui.ios.EditorAction.from_raw(raw: u32) -> Option<EditorAction>
+fn ui.ios.SeamFrame.encode(frame: SeamFrame, mut out: Vec<u8>) fails { SeamError }
+struct ui.ios.SeamState { .. }
+fn ui.ios.SeamState.new() -> SeamState
+fn ui.ios.SeamState.encode(mut s: SeamState, frame: SeamFrame) -> u64 fails { SeamError }
+fn ui.ios.SeamState.copy_encoded(s: SeamState, mut out: [u8]) -> u64
+fn ui.ios.SeamState.as_bytes(s: SeamState) -> [u8]
+fn ui.ios.SeamState.sync_editor_revision(mut s: SeamState, id: ui.Id, value: str, privacy: EditorPrivacy,) -> u64
+fn ui.ios.SeamState.note_editor_commit(mut s: SeamState, id: ui.Id, value: str, privacy: EditorPrivacy,)
+fn ui.ios.SeamState.clear_editor(mut s: SeamState)
+fn ui.ios.SeamState.zeroize(mut s: SeamState)
 const ui.ios.REQ_WANTS_FRAME: u32 = 1u32
 const ui.ios.REQ_WANTS_KEYBOARD: u32 = 2u32
 const ui.ios.REQ_SNAPSHOT: u32 = 4u32
@@ -16580,6 +16858,20 @@ fn ui.kit.MenuState.move_prev(mut s: MenuState, entries: [MenuEntry]) -> bool
 fn ui.kit.MenuState.select_highlighted(s: MenuState, entries: [MenuEntry]) -> Option<u32>
 fn ui.kit.MenuState.typeahead(mut s: MenuState, entries: [MenuEntry], query: str) -> bool
 fn ui.kit.menu_with<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, state: MenuState, entries: [MenuEntry], theme: ui.tokens.Theme, config: MenuConfig, move on_close: Msg, on_select: u32 -> Msg,)
+enum ui.kit.NumberInput.Change { Unchanged Preview(f64) Commit { pub before: f64, pub after: f64 } Revert(f64) }
+enum ui.kit.NumberInput.Error { Empty Syntax Unit Precision BelowMin AboveMax }
+enum ui.kit.NumberInput.Event { Text(str) Step(i64) Scrub { pub kind: ui.DragKind, pub dx: f32 } Commit Cancel }
+struct ui.kit.NumberInput.Spec { min: Option<f64> = .None, max: Option<f64> = .None, step: f64 = 1.0, decimals: u8 = 2u8, unit: str = "", scrub_per_point: Option<f64> = .None, disabled: bool = false }
+struct ui.kit.NumberInput { .. }
+fn ui.kit.NumberInput.new() -> NumberInput
+fn ui.kit.NumberInput.is_editing(s: NumberInput) -> bool
+fn ui.kit.NumberInput.error(s: NumberInput) -> Option<NumberInput.Error>
+fn ui.kit.NumberInput.value(s: NumberInput, committed: f64) -> f64
+fn ui.kit.NumberInput.text(s: NumberInput, committed: f64, spec: NumberInput.Spec = NumberInput.Spec {},) -> str
+fn ui.kit.NumberInput.reconcile(mut s: NumberInput, committed: Option<f64>) -> bool
+fn ui.kit.NumberInput.apply(mut s: NumberInput, move event: NumberInput.Event, committed: f64, spec: NumberInput.Spec = NumberInput.Spec {},) -> NumberInput.Change
+fn ui.kit.number_field<Msg>(mut v: ui.View<Msg>, key: str, label: str, state: NumberInput, committed: f64, spec: NumberInput.Spec = NumberInput.Spec {}, field: ui.FieldSpec = ui.FieldSpec {}, send: (move NumberInput.Event) -> Msg,)
+fn ui.kit.number_scrub<Msg>(mut v: ui.View<Msg>, state: NumberInput, spec: NumberInput.Spec = NumberInput.Spec {}, send: (move NumberInput.Event) -> Msg,)
 enum ui.kit.PopoverAlign { Start Center End }
 impl std.Default for ui.kit.PopoverAlign
 enum ui.kit.PopoverSide { Top Bottom Left Right }
@@ -16619,6 +16911,13 @@ fn ui.kit.slider_ratio(value: f32, spec: SliderSpec) -> f32
 fn ui.kit.slider_from_ratio(ratio: f32, spec: SliderSpec) -> f32
 fn ui.kit.slider_step_by(value: f32, delta: i64, spec: SliderSpec) -> f32
 fn ui.kit.slider<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, value: f32, spec: SliderSpec, theme: ui.tokens.Theme, on_change: f32 -> Msg,)
+struct ui.kit.RangeSliderSpec { min: f32 = 0.0, max: f32 = 1.0, step: f32 = 0.0, min_gap: f32 = 0.0, width: f32 = 180.0, disabled: bool = false }
+enum ui.kit.RangeThumb { Low High }
+fn ui.kit.range_slider_normalize(low: f32, high: f32, spec: RangeSliderSpec) -> (f32, f32)
+fn ui.kit.range_slider_set_low(next_low: f32, high: f32, spec: RangeSliderSpec) -> (f32, f32)
+fn ui.kit.range_slider_set_high(low: f32, next_high: f32, spec: RangeSliderSpec) -> (f32, f32)
+fn ui.kit.range_slider_step_by(low: f32, high: f32, thumb: RangeThumb, delta: i64, spec: RangeSliderSpec,) -> (f32, f32)
+fn ui.kit.range_slider<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, low: f32, high: f32, spec: RangeSliderSpec, theme: ui.tokens.Theme, on_change: (f32, f32) -> Msg,)
 fn ui.kit.kit_theme(theme: ui.tokens.Theme) -> ui.Theme
 fn ui.kit.kit_status_color(theme: ui.tokens.Theme, kind: FeedbackTone) -> ui.Color
 fn ui.kit.divider_h<Msg>(mut v: ui.View<Msg>, key: str, theme: ui.tokens.Theme)
@@ -16841,6 +17140,7 @@ fn ui.Scene.absorb_fling<Msg>(mut w: Scene<Msg>, x: f32, y: f32, vy_px_s: f32, p
 struct ui.PaintText { at: ui.Rect, color: ui.Color, font: ui.Font, pin_x: ui.Pin = .Start, pin_y: ui.Pin = .Start, scale: f32 = 1.0, trim_cap: bool = false, shift_x: f32 = 0.0, shift_y: f32 = 0.0, fade_y: f32 = 0.0 }
 fn ui.View.paint_text<Msg>(mut v: ui.View<Msg>, text: str, mark: ui.PaintText) -> bool
 fn ui.Scene.reserve_paint_text<Msg>(mut w: ui.Scene<Msg>, count: u64)
+# package ui.render_plan
 struct ui.render_plan.PassId { index: u32 }
 enum ui.render_plan.Pass { Color Atlas Depth { samples: u32 } Scene { depth: PassId, samples: u32 } Resolve { scene: PassId } Backdrop { color: PassId } Glass { color: PassId, backdrop: PassId } Glyphs { color: PassId, atlas: PassId } External { color: PassId, texture: gpu.ResourceId } Composite { color: PassId, source: PassId } Present { color: PassId } }
 struct ui.render_plan.RenderPlan { device_gen: u64, passes: Vec<Pass> }
@@ -16866,6 +17166,7 @@ fn ui.render_plan.check_present_shape(passes: [Pass], n: u64) fails { PlanError 
 fn ui.render_plan.scenes_on(passes: [Pass], depth: u64) -> u64
 fn ui.render_plan.resolves_on(passes: [Pass], scene: u64) -> u64
 fn ui.render_plan.check_pairing(passes: [Pass], n: u64) fails { PlanError }
+# package ui
 fn ui.reserve_view<Msg>(mut v: View<Msg>, cap: u64)
 fn ui.Scene.reserve<Msg>(mut w: ui.Scene<Msg>, new_cap: u64)
 fn ui.Scene.trim<Msg>(mut w: ui.Scene<Msg>)
@@ -16966,7 +17267,7 @@ struct ui.engine.Caret { field: ui.Id, at: u32 }
 struct ui.engine.DeclaredSelection { owner: ui.authority.Owner, text_rev: u64, anchor: u64, caret: u64 }
 struct ui.engine.Selection { field: ui.Id, anchor: u32, head: u32 }
 struct ui.engine.Preedit { field: ui.Id, len: u32, cursor_start: u32, cursor_end: u32, doc_rev: u64 = 0, start: u64 = 0, end: u64 = 0 }
-struct ui.engine.ScrollAt { id: ui.Id, y: ui.engine.Sprung, touched: u64 = 0u64, stretch: ui.engine.StretchPair = ui.engine.StretchPair {}, stretch_x: ui.engine.StretchPair = ui.engine.StretchPair {}, wheel: Option<motion.WheelEase> = .None, wheel_last_ns: u64 = 0u64, wheel_most: f32 = 0.0, list_residual: bool = false }
+struct ui.engine.ScrollAt { id: ui.Id, y: ui.engine.Sprung, touched: u64 = 0u64, stretch: ui.engine.StretchPair = ui.engine.StretchPair {}, stretch_x: ui.engine.StretchPair = ui.engine.StretchPair {}, wheel: Option<motion.WheelEase> = .None, wheel_last_ns: u64 = 0u64, wheel_most: f32 = 0.0, list_residual: bool = false, host_driven: bool = false }
 struct ui.engine.DragGrip { owner: ui.authority.Owner, window: u64, epoch: u64, rect: ui.Rect, start_x: f32, start_y: f32 }
 enum ui.engine.Pointer { Away Hovers Touches { serial: u64 } }
 const ui.engine.INPUT_CLICK_WINDOW_NS: u64 = 400_000_000u64
@@ -17007,6 +17308,7 @@ fn ui.engine.Ephemera.scroll_of(e: ui.engine.Ephemera, id: ui.Id) -> f32
 fn ui.engine.Ephemera.scroll_at(e: ui.engine.Ephemera, id: ui.Id, t_ns: u64) -> motion.Pose
 fn ui.engine.Ephemera.scroll_busy(e: ui.engine.Ephemera, t_ns: u64) -> bool
 fn ui.engine.Ephemera.set_list_scroll(mut e: ui.engine.Ephemera, id: ui.Id, y: f32, t_ns: u64) -> bool
+fn ui.engine.Ephemera.set_host_scroll(mut e: ui.engine.Ephemera, id: ui.Id, y: f32, state: ui.HostScroll, t_ns: u64,) -> bool
 fn ui.engine.Ephemera.scroll_by(mut e: ui.engine.Ephemera, id: ui.Id, dy: f32, most: f32, t_ns: u64) -> bool
 fn ui.engine.Ephemera.scroll_wheel_notch(mut e: ui.engine.Ephemera, id: ui.Id, dy: f32, most: f32, t_ns: u64) -> bool
 fn ui.engine.Ephemera.cancel_wheel_ease(mut e: ui.engine.Ephemera, id: ui.Id, t_ns: u64) -> bool
@@ -17464,6 +17766,7 @@ enum ui.KeyIn { Tab Enter Escape Backspace Space Insert Delete Home End PageUp P
 struct ui.Mods { cmd: bool = false, shift: bool = false, opt: bool = false, ctrl: bool = false }
 struct ui.engine.KeyBind { key: ui.KeyIn, mods: ui.Mods, msg: u32, id: ui.Id, scope: ui.Id, owner: ui.Id = ui.Id.none() }
 enum ui.ScrollPhase { None MayBegin Began Changed Stationary Ended Cancelled }
+enum ui.HostScroll { Active Settled }
 enum ui.Input { Move { x: f32, y: f32 } Down { x: f32, y: f32 } Up { x: f32, y: f32 } Wheel { x: f32 y: f32 dy: f32 dx: f32 = 0.0 phase: ui.ScrollPhase = ui.ScrollPhase.None momentum_phase: ui.ScrollPhase = ui.ScrollPhase.None precise: bool = false notch: bool = false page: bool = false } Pan { x: f32, y: f32, dy: f32 } Key { key: ui.KeyIn, mods: ui.Mods = ui.Mods {} } Preedit { text: str, cursor_start: u32 = 0u32, cursor_end: u32 = 0u32 } Commit { text: str, composed: bool = false } Cancel Focus { id: ui.Id } Activate { id: ui.Id } Voice { id: ui.Id } Resize { width: f32, height: f32 } Tick { now_ns: u64 } }
 struct ui.engine.Later<Msg> { due_ns: u64, msg: Msg }
 const ui.engine.LATER_RESERVE: u64 = 32
@@ -17493,6 +17796,7 @@ fn ui.Scene.intern_style<Msg>(mut w: ui.Scene<Msg>, s: ui.Style) -> ui.StyleId
 fn ui.Scene.lookup_style<Msg>(w: ui.Scene<Msg>, id: ui.StyleId) -> ui.Style
 fn ui.Scene.rect_of<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> Option<ui.Rect>
 fn ui.Scene.scroll_of<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> f32
+fn ui.Scene.set_host_scroll<Msg>(mut w: ui.Scene<Msg>, id: ui.Id, y: f32, state: ui.HostScroll, t_ns: u64,) -> bool
 fn ui.Scene.shift_list<Msg>(mut w: ui.Scene<Msg>, id: ui.Id, dy: f32) -> bool
 fn ui.Scene.vp<Msg>(w: ui.Scene<Msg>) -> ui.Size
 fn ui.Scene.node_count<Msg>(w: ui.Scene<Msg>) -> u64
@@ -17695,6 +17999,7 @@ fn ui.Font.sized(size_pt: f32, face: u8) -> ui.Font
 fn ui.Font.aligned(size_pt: f32, face: u8, align: ui.TextAlign) -> ui.Font
 fn ui.Font.effective_pt(f: ui.Font) -> f32
 fn ui.Font.effective_scale(f: ui.Font) -> f32
+# package ui.terminal
 enum ui.terminal.ArtPrim { Rect { x: f32, y: f32, w: f32, h: f32, alpha: f32 } Line { x0: f32, y0: f32, x1: f32, y1: f32, thickness: f32 } Quad { x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32, thickness: f32 } Tri { x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, flags: u32 = 0u32 } }
 struct ui.terminal.ArtList { .. }
 fn ui.terminal.ArtList.empty() -> ArtList
@@ -17954,6 +18259,7 @@ fn ui.terminal.WorkspaceManager.is_live(m: WorkspaceManager, id: str) -> bool
 fn ui.terminal.WorkspaceManager.with_pane<R>(m: WorkspaceManager, id: str, f: PaneState -> R from {}) -> Option<R>
 fn ui.terminal.WorkspaceManager.with_pane_mut<R>(mut m: WorkspaceManager, id: str, f: (mut PaneState) -> R from {}) -> Option<R>
 fn ui.terminal.WorkspaceManager.with_active_pane_mut<R>(mut m: WorkspaceManager, f: (mut PaneState) -> R from {}) -> Option<R>
+# package ui
 enum ui.CaretUnit { Grapheme, Word, Line }
 enum ui.EditKey { Pass Move { unit: ui.CaretUnit, right: bool, extend: bool } Delete { unit: ui.CaretUnit, right: bool } SelectAll Copy Cut Paste Undo Redo }
 fn ui.edit_key(key: ui.KeyIn, mods: ui.Mods) -> ui.EditKey
@@ -18005,6 +18311,7 @@ fn ui.View.slide_text<Msg>(mut v: View<Msg>, dx: f32, dy: f32, fade_y: f32) -> b
 struct ui.SoftBreaks { .. }
 fn ui.SoftBreaks.new() -> ui.SoftBreaks
 fn ui.SoftBreaks.at(mut b: ui.SoftBreaks, bytes: [u8], lo: u64, pos: u64, hi: u64) -> bool
+# package ui.tokens
 struct ui.tokens.Area { x: u16, y: u16, w: u16, h: u16 }
 fn ui.tokens.Area.zero() -> Area
 fn ui.tokens.Area.new(x: u16, y: u16, w: u16, h: u16) -> Area
@@ -18225,6 +18532,7 @@ const ui.tokens.TOK_INK_OK: TokColor = TokColor { ix: 10 }
 const ui.tokens.TOK_INK_WARN: TokColor = TokColor { ix: 11 }
 const ui.tokens.TOK_INK_DANGER: TokColor = TokColor { ix: 12 }
 enum ui.tokens.FontSlot { Ui Display Mono Numeric Serif App(u8) }
+# package ui
 const ui.NO_NODE: u32 = 4294967295
 const ui.NO_KEY: Id = Id { bits: 0 }
 const ui.ROOT_KEY: Id = Id { bits: 14695981039346656037 }
@@ -18396,7 +18704,7 @@ fn ui.View.toggle_on<Msg>(mut v: ui.View<Msg>, key: str, label: str, checked: bo
 fn ui.View.toggle_on_styled<Msg>(mut v: ui.View<Msg>, key: str, label: str, checked: bool, style: ui.StyleId, on_toggle: bool -> Msg)
 struct ui.engine.FieldBinding { node: u32, id: ui.Id, selection: ui.doc.Selection, text_rev: u64, first_stop: u32, stop_count: u32, kind: ui.authority.FieldKind, value_len: u32 = 0, read_only: bool = false, input_owner: FieldBinding.InputOwner = .Scene, editor: Option<EditorTarget> = .None, top_inset: f32 = 0.0, scroll_y: f32 = 0.0, swipe_dismiss: bool = false, follow_caret: bool = false, smooth_ime_step: bool = false }
 enum ui.engine.FieldBinding.InputOwner { Scene Platform }
-struct ui.engine.FieldRequest { route: ui.authority.FieldRoute, change: ui.FieldChange }
+struct ui.engine.FieldRequest { route: ui.authority.FieldRoute, change: ui.FieldChange, editor: Option<ui.engine.EditorTarget> = .None }
 struct ui.engine.DragRequest { key: u64, event: ui.DragEvent }
 const ui.engine.INPUT_REPLY_NONE: u8 = 0u8
 const ui.engine.INPUT_REPLY_SEND: u8 = 1u8
@@ -18435,6 +18743,8 @@ fn ui.View.restore_simple_field_rollback<Msg>(mut v: View<Msg>, move rb: Vec<ui.
 fn ui.View.rollback_simple_fields<Msg>(mut v: View<Msg>)
 fn ui.View.purge_retired_simple_fields<Msg>(mut v: View<Msg>, a: ui.authority.ControlRegistry, window: u64)
 fn ui.View.sync_simple_field_owners<Msg>(mut v: View<Msg>, a: ui.authority.ControlRegistry, window: u64)
+enum ui.Keyboard { Text Message Password Link Email Search Number Decimal Phone Plain }
+enum ui.ReturnKey { Done Next Send Newline Search Go }
 struct ui.FieldSpec { w: ui.Sizing = ui.Sizing.Fill, h: ui.Sizing = ui.Sizing.Fixed { pt: 34.0 }, font: Option<ui.Font> = Option.None, style: ui.StyleId = ui.StyleId.none(), top_inset: f32 = 0.0, scroll_y: f32 = 0.0, swipe_dismiss: bool = false, follow_caret: bool = false, smooth_ime_step: bool = false }
 fn ui.View.platform_field<Msg>(mut v: View<Msg>, key: str, label: str, value: str, selection: ui.doc.Selection, rev: u64, multiline: bool, spec: ui.FieldSpec)
 fn ui.View.platform_field_with_hint<Msg>(mut v: View<Msg>, key: str, label: str, hint: str, value: str, selection: ui.doc.Selection, rev: u64, multiline: bool, spec: ui.FieldSpec)
@@ -18446,6 +18756,7 @@ fn ui.View.style<Msg>(mut v: ui.View<Msg>, s: ui.Style) -> ui.StyleId
 fn ui.View.lookup_style<Msg>(v: ui.View<Msg>, id: ui.StyleId) -> ui.Style
 fn ui.View.spring<Msg>(mut v: ui.View<Msg>, name: str, target: f32, token: motion.Token) -> f32
 fn ui.View.spring_size<Msg>(mut v: View<Msg>)
+fn ui.View.margin_x<Msg>(mut v: ui.View<Msg>, start: f32, end: f32)
 fn ui.View.spacer<Msg>(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: ui.Sizing)
 fn ui.View.spacer_styled<Msg>(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: ui.Sizing, style: ui.StyleId)
 fn ui.View.space<Msg>(mut v: ui.View<Msg>)
@@ -18506,6 +18817,7 @@ struct ui.WaylandOptions { layer: Option<ui.WaylandLayer> = .None, top: Option<i
 extern service ui.WaylandHost
 fn ui.Window.open_layer(w: f32, h: f32, title: str, theme: ui.tokens.Theme, mode: ui.SurfaceMode, options: ui.WaylandOptions) -> ui.Window needs { ui.WindowHost, ui.WaylandHost }
 fn ui.Window.uses_layer_shell(sh: ui.Window) -> bool needs { ui.WaylandHost }
+# package ui.web
 const ui.web.ABI_VERSION: u32 = 2u32
 const ui.web.HEADER_WORDS: u64 = 32u64
 const ui.web.DEFAULT_CAPACITY: u64 = 128u64
@@ -18554,6 +18866,7 @@ fn ui.web.Surface.copy_text<Msg>(s: Surface<Msg>, mut out: [u8]) -> u32
 fn ui.web.Surface.copy_controls<Msg>(s: Surface<Msg>, mut out: [ui.engine.A11yNode]) -> u32
 fn ui.web.Surface.copy_names<Msg>(s: Surface<Msg>, mut out: [u8]) -> u32
 fn ui.web.Surface.copy_surfaces<Msg>(s: Surface<Msg>, mut out: [SurfaceWire]) -> u32
+# package ui
 enum ui.CapState { Active Reserved }
 const ui.CAP_EXTERNAL_PUMP: u64 = 32768u64
 const ui.CAP_REDUCE_MOTION: u64 = 65536u64
@@ -18806,6 +19119,8 @@ fn ui.Window.has_cap(sh: ui.Window, bit: u64) -> bool
 fn ui.Window.set_visible(mut sh: ui.Window, visible: bool) needs { ui.WindowHost }
 fn ui.Window.set_title(sh: ui.Window, title: str) -> bool needs { ui.WindowHost }
 fn ui.Window.show_alert(sh: ui.Window, alert: ui.Alert) -> Option<ui.AlertId> needs { ui.WindowHost }
+fn ui.Window.set_traffic_light_inset(mut sh: ui.Window, inset: Option<ui.TrafficLightInset>,) -> bool needs { ui.WindowHost }
+fn ui.Window.titlebar_insets(sh: ui.Window) -> ui.TitlebarInsets needs { ui.WindowHost }
 fn ui.Window.set_theme(mut sh: ui.Window, theme: ui.tokens.Theme) -> bool needs { ui.WindowHost }
 fn ui.Window.set_window_level(mut sh: ui.Window, level: ui.WindowLevel) -> bool needs { ui.WindowHost }
 fn ui.Window.set_logical_size(mut sh: ui.Window, w_pt: u32, h_pt: u32) needs { ui.WindowHost }
@@ -18878,6 +19193,7 @@ fn ui.engine.resolve_tris(decl: ui.engine.Decl, mut shown: ui.engine.Shown)
 fn ui.View.tri<Msg>(mut v: ui.View<Msg>, tri: ui.engine.TriInst)
 fn ui.View.tris<Msg>(mut v: ui.View<Msg>, tris: [ui.engine.TriInst])
 fn ui.View.describe_dialog<Msg>(mut v: ui.View<Msg>)
+# package uint
 struct uint.U128 { limbs: [u64; 2] = [0u64, 0u64] }
 const uint.U128.BITS: u64 = 128u64
 const uint.U128.BYTES: u64 = 16u64
@@ -18889,8 +19205,6 @@ const uint.U128.MAX: U128 = U128 { limbs: [std.u64.MAX, std.u64.MAX] }
 impl std.Eq for uint.U128
 impl std.Ord for uint.U128
 impl std.Show for uint.U128
-fn uint.U128.zero() -> U128
-fn uint.U128.one() -> U128
 fn uint.U128.from_limbs(limbs: [u64; 2]) -> U128
 fn uint.U128.from_halves(hi: u64, lo: u64) -> U128
 fn uint.U128.from_wide(w: std.u64.Wide) -> U128
@@ -18904,7 +19218,6 @@ fn uint.U128.limb(x: U128, idx: u64) -> u64 requires idx < 2u64
 fn uint.U128.low_u64(x: U128) -> u64
 fn uint.U128.high_u64(x: U128) -> u64
 fn uint.U128.split(x: U128) -> (u64, u64)
-fn uint.U128.to_u64_wrapping(x: U128) -> u64
 fn uint.U128.to_u64_checked(x: U128) -> u64 fails { std.Overflow }
 fn uint.U128.to_u64_saturating(x: U128) -> u64
 fn uint.U128.to_u256(x: U128) -> U256
@@ -18925,10 +19238,8 @@ fn uint.U128.parse_dec(s: str) -> U128 fails { std.Malformed, std.Overflow }
 fn uint.U128.parse_hex(s: str) -> U128 fails { std.Malformed, std.Overflow }
 fn uint.U128.parse(s: str) -> U128 fails { std.Malformed, std.Overflow }
 fn uint.U128.format_dec_into(x: U128, mut out: [u8]) -> u64 fails { std.Overflow }
-fn uint.U128.format_hex_lower_into(x: U128, mut out: [u8]) -> u64 fails { std.Overflow }
-fn uint.U128.format_hex_upper_into(x: U128, mut out: [u8]) -> u64 fails { std.Overflow }
-fn uint.U128.to_hex_bytes_lower(x: U128) -> [u8; 32]
-fn uint.U128.to_hex_bytes_upper(x: U128) -> [u8; 32]
+fn uint.U128.format_hex_into(x: U128, mut out: [u8], case: std.enc.Case = .Lower,) -> u64 fails { std.Overflow }
+fn uint.U128.to_hex_bytes(x: U128, case: std.enc.Case = .Lower) -> [u8; 32]
 fn uint.U128.cmp(a: U128, b: U128) -> Ordering
 fn uint.U128.lt(a: U128, b: U128) -> bool
 fn uint.U128.le(a: U128, b: U128) -> bool
@@ -19008,8 +19319,6 @@ const uint.U256.MAX: U256 = U256 { limbs: [std.u64.MAX, std.u64.MAX, std.u64.MAX
 impl std.Eq for uint.U256
 impl std.Ord for uint.U256
 impl std.Show for uint.U256
-fn uint.U256.zero() -> U256
-fn uint.U256.one() -> U256
 fn uint.U256.from_limbs(limbs: [u64; 4]) -> U256
 fn uint.U256.from_u8(v: u8) -> U256
 fn uint.U256.from_u16(v: u16) -> U256
@@ -19024,10 +19333,8 @@ fn uint.U256.low_u64(x: U256) -> u64
 fn uint.U256.low_u128(x: U256) -> U128
 fn uint.U256.high_u128(x: U256) -> U128
 fn uint.U256.split(x: U256) -> (U128, U128)
-fn uint.U256.to_u64_wrapping(x: U256) -> u64
 fn uint.U256.to_u64_checked(x: U256) -> u64 fails { std.Overflow }
 fn uint.U256.to_u64_saturating(x: U256) -> u64
-fn uint.U256.to_u128_wrapping(x: U256) -> U128
 fn uint.U256.to_u128_checked(x: U256) -> U128 fails { std.Overflow }
 fn uint.U256.to_u128_saturating(x: U256) -> U128
 fn uint.U256.to_u512(x: U256) -> U512
@@ -19047,10 +19354,8 @@ fn uint.U256.parse_dec(s: str) -> U256 fails { std.Malformed, std.Overflow }
 fn uint.U256.parse_hex(s: str) -> U256 fails { std.Malformed, std.Overflow }
 fn uint.U256.parse(s: str) -> U256 fails { std.Malformed, std.Overflow }
 fn uint.U256.format_dec_into(x: U256, mut out: [u8]) -> u64 fails { std.Overflow }
-fn uint.U256.format_hex_lower_into(x: U256, mut out: [u8]) -> u64 fails { std.Overflow }
-fn uint.U256.format_hex_upper_into(x: U256, mut out: [u8]) -> u64 fails { std.Overflow }
-fn uint.U256.to_hex_bytes_lower(x: U256) -> [u8; 64]
-fn uint.U256.to_hex_bytes_upper(x: U256) -> [u8; 64]
+fn uint.U256.format_hex_into(x: U256, mut out: [u8], case: std.enc.Case = .Lower,) -> u64 fails { std.Overflow }
+fn uint.U256.to_hex_bytes(x: U256, case: std.enc.Case = .Lower) -> [u8; 64]
 fn uint.U256.cmp(a: U256, b: U256) -> Ordering
 fn uint.U256.lt(a: U256, b: U256) -> bool
 fn uint.U256.le(a: U256, b: U256) -> bool
@@ -19131,8 +19436,6 @@ const uint.U512.MAX: U512 = U512 { ... }
 impl std.Eq for uint.U512
 impl std.Ord for uint.U512
 impl std.Show for uint.U512
-fn uint.U512.zero() -> U512
-fn uint.U512.one() -> U512
 fn uint.U512.from_limbs(limbs: [u64; 8]) -> U512
 fn uint.U512.from_u8(v: u8) -> U512
 fn uint.U512.from_u16(v: u16) -> U512
@@ -19149,13 +19452,10 @@ fn uint.U512.low_u128(x: U512) -> U128
 fn uint.U512.low_u256(x: U512) -> U256
 fn uint.U512.high_u256(x: U512) -> U256
 fn uint.U512.split(x: U512) -> (U256, U256)
-fn uint.U512.to_u64_wrapping(x: U512) -> u64
 fn uint.U512.to_u64_checked(x: U512) -> u64 fails { std.Overflow }
 fn uint.U512.to_u64_saturating(x: U512) -> u64
-fn uint.U512.to_u128_wrapping(x: U512) -> U128
 fn uint.U512.to_u128_checked(x: U512) -> U128 fails { std.Overflow }
 fn uint.U512.to_u128_saturating(x: U512) -> U128
-fn uint.U512.to_u256_wrapping(x: U512) -> U256
 fn uint.U512.to_u256_checked(x: U512) -> U256 fails { std.Overflow }
 fn uint.U512.to_u256_saturating(x: U512) -> U256
 fn uint.U512.from_be_bytes(bytes: [u8; 64]) -> U512
@@ -19174,10 +19474,8 @@ fn uint.U512.parse_dec(s: str) -> U512 fails { std.Malformed, std.Overflow }
 fn uint.U512.parse_hex(s: str) -> U512 fails { std.Malformed, std.Overflow }
 fn uint.U512.parse(s: str) -> U512 fails { std.Malformed, std.Overflow }
 fn uint.U512.format_dec_into(x: U512, mut out: [u8]) -> u64 fails { std.Overflow }
-fn uint.U512.format_hex_lower_into(x: U512, mut out: [u8]) -> u64 fails { std.Overflow }
-fn uint.U512.format_hex_upper_into(x: U512, mut out: [u8]) -> u64 fails { std.Overflow }
-fn uint.U512.to_hex_bytes_lower(x: U512) -> [u8; 128]
-fn uint.U512.to_hex_bytes_upper(x: U512) -> [u8; 128]
+fn uint.U512.format_hex_into(x: U512, mut out: [u8], case: std.enc.Case = .Lower,) -> u64 fails { std.Overflow }
+fn uint.U512.to_hex_bytes(x: U512, case: std.enc.Case = .Lower) -> [u8; 128]
 fn uint.U512.cmp(a: U512, b: U512) -> Ordering
 fn uint.U512.lt(a: U512, b: U512) -> bool
 fn uint.U512.le(a: U512, b: U512) -> bool
@@ -19245,6 +19543,7 @@ fn uint.U512.div(a: U512, b: U512) -> U512 fails { std.DivByZero }
 fn uint.U512.rem(a: U512, b: U512) -> U512 fails { std.DivByZero }
 fn uint.U512.div_ceil(a: U512, b: U512) -> U512 fails { std.DivByZero }
 fn uint.U512.isqrt(n: U512) -> U512
+# package verify
 fn verify.Proof.assert_ok<A>(proof: Proof<A>) needs { std.test.Asserts }
 fn verify.Proof.assert_proved<A>(proof: Proof<A>) needs { std.test.Asserts }
 fn verify.Proof.assert_violated<A>(proof: Proof<A>) needs { std.test.Asserts }
@@ -19444,6 +19743,7 @@ struct verify.ReplayTrace { id: FailureId, text: str }
 fn verify.Spec.replay_trace<M: Model<S, A> + Named<A>, S: Clone + Statechart, A: Clone, C>(s: Spec<M, S, A, C>, token: str, max_steps: Option<u64>,) -> Replay<ReplayTrace>
 fn verify.Spec.format_proof<M: Model<S, A> + Named<A>, S: Clone + Eq + Statechart, A: Clone, C>(s: Spec<M, S, A, C>, suite: str, proof: Proof<A>, max_steps: Option<u64>,) -> str
 fn verify.Spec.format_tape<M: Model<S, A> + Named<A>, S: Clone + Statechart, A: Clone, C, B>(s: Spec<M, S, A, C>, suite: str, proof: Proof<B>, max_steps: Option<u64>,) -> str
+# package vt
 const vt.CELL_PAYLOAD_MASK: u64 = 0x00FF_FFFFu64
 const vt.CELL_SCALAR_MASK: u64 = 0x001F_FFFFu64
 const vt.CELL_TAG_SHIFT: u64 = 24u64
@@ -20116,6 +20416,7 @@ fn vt.Terminal.glyph_count(t: Terminal) -> u64
 fn vt.Terminal.glyph_contains(t: Terminal, cp: u32) -> bool
 fn vt.Terminal.glyph_width_override(t: Terminal, cp: u32) -> Option<u8>
 fn vt.Terminal.has_double_width(t: Terminal) -> bool
+# package walk
 const walk.DARWIN_ATTR_CMN_NAME: u32 = 0x0000_0001u32
 const walk.DARWIN_ATTR_CMN_OBJTYPE: u32 = 0x0000_0008u32
 const walk.DARWIN_ATTR_CMN_MODTIME: u32 = 0x0000_0400u32
@@ -20275,11 +20576,13 @@ fn walk.resolve_global_ignore_env() -> std.Option<str> needs { std.sys.Fs, std.s
 fn walk.root_stat(root: str) -> std.sys.Stat needs { std.sys.Fs } fails { std.sys.IoError }
 fn walk.join_path_bytes(dir: [u8], name: [u8]) -> std.bytes.Bytes
 fn walk.leaf_of_bytes(path: [u8]) -> [u8]
+# package watch.cabi
 fn watch.cabi.c_abi_version() -> u32
 fn watch.cabi.c_open(root: [u8], coalesce_ms: u32, ignore: [u8]) -> u64
 fn watch.cabi.c_next(handle: u64, timeout_ms: u32, mut out: [u8]) -> i64
 fn watch.cabi.c_count(handle: u64) -> i32
 fn watch.cabi.c_close(handle: u64)
+# package watch
 struct watch.DarwinWatch { .. }
 fn watch.DarwinWatch.open() -> DarwinWatch needs { std.sys.Fs } fails { std.sys.IoError }
 fn watch.DarwinWatch.count(dw: DarwinWatch) -> u64
@@ -20291,18 +20594,18 @@ fn watch.DarwinWatch.rescan(dw: DarwinWatch) -> u64
 fn watch.DarwinWatch.check_root_moves(dw: DarwinWatch, mut core: Core)
 fn watch.DarwinWatch.close(mut dw: DarwinWatch) needs { std.sys.Fs }
 struct watch.LinuxWatch { .. }
-fn watch.LinuxWatch.open() -> LinuxWatch needs { std.sys.Fs } fails { std.sys.IoError }
+fn watch.LinuxWatch.open() -> LinuxWatch needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError }
 fn watch.LinuxWatch.count(lw: LinuxWatch) -> u64
 fn watch.LinuxWatch.needs_recovery(lw: LinuxWatch) -> bool
-fn watch.LinuxWatch.close(mut lw: LinuxWatch) needs { std.sys.Fs }
-fn watch.LinuxWatch.ingest(mut lw: LinuxWatch, mut core: Core, filled: [u8]) -> u64 needs { std.sys.Fs, std.sys.Clock }
-fn watch.LinuxWatch.pump(mut lw: LinuxWatch, mut core: Core, expect_data: bool) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError }
-fn watch.LinuxWatch.poll_once(mut lw: LinuxWatch, mut core: Core, timeout_ns: u64,) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError }
-fn watch.LinuxWatch.overflow(mut lw: LinuxWatch, mut core: Core) needs { std.sys.Fs }
-fn watch.LinuxWatch.rescan(mut lw: LinuxWatch, mut core: Core) -> u64 needs { std.sys.Fs }
-fn watch.LinuxWatch.drop_subtree(mut lw: LinuxWatch, id: u32) needs { std.sys.Fs }
-fn watch.LinuxWatch.attach(mut lw: LinuxWatch, mut core: Core, root_arg: str) -> Option<u32> needs { std.sys.Fs }
-fn watch.LinuxWatch.new_dir(mut lw: LinuxWatch, mut core: Core, pub_root: u32, slab_root: u32, parent: u32, name: [u8],) -> Option<u32> needs { std.sys.Fs }
+fn watch.LinuxWatch.close(mut lw: LinuxWatch) needs { std.os.Libc, std.sys.Fs }
+fn watch.LinuxWatch.ingest(mut lw: LinuxWatch, mut core: Core, filled: [u8]) -> u64 needs { std.os.Libc, std.sys.Fs, std.sys.Clock }
+fn watch.LinuxWatch.pump(mut lw: LinuxWatch, mut core: Core, expect_data: bool) -> u64 needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError }
+fn watch.LinuxWatch.poll_once(mut lw: LinuxWatch, mut core: Core, timeout_ns: u64,) -> u64 needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError }
+fn watch.LinuxWatch.overflow(mut lw: LinuxWatch, mut core: Core) needs { std.os.Libc, std.sys.Fs }
+fn watch.LinuxWatch.rescan(mut lw: LinuxWatch, mut core: Core) -> u64 needs { std.os.Libc, std.sys.Fs }
+fn watch.LinuxWatch.drop_subtree(mut lw: LinuxWatch, id: u32) needs { std.os.Libc, std.sys.Fs }
+fn watch.LinuxWatch.attach(mut lw: LinuxWatch, mut core: Core, root_arg: str) -> Option<u32> needs { std.os.Libc, std.sys.Fs }
+fn watch.LinuxWatch.new_dir(mut lw: LinuxWatch, mut core: Core, pub_root: u32, slab_root: u32, parent: u32, name: [u8],) -> Option<u32> needs { std.os.Libc, std.sys.Fs }
 fn watch.refusals.read_after(move ctx: std.sys.DarwinWatchCtx) -> u64 needs { std.sys.Fs }
 fn watch.refusals.twice(move ctx: std.sys.DarwinWatchCtx) needs { std.sys.Fs }
 fn watch.refusals.forge(addr: u64) -> std.sys.DarwinWatchCtx
@@ -20370,17 +20673,17 @@ fn watch.Core.is_ignored_ancestors(c: Core, root_id: u32, rel: [u8], is_dir: boo
 fn watch.Core.record(mut c: Core, now: u64, path: [u8], kind: Kind)
 fn watch.Core.push_overflow(mut c: Core, root_id: u32)
 linear struct watch.Watch { .. }
-fn watch.Watch.open(move cfg: Config) -> Watch needs { std.sys.Fs } fails { std.sys.IoError }
+fn watch.Watch.open(move cfg: Config) -> Watch needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError }
 fn watch.Watch.count(w: Watch) -> u64
 fn watch.Watch.watch_errors(w: Watch) -> u64
 fn watch.Watch.is_ignored(w: Watch, root_id: u32, rel: [u8], is_dir: bool) -> bool
-fn watch.Watch.attach(mut w: Watch, root_arg: str) -> Option<u32> needs { std.sys.Fs }
+fn watch.Watch.attach(mut w: Watch, root_arg: str) -> Option<u32> needs { std.os.Libc, std.sys.Fs }
 fn watch.Watch.pump(mut w: Watch) -> u64 needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError }
-fn watch.Watch.overflow(mut w: Watch) needs { std.sys.Fs }
-fn watch.Watch.rescan(mut w: Watch) -> u64 needs { std.sys.Fs, std.sys.Clock }
+fn watch.Watch.overflow(mut w: Watch) needs { std.os.Libc, std.sys.Fs }
+fn watch.Watch.rescan(mut w: Watch) -> u64 needs { std.os.Libc, std.sys.Fs, std.sys.Clock }
 fn watch.Watch.take_overflow(mut w: Watch, mut out: Vec<Overflow>) -> u64
 fn watch.Watch.next_batch(mut w: Watch, mut out: Vec<Event>, wait_ms: u64,) -> u64 needs { std.os.Libc, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError }
-fn watch.Watch.close(move w: Watch) needs { std.sys.Fs }
+fn watch.Watch.close(move w: Watch) needs { std.os.Libc, std.sys.Fs }
 struct watch.WinWatch { .. }
 fn watch.WinWatch.open() -> WinWatch needs { std.sys.Fs } fails { std.sys.IoError }
 fn watch.WinWatch.count(ww: WinWatch) -> u64
@@ -20391,6 +20694,7 @@ fn watch.WinWatch.poll_once(mut ww: WinWatch, mut core: Core, timeout_ns: u64,) 
 fn watch.WinWatch.overflow(mut ww: WinWatch, mut core: Core) needs { std.sys.Fs }
 fn watch.WinWatch.rescan(mut ww: WinWatch, mut core: Core) -> u64 needs { std.sys.Fs, std.sys.Clock }
 fn watch.WinWatch.close(mut ww: WinWatch) needs { std.sys.Fs }
+# package xml
 fn xml.decode_into(src: [u8], mut out: std.bytes.Bytes)
 fn xml.decode(src: [u8]) -> str
 fn xml.escape_text(mut out: std.bytes.Bytes, s: str)
@@ -20430,17 +20734,51 @@ fn xml.Attribute.prefix(a: Attribute, buf: [u8]) -> [u8]
 fn xml.Attribute.named(a: Attribute, buf: [u8], name: str) -> bool
 fn xml.Attribute.raw_value(a: Attribute, buf: [u8]) -> [u8]
 fn xml.Attribute.value(a: Attribute, buf: [u8]) -> str
-struct xz.Options { max_out: u64 = DEFAULT_MAX_OUT, max_dict: u64 = DEFAULT_MAX_DICT, max_blocks: u64 = DEFAULT_MAX_BLOCKS }
+enum xml.Writer.Indent { Compact Spaces(u8) Tab }
+enum xml.Writer.EmptyElement { SelfClose Expand }
+enum xml.Writer.RootMode { Document Fragment }
+struct xml.Writer.Options { indent: Writer.Indent = .Compact, empty_element: Writer.EmptyElement = .SelfClose, root: Writer.RootMode = .Document, max_depth: u64 = 128, max_bytes: u64 = 67_108_864 }
+enum xml.Writer.Error { InvalidName InvalidChar DuplicateAttr InvalidComment InvalidCdata InvalidPi NoOpenElement UnclosedElement { depth: u64 } MissingRoot MultipleRoots UnexpectedState DepthExceeded { max: u64 } TooLarge { max: u64 } }
+struct xml.Writer { .. }
+fn xml.Writer.new(options: Writer.Options = Writer.Options {}) -> Writer
+fn xml.Writer.with_capacity(capacity: u64, options: Writer.Options = Writer.Options {}) -> Writer
+fn xml.Writer.len(w: Writer) -> u64
+fn xml.Writer.is_empty(w: Writer) -> bool
+fn xml.Writer.depth(w: Writer) -> u64
+fn xml.Writer.as_bytes(w: Writer) -> [u8] from { w }
+fn xml.Writer.clear(mut w: Writer)
+fn xml.Writer.declaration(mut w: Writer) fails { Writer.Error }
+fn xml.Writer.begin_element(mut w: Writer, name: str) fails { Writer.Error }
+fn xml.Writer.attr(mut w: Writer, name: str, value: str) fails { Writer.Error }
+fn xml.Writer.end_element(mut w: Writer) fails { Writer.Error }
+fn xml.Writer.empty_element(mut w: Writer, name: str, attrs: [(str, str)] = [],) fails { Writer.Error }
+fn xml.Writer.text(mut w: Writer, value: str) fails { Writer.Error }
+fn xml.Writer.text_element(mut w: Writer, name: str, value: str) fails { Writer.Error }
+fn xml.Writer.cdata(mut w: Writer, value: str) fails { Writer.Error }
+fn xml.Writer.comment(mut w: Writer, value: str) fails { Writer.Error }
+fn xml.Writer.pi(mut w: Writer, target: str, data: str = "") fails { Writer.Error }
+fn xml.Writer.element(mut w: Writer, name: str, body: (mut Writer) -> () fails E,) fails { Writer.Error, E }
+fn xml.Writer.finish(move w: Writer) -> str fails { Writer.Error }
+fn xml.Writer.finish_bytes(move w: Writer) -> Vec<u8> fails { Writer.Error }
+# package xz
+enum xz.CheckPolicy { Verify, AllowUnsupported, Ignore }
+struct xz.Options { max_out: u64 = DEFAULT_MAX_OUT, max_dict: u64 = DEFAULT_MAX_DICT, max_blocks: u64 = DEFAULT_MAX_BLOCKS, max_memusage: Option<u64> = .None, single_stream: bool = false, check_policy: CheckPolicy = .Verify }
 fn xz.Options.default() -> Options
+struct xz.DecodedInto { written: u64, consumed: u64, unsupported_check: Option<u8> }
+struct xz.Decoded { bytes: Vec<u8>, consumed: u64, unsupported_check: Option<u8> }
 fn xz.decompress(input: [u8], max_out: u64) -> Vec<u8> fails { Error }
 fn xz.decompress_with(input: [u8], options: Options) -> Vec<u8> fails { Error }
 fn xz.decompress_into(input: [u8], options: Options, mut out: Vec<u8>) -> u64 fails { Error }
+fn xz.decompress_consumed(input: [u8], options: Options = Options {}) -> Decoded fails { Error }
+fn xz.decompress_consumed_into(input: [u8], mut out: Vec<u8>, options: Options = Options {}) -> DecodedInto fails { Error }
 const xz.DEFAULT_MAX_OUT: u64 = 67_108_864u64
 const xz.DEFAULT_MAX_DICT: u64 = 67_108_864u64
 const xz.DEFAULT_MAX_BLOCKS: u64 = 65_536u64
 enum xz.Check { None, Crc32, Crc64, Sha256 }
 fn xz.Check.size(check: Check) -> u64
 fn xz.Check.id(check: Check) -> u8
+fn xz.Check.name_for_id(id: u8) -> Option<str>
+fn xz.Check.size_for_id(id: u8) -> Option<u64>
 enum xz.Error { Truncated, BadMagic, BadFooterMagic, UnsupportedCheck, UnsupportedFilter, HeaderChecksumMismatch, BlockHeaderChecksumMismatch, IndexChecksumMismatch, FooterChecksumMismatch, Malformed, Corrupt, DictionaryTooLarge, OutputTooLarge, TooManyBlocks, SizeMismatch, IndexMismatch, FooterMismatch, ChecksumMismatch, TrailingData }
 fn xz.crc64_from(crc: u64, data: [u8]) -> u64
 fn xz.crc64(data: [u8]) -> u64
@@ -20449,14 +20787,63 @@ struct xz.EncodeOptions { check: Check = Check.Crc64 }
 fn xz.EncodeOptions.default() -> EncodeOptions
 fn xz.compress(input: [u8]) -> Vec<u8>
 fn xz.compress_with(input: [u8], options: EncodeOptions) -> Vec<u8>
+const xz.FILTER_DELTA: u64 = 0x03u64
+const xz.FILTER_LZMA2: u64 = 0x21u64
+const xz.MAX_FILTERS: u64 = 4u64
+enum xz.Bcj { X86, PowerPc, Ia64, Arm, ArmThumb, Sparc, Arm64, RiscV }
+fn xz.Bcj.id(kind: Bcj) -> u64
+enum xz.Filter.Error { UnknownFilter, InvalidProps, InvalidDistance, MisalignedStart, NoTransform, EmptyChain, TooManyFilters, FilterCannotBeLast, FilterCannotBeNonLast, TooManySizeChanging }
+enum xz.Filter { Delta { distance: u32 } Bcj { kind: Bcj, start_offset: u32 } Lzma2 { prop: u8 } }
+fn xz.Filter.delta(distance: u32) -> Filter fails { Filter.Error }
+fn xz.Filter.bcj(kind: Bcj, start_offset: u32) -> Filter fails { Filter.Error }
+fn xz.Filter.lzma2(prop: u8) -> Filter fails { Filter.Error }
+fn xz.Filter.validate(filter: Filter) -> () fails { Filter.Error }
+fn xz.Filter.id(filter: Filter) -> u64
+fn xz.Filter.changes_size(filter: Filter) -> bool
+fn xz.Filter.can_be_last(filter: Filter) -> bool
+fn xz.Filter.can_be_non_last(filter: Filter) -> bool
+enum xz.Transform.Direction { Forward, Reverse }
+struct xz.Transform { .. }
+fn xz.Transform.new(filter: Filter, direction: Transform.Direction) -> Transform fails { Filter.Error }
+fn xz.Transform.pending(t: Transform) -> u64
+fn xz.Transform.feed(mut t: Transform, input: [u8], mut out: Vec<u8>) -> u64
+fn xz.Transform.finish(move t: Transform, mut out: Vec<u8>) -> u64
+fn xz.Filter.forward(filter: Filter, input: [u8]) -> Vec<u8> fails { Filter.Error }
+fn xz.Filter.reverse(filter: Filter, input: [u8]) -> Vec<u8> fails { Filter.Error }
 fn xz.lzma2_dict_size(prop: u8) -> u64 fails { Error }
 fn xz.lzma2_dict_prop(dict_size: u64) -> u8 fails { Error }
+struct xz.DecodeResult { consumed: u64, written: u64 }
+struct xz.Lzma1Options { max_out: u64 = DEFAULT_MAX_OUT, max_dict: u64 = DEFAULT_MAX_DICT, dict_size: u64 = 8_388_608u64, lc: u8 = 3u8, lp: u8 = 0u8, pb: u8 = 2u8, uncompressed_size: Option<u64> = .None, single_stream: bool = false }
+struct xz.Lzma2Options { max_out: u64 = DEFAULT_MAX_OUT, max_dict: u64 = DEFAULT_MAX_DICT, dict_size: u64 = 8_388_608u64, single_stream: bool = false }
+fn xz.decode_lzma1_raw_into(input: [u8], mut out: Vec<u8>, options: Lzma1Options = Lzma1Options {}) -> DecodeResult fails { Error }
+fn xz.decode_lzma1_raw(input: [u8], options: Lzma1Options = Lzma1Options {}) -> Vec<u8> fails { Error }
+fn xz.decode_lzma2_raw_into(input: [u8], mut out: Vec<u8>, options: Lzma2Options = Lzma2Options {}) -> DecodeResult fails { Error }
+fn xz.decode_lzma2_raw(input: [u8], options: Lzma2Options = Lzma2Options {}) -> Vec<u8> fails { Error }
+enum xz.PresetMode { Normal, Extreme }
+enum xz.LzmaMode { Fast, Normal }
+enum xz.MatchFinder { Hc3, Hc4, Bt2, Bt3, Bt4 }
+enum xz.LzmaOptions.Error { InvalidPreset, InvalidDictionary, InvalidLc, InvalidLp, InvalidPb, InvalidLcLpSum, InvalidNiceLen, InvalidDepth, InputTooLarge }
+struct xz.LzmaOptions { dict_size: u64 = 8_388_608u64, lc: u64 = 3u64, lp: u64 = 0u64, pb: u64 = 2u64, nice_len: u64 = 64u64, depth: Option<u32> = .None, mode: LzmaMode = LzmaMode.Normal, match_finder: MatchFinder = MatchFinder.Bt4 }
+fn xz.LzmaOptions.validate(options: LzmaOptions) -> () fails { LzmaOptions.Error }
+fn xz.preset(level: u64, mode: PresetMode = .Normal) -> LzmaOptions fails { LzmaOptions.Error }
+fn xz.encode_lzma2_raw(input: [u8], options: LzmaOptions = LzmaOptions {},) -> Vec<u8> fails { LzmaOptions.Error }
+fn xz.encode_lzma1_raw(input: [u8], options: LzmaOptions = LzmaOptions {},) -> Vec<u8> fails { LzmaOptions.Error }
+fn xz.encode_lzma_alone(input: [u8], options: LzmaOptions = LzmaOptions {},) -> Vec<u8> fails { LzmaOptions.Error }
+struct xz.StreamDecoder { .. }
+struct xz.UnsupportedWarnings { count: u64, first_id: Option<u8> }
+struct xz.StreamDecoder.Summary { consumed: u64, unsupported_warnings: UnsupportedWarnings }
+fn xz.StreamDecoder.new(options: Options = Options {}) -> StreamDecoder
+fn xz.StreamDecoder.unsupported_warnings(d: StreamDecoder) -> UnsupportedWarnings
+fn xz.StreamDecoder.consumed(d: StreamDecoder) -> u64
+fn xz.StreamDecoder.is_finished(d: StreamDecoder) -> bool
+fn xz.StreamDecoder.feed(mut d: StreamDecoder, input: [u8], mut out: Vec<u8>) -> u64 fails { Error }
+fn xz.StreamDecoder.finish(move d: StreamDecoder) -> StreamDecoder.Summary fails { Error }
+# package yaml
 enum yaml.ErrorKind { Syntax, UnexpectedEof, InvalidUtf8, InvalidEscape, InvalidIndent, InvalidTab, InvalidDirective, DuplicateKey, UndefinedAlias, MultipleDocuments, ImplicitKeyTooLong, DepthLimit, NodeLimit, AliasLimit, DecodedLimit, InputTooLarge }
 struct yaml.Error { kind: ErrorKind, line: u64, col: u64, offset: u64, msg: str }
-struct yaml.Options { max_depth: u64 = 128, max_nodes: u64 = 1_000_000, max_alias_expansions: u64 = 10_000, max_decoded_bytes: u64 = 67_108_864, max_input_bytes: u64 = 268_435_456, allow_duplicate_keys: bool = true, validate_aliases: bool = false, hash_seed: u64 = 0 }
-fn yaml.Options.default() -> Options
+enum yaml.Documents { Single, Stream }
+struct yaml.Options { max_depth: u64 = 128, max_nodes: u64 = 1_000_000, max_alias_expansions: u64 = 10_000, max_decoded_bytes: u64 = 67_108_864, max_input_bytes: u64 = 268_435_456, allow_duplicate_keys: bool = true, validate_aliases: bool = false, documents: Documents = .Single, hash_seed: u64 = 0 }
 struct yaml.EmitOptions { indent: u8 = 2, explicit_start: bool = false, canonical: bool = false }
-fn yaml.EmitOptions.default() -> EmitOptions
 enum yaml.NodeKind { Doc, Map, Seq, Scalar, Alias }
 enum yaml.ScalarStyle { Plain, Single, Double, Literal, Folded }
 struct yaml.NodeId { idx: u32 }
@@ -20466,33 +20853,9 @@ fn yaml.ParseScratch.clear(mut scratch: ParseScratch)
 struct yaml.Doc { .. }
 fn yaml.Doc.new() -> Doc
 fn yaml.Doc.reset(mut doc: Doc)
-fn yaml.parse(input: str) -> Doc fails { Error }
-fn yaml.parse_bytes(input: [u8]) -> Doc fails { Error }
-fn yaml.parse_with(input: str, options: Options) -> Doc fails { Error }
-fn yaml.parse_bytes_with(input: [u8], options: Options) -> Doc fails { Error }
-fn yaml.parse_all(input: str) -> Doc fails { Error }
-fn yaml.parse_all_bytes(input: [u8]) -> Doc fails { Error }
-fn yaml.parse_all_with(input: str, options: Options) -> Doc fails { Error }
-fn yaml.parse_all_bytes_with(input: [u8], options: Options) -> Doc fails { Error }
-fn yaml.Doc.parse(input: str) -> Doc fails { Error }
-fn yaml.Doc.parse_bytes(input: [u8]) -> Doc fails { Error }
-fn yaml.Doc.parse_with(input: str, options: Options) -> Doc fails { Error }
-fn yaml.Doc.parse_bytes_with(input: [u8], options: Options) -> Doc fails { Error }
-fn yaml.Doc.parse_all(input: str) -> Doc fails { Error }
-fn yaml.Doc.parse_all_bytes(input: [u8]) -> Doc fails { Error }
-fn yaml.Doc.parse_all_with(input: str, options: Options) -> Doc fails { Error }
-fn yaml.Doc.parse_all_bytes_with(input: [u8], options: Options) -> Doc fails { Error }
-fn yaml.Doc.parse_into(input: str, mut scratch: ParseScratch, mut doc: Doc) fails { Error }
-fn yaml.Doc.parse_bytes_into(input: [u8], mut scratch: ParseScratch, mut doc: Doc) fails { Error }
-fn yaml.Doc.parse_into_with(input: str, options: Options, mut scratch: ParseScratch, mut doc: Doc) fails { Error }
-fn yaml.Doc.parse_bytes_into_with(input: [u8], options: Options, mut scratch: ParseScratch, mut doc: Doc) fails { Error }
-fn yaml.Doc.parse_all_into(input: str, mut scratch: ParseScratch, mut doc: Doc) fails { Error }
-fn yaml.Doc.parse_all_bytes_into(input: [u8], mut scratch: ParseScratch, mut doc: Doc) fails { Error }
-fn yaml.Doc.parse_view_into(src: [u8], mut scratch: ParseScratch, mut doc: Doc) fails { Error }
-fn yaml.Doc.parse_bytes_view_into(src: [u8], mut scratch: ParseScratch, mut doc: Doc) fails { Error }
-fn yaml.Doc.parse_view_into_with(src: [u8], options: Options, mut scratch: ParseScratch, mut doc: Doc) fails { Error }
-fn yaml.Doc.parse_all_view_into(src: [u8], mut scratch: ParseScratch, mut doc: Doc) fails { Error }
-fn yaml.Doc.parse_all_view_into_with(src: [u8], options: Options, mut scratch: ParseScratch, mut doc: Doc) fails { Error }
+fn yaml.Doc.parse(input: [u8], options: Options = Options {}) -> Doc fails { Error }
+fn yaml.Doc.parse_into(mut doc: Doc, input: [u8], mut scratch: ParseScratch, options: Options = Options {},) fails { Error }
+fn yaml.Doc.parse_view_into(mut doc: Doc, src: [u8], mut scratch: ParseScratch, options: Options = Options {},) fails { Error }
 fn yaml.Doc.doc_count(doc: Doc) -> u64
 fn yaml.Doc.doc_id(doc: Doc, i: u64) -> Option<NodeId>
 fn yaml.Doc.doc_root(doc: Doc, i: u64) -> Option<NodeId>
@@ -20510,9 +20873,8 @@ fn yaml.Doc.next_child(doc: Doc, parent: NodeId, cur: NodeId) -> Option<NodeId>
 fn yaml.Doc.at(doc: Doc, id: NodeId, i: u64) -> Option<NodeId>
 fn yaml.Doc.get(doc: Doc, id: NodeId, key: str) -> Option<NodeId>
 fn yaml.Doc.get_with(doc: Doc, src: [u8], id: NodeId, key: str) -> Option<NodeId>
-fn yaml.Doc.as_bytes_with(doc: Doc, src: [u8], id: NodeId) -> [u8] from { doc, src }
-fn yaml.Doc.bytes_of(doc: Doc, src: [u8], id: NodeId) -> [u8] from { doc, src }
-fn yaml.Doc.as_bytes(doc: Doc, id: NodeId) -> [u8] from { doc }
+fn yaml.Doc.as_bytes_with(doc: Doc, src: [u8], id: NodeId) -> Option<[u8]> from { doc, src }
+fn yaml.Doc.as_bytes(doc: Doc, id: NodeId) -> Option<[u8]> from { doc }
 fn yaml.Doc.as_str(doc: Doc, id: NodeId) -> Option<str>
 fn yaml.Doc.as_str_with(doc: Doc, src: [u8], id: NodeId) -> Option<str>
 fn yaml.Doc.anchor(doc: Doc, id: NodeId) -> Option<[u8]> from { doc }
@@ -20535,18 +20897,18 @@ fn yaml.Doc.as_f64(doc: Doc, id: NodeId) -> Option<f64>
 fn yaml.Doc.as_f64_with(doc: Doc, src: [u8], id: NodeId) -> Option<f64>
 fn yaml.Doc.to_events(doc: Doc) -> str
 fn yaml.Doc.to_events_with(doc: Doc, src: [u8]) -> str
-fn yaml.emit(doc: Doc) -> str
-fn yaml.emit_with(doc: Doc, options: EmitOptions) -> str
-fn yaml.emit_with_src(doc: Doc, src: [u8], options: EmitOptions) -> str
+fn yaml.emit(doc: Doc, options: EmitOptions = EmitOptions {}) -> str
+fn yaml.emit_with_src(doc: Doc, src: [u8], options: EmitOptions = EmitOptions {}) -> str
+# package zip
 enum zip.Method { Stored Deflated }
-enum zip.Feature { Encrypted EnhancedDeflate PatchedData UnsupportedFlags { bits: u16 } SplitArchive CompressionMethod { method: u16 } }
+enum zip.Feature { Encrypted EnhancedDeflate PatchedData UnsupportedFlags { bits: u16 } SplitArchive CompressionMethod { method: u16 } Symlink }
 enum zip.Error { Truncated Malformed InvalidName { len: u64 } DuplicateEntry Overlap Unsupported { feature: Feature } TooManyEntries { count: u64, limit: u64 } ArchiveTooLarge { size: u64, limit: u64 } EntryTooLarge { size: u64, limit: u64 } AggregateTooLarge { used: u64, size: u64, limit: u64 } InflatedTooLarge { limit: u64 } SizeMismatch CrcMismatch Missing }
 const zip.DEFAULT_MAX_ENTRIES: u64 = 16_384
 const zip.DEFAULT_MAX_ARCHIVE_BYTES: u64 = 268_435_456
 const zip.DEFAULT_MAX_ENTRY_BYTES: u64 = 67_108_864
 const zip.DEFAULT_MAX_INFLATED_BYTES: u64 = 134_217_728
 const zip.DEFAULT_MAX_INFLATE_BYTES: u64 = 67_108_864
-struct zip.Options { max_entries: u64 = DEFAULT_MAX_ENTRIES, max_archive_bytes: u64 = DEFAULT_MAX_ARCHIVE_BYTES, max_entry_bytes: u64 = DEFAULT_MAX_ENTRY_BYTES, max_inflated_bytes: u64 = DEFAULT_MAX_INFLATED_BYTES, max_inflate_bytes: u64 = DEFAULT_MAX_INFLATE_BYTES }
+struct zip.Options { max_entries: u64 = DEFAULT_MAX_ENTRIES, max_archive_bytes: u64 = DEFAULT_MAX_ARCHIVE_BYTES, max_entry_bytes: u64 = DEFAULT_MAX_ENTRY_BYTES, max_inflated_bytes: u64 = DEFAULT_MAX_INFLATED_BYTES, max_inflate_bytes: u64 = DEFAULT_MAX_INFLATE_BYTES, validate_paths: bool = true }
 fn zip.Options.default() -> Options
 struct zip.Entry { path: str, method: Method, crc32: u32, uncompressed_size: u64, raw_compressed: Vec<u8>, version_made_by: u16 = 0, external_attrs: u32 = 0 }
 struct zip.DecodeScratch { .. }

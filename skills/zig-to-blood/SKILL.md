@@ -1,11 +1,11 @@
 ---
 name: zig-to-blood
-description: Migrate or port a Zig (0.15–0.17) codebase to Blood (0.0.26+) with SIMD parity, zero-copy mmap, zero-alloc @budget checks, structured concurrency (PoolTasks), and noise-controlled Blood vs Zig benchmarks. Use when porting a Zig project, library, CLI, or inference engine to Blood.
+description: Migrate or port a Zig (0.15–0.17) codebase to Blood (0.0.30+) with SIMD parity, zero-copy mmap, zero-alloc @budget checks, structured concurrency (PoolTasks), and noise-controlled Blood vs Zig benchmarks. Use when porting a Zig project, library, CLI, or inference engine to Blood.
 ---
 
 # Zig → Blood Migration Skill
 
-Практический скилл переноса проектов с **Zig (`0.17.x`)** на **Blood (`0.0.26+`)**, основанный на опыте портирования `z-infer` → `ztb-inferer` (21 модуль, 28 release-тестов, паритет `cos = 0.9998`, 4–5× ускорение сборки).
+Практический скилл переноса проектов с **Zig (`0.17.x`)** на **Blood (`0.0.30+`)**, основанный на опыте портирования `z-infer` → `ztb-inferer` (21 модуль, 28 release-тестов, паритет `cos = 0.9998`, 4–5× ускорение сборки).
 
 ## 1. Подготовка окружения (Wave 0)
 
@@ -25,7 +25,7 @@ description: Migrate or port a Zig (0.15–0.17) codebase to Blood (0.0.26+) wit
 
 ## 2. Таблица соответствия Zig → Blood
 
-| Концепция | Zig `0.17.1` | Blood `0.0.26` |
+| Концепция | Zig `0.17.1` | Blood `0.0.30` |
 |---|---|---|
 | Мутабельная локальная переменная | `var x: u64 = 0;` | `let x: u64 = 0u64` (`let mut` удалён!) |
 | Типизация чисел | `0`, `1.0` | Явный суффикс: `0u64`, `1.0f32`, `-1i64` |

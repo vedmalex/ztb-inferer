@@ -5,7 +5,7 @@ description: Проверяй интерфейсы anomalyco/blood pkg/ui без
 
 # Headless-тесты pkg/ui
 
-База — Blood 0.0.28. Сверь `blood --version`, `blood guide ui` и `blood test --help`.
+База — Blood 0.0.30. Сверь `blood --version`, `blood guide ui` и `blood test --help`.
 Для построения экрана см. [blood-ui](../blood-ui/SKILL.md).
 
 ## Один сценарий
@@ -27,7 +27,7 @@ description: Проверяй интерфейсы anomalyco/blood pkg/ui без
 
 Headless не подтверждает системный ввод, GPU-рендеринг, реальные шрифты или работу экранного диктора. Проверяй их на целевых desktop, Android, iOS и Web отдельно. Для терминального `pkg/tui` используй его собственный `TestApp`.
 
-## Диагностика на 0.0.28
+## Диагностика на 0.0.30
 
 Для проверки активации через сцену создай `ui.Scene.open<Msg>(64, 320.0, 160.0)`, вызови `w.step_with(s, mut sh, ui.OutlineText {}, draw)`, затем `w.input_with(mut s, .Activate { id: key }, draw, on)`. Ключ собери по пути элементов. Здесь обработчик принимает `move cmds: ui.Cmds<Msg>` и возвращает `ui.Cmds<Msg>`. У `ui.app.run` обработчик принимает `mut cmds` и возвращает `()`.
 
